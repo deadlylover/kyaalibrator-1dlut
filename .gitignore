@@ -1,1 +1,30 @@
+# macOS
 .DS_Store
+
+# Agent / assistant files — private, never publish
+CLAUDE.md
+CLAUDE.local.md
+claude.md
+AGENTS.md
+agents.md
+.claude/
+.agents/
+.cursor/
+.codex/
+notes/
+
+# Local data: TV dumps, backups, keys
+*.cube
+*.1dlut
+*-backup*.json
+lut-dump*
+*.key
+*.pem
+.env
+.env.*
+
+# Editors / tooling
+.vscode/
+.idea/
+node_modules/
+*.log

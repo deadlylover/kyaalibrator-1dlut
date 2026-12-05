@@ -4,7 +4,7 @@
   Feasibility probe for a GitHub-Pages-hosted 1D LUT tool. It never sends setExternalPqData / CAL_START / CAL_END.
   Runs inside index.html's sandboxed iframe (opaque origin → the TV sees Origin: null; http(s) origins get 1008
   "invalid origin"). The frame has no web storage: `store` mirrors the parent's lgweblut.* keys over postMessage.
-  Protocol mirrors CS1000A app/LG/LGWebOSClient.swift (register manifest, request, calibrationGet).
+  webOS SSAP protocol as in bscpylgtv (register manifest, request, getExternalPqData).
 -->
 <html lang="en">
 <head>
