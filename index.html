@@ -38,11 +38,16 @@
       if (m.type === 'storage-ready?') frame.contentWindow.postMessage({ type: 'storage-init', items: snapshot() }, '*');
       return;
     }
-    if (m.type === 'storage-set') localStorage.setItem(m.key, String(m.value));
-    if (m.type === 'storage-remove') localStorage.removeItem(m.key);
+    // A full quota (the editor's autosave is the big writer) is reported back so the frame can say so.
+    try {
+      if (m.type === 'storage-set') localStorage.setItem(m.key, String(m.value));
+      if (m.type === 'storage-remove') localStorage.removeItem(m.key);
+    } catch (e) {
+      frame.contentWindow.postMessage({ type: 'storage-error', key: m.key, message: e.message }, '*');
+    }
   });
-  // Set after the listener so the frame's storage-ready? is never missed. ?write=1 shows the upload section.
-  frame.src = 'app.html?v=5' + (new URLSearchParams(location.search).get('write') === '1' ? '&write=1' : '');
+  // Set after the listener so the frame's storage-ready? is never missed. ?write=1 shows the editor.
+  frame.src = 'app.html?v=6' + (new URLSearchParams(location.search).get('write') === '1' ? '&write=1' : '');
 </script>
 </body>
 </html>

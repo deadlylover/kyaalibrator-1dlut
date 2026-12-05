@@ -1,0 +1,1937 @@
+// Agent map — the 1D LUT row editor: section 4 of app.html, which loads this file only with ?write=1.
+//   State: an LGLUT.History of tables in the TV's own words (Uint16Array 3072, channel-major); the head is what
+//     uploads. Loads are roots (TV read, file, backup, unity), edits are children, and nothing is lost: an edit after
+//     an undo starts a branch. Save states are named history states; the timeline is the history's event list.
+//   Edits: LGLUT.edit nudge / paint / line / revert, then local monotone repair; locked rows never move. A run of
+//     nudges on the same rows and settings is one step, recomputed from where the run started, so it never drifts.
+//   Guide: input code → row mapping (full-range RGB is confirmed on a C4; video range and row = code are hypotheses
+//     to test). The strip under the chart shows each 8-bit level (or 10-bit code) at the row it reads and its output
+//     step: ≤ 0 means two levels merged (posterisation). Picking a level edits the two rows it reads between,
+//     weighted by distance (raised cosine, feather ≥ 1).
+//   TV: only through LGApp.uploadRows (backup first, CAL_END always, read-back verify). Live re-uploads ~0.4 s after
+//     the last change and pauses if the TV changed outside the editor, the picture mode changed, or another LUT was
+//     loaded. Session autosaves to the parent's localStorage (lgweblut.editor.*) and exports to .json.
+(function () {
+'use strict';
+const L = globalThis.LGLUT, E = L && L.edit, App = globalThis.LGApp, host = document.getElementById('editor');
+if (!host) return;
+if (!E || !L.History || !App) {
+  host.innerHTML = '<h2>4 · Edit &amp; upload</h2><p class="bad">The editor needs a newer lut.js and app.html. Reload the page.</p>';
+  return;
+}
+
+// ---------------------------------------------------------------- constants
+
+const N = L.LUT_SIZE, MAXW = 32767, CW = E.CODE_WORDS;
+const CH = ['R', 'G', 'B'], CH_COL = ['#e0443e', '#2fa84f', '#3b7dd8'];
+const KEY_SESSION = 'lgweblut.editor.session', KEY_PREFS = 'lgweblut.editor.prefs';
+const ROW_H = 20, PAD = { l: 62, r: 12, t: 12, b: 22 };
+const STEPS = [
+  { id: 'w1', mode: 'words', amount: 1, label: '1 word' },
+  { id: 'w2', mode: 'words', amount: 2, label: '2 words' },
+  { id: 'w4', mode: 'words', amount: 4, label: '4 words' },
+  { id: 'w8', mode: 'words', amount: 8, label: '8 words' },
+  { id: 'w16', mode: 'words', amount: 16, label: '16 words' },
+  { id: 'w32', mode: 'words', amount: 32, label: '32 words ≈ 1 code' },
+  { id: 'w64', mode: 'words', amount: 64, label: '64 words' },
+  { id: 'p0.1', mode: 'percent', amount: 0.1, label: '0.1 %' },
+  { id: 'p0.25', mode: 'percent', amount: 0.25, label: '0.25 %' },
+  { id: 'p0.5', mode: 'percent', amount: 0.5, label: '0.5 %' },
+  { id: 'p1', mode: 'percent', amount: 1, label: '1 %' },
+  { id: 'p2', mode: 'percent', amount: 2, label: '2 %' },
+  { id: 'p5', mode: 'percent', amount: 5, label: '5 %' },
+];
+const VIEWS = [
+  { label: 'Black', x0: -0.5, x1: 48, key: '1' },
+  { label: 'Shadows', x0: -0.5, x1: 160, key: '2' },
+  { label: 'Low', x0: -0.5, x1: 400, key: '3' },
+  { label: 'All', x0: -0.5, x1: N - 0.5, key: '4' },
+  { label: 'Top', x0: 860, x1: N - 0.5, key: '5' },
+];
+const MODES = [
+  { id: 'delta', label: 'Δ identity', title: 'Each channel minus the identity table: edits show as bumps (M cycles)' },
+  { id: 'value', label: 'Value', title: 'The table value itself (M cycles)' },
+  { id: 'step', label: 'Step', title: 'Rise from the row below. ≤ 0 is flat (crush, posterisation); identity is ~32 words (M cycles)' },
+  { id: 'ref', label: 'Δ compare', title: 'Each channel minus the compare state (M cycles)' },
+];
+const TOOLS = [
+  { id: 'select', label: 'Select', key: 'V', title: 'Click or drag to select rows; ⇧-click extends (V)' },
+  { id: 'adjust', label: 'Drag', key: 'D', title: 'Drag up / down to raise / lower the selection, ⇧ for fine (D)' },
+  { id: 'pencil', label: 'Pencil', key: 'P', title: 'Draw the curve: with several channels active their average follows the pointer and each keeps its offset (white balance); with one channel it follows exactly. The feather softens the ends (P)' },
+  { id: 'eraser', label: 'Eraser', key: 'E', title: 'Brush rows back to the compare state (E)' },
+];
+const UNITS = {
+  words: { label: 'words', k: 1, dp: 0 },
+  code: { label: '10-bit', k: 1023 / MAXW, dp: 2 },
+  pct: { label: '%', k: 100 / MAXW, dp: 3 },
+};
+const MAPS = {
+  full: { label: 'Full-range RGB (confirmed on a C4)', ...E.MAPPINGS.full },
+  video: { label: 'Video range (untested guess)', ...E.MAPPINGS.video },
+  direct: { label: 'Row = code (no scaling)', ...E.MAPPINGS.direct },
+  custom: { label: 'Custom…' },
+};
+const DEFAULT_PREFS = {
+  mode: 'delta', units: 'words', step: 'w1', feather: 0, channels: [1, 1, 1], show: [1, 1, 1], tool: 'select',
+  view: { x0: -0.5, x1: 160 }, mapping: 'full', custom: { blackCode: 0, whiteCode: 1023, whiteRow: 940 }, bits: 8, tab: 'history',
+};
+
+// ---------------------------------------------------------------- small helpers
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const clone = o => JSON.parse(JSON.stringify(o));
+const clampRow = r => Math.max(0, Math.min(N - 1, Math.round(r)));
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const round6 = x => Math.round(x * 1e6) / 1e6;
+const signed = (v, dp = 0) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(dp);
+const trimZeros = s => (s.includes('.') ? s.replace(/\.?0+$/, '') : s);
+const unitK = () => UNITS[S.prefs.units].k, unitDp = () => UNITS[S.prefs.units].dp;
+const fmtW = (w, extra = 0) => (w * unitK()).toFixed(unitDp() + extra);
+const fmtD = (d, extra = 0) => (Math.abs(d) < 1e-9 ? '0' : signed(d * unitK(), unitDp() + extra));
+const chName = ch => (ch.every(Boolean) ? 'W' : CH.filter((_, c) => ch[c]).join(''));
+const amountText = (mode, total) => (mode === 'percent' ? `${trimZeros(signed(total, 3))} %` : `${signed(total)} word${Math.abs(total) === 1 ? '' : 's'}`);
+const rowsText = (lo, hi) => (lo === hi ? `row ${lo}` : `rows ${lo}–${hi}`);
+function when(at) {
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString() : d.toLocaleString();
+}
+function where(sel) {
+  if (!sel) return '';
+  if (!sel.code) return rowsText(sel.lo, sel.hi);
+  const c = sel.code;
+  return `${c.bits === 8 ? `8-bit ${c.level} (code ${c.code})` : `code ${c.code}`} → row ${c.x.toFixed(2)}`;
+}
+function peakText(d) {
+  const p = d.peak.map((x, c) => (x ? `${CH[c]} ${fmtD(x.delta)} at row ${x.row}` : null)).filter(Boolean);
+  return p.length ? `; largest: ${p.join(', ')}` : '';
+}
+
+// ---------------------------------------------------------------- state
+
+const S = {
+  hist: new L.History(),
+  locks: new Uint8Array(N), lockVer: 0,
+  sel: null,                 // { lo, hi, anchor, code: null | { code, bits, level, x } }
+  cmp: 'tv',                 // compare with: 'tv' | 'start' | a history id
+  tv: null,                  // { words, at, mode, unverified } — what the editor last saw on the TV
+  run: null,                 // a run of nudges: { key, base, baseNode, total, node }
+  stroke: null,              // a pointer gesture in progress
+  hover: null, space: false,
+  prefs: clone(DEFAULT_PREFS), map: null,
+  live: { on: false, busy: false, again: false, timer: 0, mode: null },
+  flip: null,                // { a, b, showing }
+  uploading: null,
+  ver: 0, an: null, anVer: -1,
+  saved: { at: null, size: 0, error: null, timer: 0, prefsTimer: 0 },
+  tl: { off: 0, follow: true, layout: [] },
+  geo: { w: 1, h: 1, y0: 0, y1: 1 },
+  sideKey: '', cmpKey: '',
+  ready: false, pendingRead: null,   // the autosaved session is restored once the parent's storage arrives
+};
+globalThis.LGEditor = { get state() { return S; } };   // for poking at it from the console
+
+const cur = () => S.hist.words();
+function an() {
+  if (S.anVer !== S.ver || !S.an) { S.an = E.analyze(cur(), { lastRow: S.map.lastRow }); S.anVer = S.ver; }
+  return S.an;
+}
+function rootOf(id) { let n = S.hist.get(id); while (n && n.parent !== null) n = S.hist.get(n.parent); return n; }
+const modeOf = id => { const r = rootOf(id); return (r && r.meta && r.meta.mode) || null; };
+// The compare state: { words, label, id } (id may be null for a TV state not in the history).
+function cmpInfo() {
+  if (S.cmp === 'tv' && S.tv) return { words: S.tv.words, label: `TV${S.tv.mode ? ` (${S.tv.mode})` : ''}`, id: S.hist.find(S.tv.words) };
+  if (typeof S.cmp === 'number' && S.hist.get(S.cmp)) { const n = S.hist.get(S.cmp); return { words: n.words, label: n.name || n.label, id: n.id }; }
+  const r = rootOf(S.hist.current);
+  return r ? { words: r.words, label: `start (${r.label})`, id: r.id } : null;
+}
+
+// ---------------------------------------------------------------- markup + style
+
+const CSS = `
+#editor [hidden] { display: none !important; }
+#editor .small { font-size: 12px; }
+#editor .grow { flex: 1 1 auto; }
+#editor .ed-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+#editor .ed-head h2 { margin: 0 6px 0 0; }
+#editor .pill { display: inline-block; padding: 1px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); font-size: 12px; white-space: nowrap; max-width: 560px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+#editor .pill.ok { color: var(--ok); border-color: currentColor; }
+#editor .pill.bad { color: var(--bad); border-color: currentColor; }
+#editor .pill.live { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 600; }
+#editor .ed-bar, #editor .ed-tv, #editor .ed-views, #editor .ed-guide { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+#editor .ed-tv { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+#editor .ed-tv.live { border-color: var(--bad); box-shadow: inset 0 0 0 1px var(--bad); }
+#editor .sep { width: 1px; align-self: stretch; background: var(--line); margin: 2px; }
+#editor .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; vertical-align: middle; }
+#editor .seg > button { border: 0; border-radius: 0; border-right: 1px solid var(--line); padding: 4px 9px; }
+#editor .seg > button:last-child { border-right: 0; }
+#editor .seg > button.on { background: var(--accent); color: #fff; }
+#editor button.small { padding: 2px 8px; font-size: 12px; }
+#editor button.live-on { background: var(--bad); border-color: var(--bad); color: #fff; }
+#editor select, #editor input[type=number], #editor input[type=text] { font: inherit; font-size: 12px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
+#editor input[type=number] { width: 64px; }
+#editor #ed-cmp { max-width: 190px; }
+#editor details.menu { position: relative; display: inline-block; }
+#editor details.menu > summary { list-style: none; cursor: pointer; padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); user-select: none; }
+#editor details.menu > summary::-webkit-details-marker { display: none; }
+#editor details.menu[open] > summary { border-color: var(--accent); }
+#editor .menu-body { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; min-width: 320px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px; box-shadow: 0 8px 28px rgba(0,0,0,.22); display: flex; flex-direction: column; gap: 4px; }
+#editor .menu-body button { text-align: left; }
+#editor .menu-body .hd { font-size: 11px; color: var(--muted); padding: 6px 4px 0; text-transform: uppercase; letter-spacing: .04em; }
+#editor .ed-msg { min-height: 18px; margin: 2px 0 4px; font-size: 12.5px; color: var(--muted); }
+#editor .ed-msg.ok { color: var(--ok); }
+#editor .ed-msg.bad { color: var(--bad); }
+#editor .ed-chartwrap { position: relative; }
+#editor canvas { box-sizing: border-box; }
+#editor #ed-chart { height: 380px; border-radius: 6px 6px 0 0; cursor: crosshair; touch-action: none; }
+#editor #ed-chart.t-adjust { cursor: ns-resize; }
+#editor #ed-chart.t-pencil, #editor #ed-chart.t-eraser { cursor: cell; }
+#editor #ed-chart.panning { cursor: grab; }
+#editor #ed-strip { height: 30px; border-top: 0; border-radius: 0 0 6px 6px; cursor: pointer; }
+#editor .ed-tl { position: relative; margin-top: 8px; }
+#editor #ed-timeline { height: 44px; cursor: pointer; }
+#editor .tip { position: absolute; pointer-events: none; z-index: 20; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font: 11.5px/1.45 ui-monospace, Menlo, monospace; white-space: pre; box-shadow: 0 4px 16px rgba(0,0,0,.18); }
+#editor .ed-grid { display: grid; grid-template-columns: minmax(300px, .95fr) minmax(470px, 1.3fr) minmax(300px, 1fr); gap: 12px; margin-top: 10px; align-items: start; }
+@media (max-width: 1200px) { #editor .ed-grid { grid-template-columns: 1fr 1fr; } #editor .ed-side { grid-column: 1 / -1; } }
+@media (max-width: 800px) { #editor .ed-grid { grid-template-columns: 1fr; } }
+#editor .ed-panel { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; min-width: 0; }
+#editor .ed-panel h3 { font-size: 13px; margin: 0 0 2px; }
+#editor .ed-panel .row { margin: 6px 0; }
+#editor table.ed-vals { width: 100%; margin: 6px 0; font-size: 12px; table-layout: fixed; }
+#editor table.ed-vals tr > :first-child { width: 82px; }
+#editor table.ed-vals td { overflow: hidden; text-overflow: ellipsis; }
+#editor table.ed-vals th { font-weight: 500; color: var(--muted); text-align: left; padding: 1px 6px 1px 0; white-space: nowrap; }
+#editor table.ed-vals thead th { text-align: right; }
+#editor table.ed-vals td { text-align: right; padding: 1px 4px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#editor table.ed-vals input { width: 100%; min-width: 0; box-sizing: border-box; text-align: right; font-variant-numeric: tabular-nums; }
+#editor .cR { color: #e0443e; } #editor .cG { color: #2fa84f; } #editor .cB { color: #3b7dd8; }
+#editor .ed-pad { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+#editor .ed-pad .grp { display: inline-flex; }
+#editor .ed-pad .grp button { padding: 4px 0; width: 42px; font-weight: 600; }
+#editor .ed-pad .grp button:first-child { border-radius: 6px 0 0 6px; border-right: 0; }
+#editor .ed-pad .grp button:last-child { border-radius: 0 6px 6px 0; }
+#editor .ed-chips > button { padding: 2px 9px; font-weight: 600; }
+#editor .vt-head, #editor .vt-row { display: grid; grid-template-columns: 16px 34px 66px 34px repeat(3, 50px) repeat(3, 46px) 42px; column-gap: 3px; align-items: center; font: 11.5px ui-monospace, Menlo, monospace; font-variant-numeric: tabular-nums; }
+#editor .vt-head { color: var(--muted); padding: 2px 6px 3px 4px; border-bottom: 1px solid var(--line); }
+#editor .vt-head span, #editor .vt-row span { text-align: right; overflow: hidden; white-space: nowrap; }
+#editor .ed-tablewrap { overflow-x: auto; }
+#editor .ed-tablewrap > div { min-width: 520px; }
+#editor .vt { height: 440px; overflow-y: auto; position: relative; }
+#editor .vt-spacer { position: relative; }
+#editor .vt-row { position: absolute; left: 0; right: 0; height: 20px; padding: 0 4px; border-radius: 4px; }
+#editor .vt-row:hover { background: var(--card); }
+#editor .vt-row span.lk { text-align: center; cursor: pointer; color: #c77700; }
+#editor .vt-row.sel { background: rgba(0,113,227,.15); }
+#editor .vt-row.hr { color: var(--muted); }
+#editor .vt-row .m { color: var(--muted); }
+#editor .vt-row .v { cursor: text; }
+#editor .f1 { color: var(--bad); font-weight: 600; } #editor .f2 { color: #c98a00; } #editor .f3 { color: #e0641a; }
+#editor #ed-cellinput { position: absolute; height: 20px; box-sizing: border-box; padding: 0 3px; font: 11.5px ui-monospace, Menlo, monospace; text-align: right; z-index: 5; border-radius: 3px; }
+#editor .flagsum button { padding: 0 6px; font-size: 11.5px; }
+#editor .ed-list { max-height: 440px; overflow: auto; margin-top: 6px; }
+#editor .hi { display: grid; grid-template-columns: 14px 1fr auto; gap: 6px; align-items: center; padding: 3px 6px; border-radius: 5px; cursor: pointer; font-size: 12px; }
+#editor .hi:hover { background: var(--card); }
+#editor .hi.cur { background: rgba(0,113,227,.15); font-weight: 600; }
+#editor .hi.off { opacity: .5; }
+#editor .hi .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#editor .hi .meta { color: var(--muted); font-size: 11px; white-space: nowrap; font-weight: 400; }
+#editor .hi .acts { display: none; gap: 2px; }
+#editor .hi:hover .acts { display: inline-flex; }
+#editor .hi .acts button { padding: 0 5px; font-size: 11px; }
+#editor .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; justify-self: center; }
+#editor .dot.k-load { border-radius: 2px; background: #3b7dd8; }
+#editor .dot.k-tv { background: #9b59b6; transform: rotate(45deg); border-radius: 1px; }
+#editor .ub { font-size: 11px; padding: 0 5px; border-radius: 8px; }
+#editor .ub.ok { background: rgba(26,127,55,.16); color: var(--ok); }
+#editor .ub.warn { background: rgba(224,160,0,.2); color: #a06d00; }
+#editor .ub.bad { background: rgba(196,41,28,.14); color: var(--bad); }
+#editor .card { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; margin: 6px 0; font-size: 12px; }
+#editor .card .row { margin: 4px 0 0; gap: 4px; }
+#editor .card .row button { padding: 1px 7px; font-size: 11.5px; }
+#editor .ed-help { position: fixed; z-index: 100; right: 24px; bottom: 24px; width: 560px; max-width: calc(100vw - 48px); max-height: 80vh; overflow: auto; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; box-shadow: 0 12px 40px rgba(0,0,0,.3); font-size: 12.5px; }
+#editor .ed-help td { padding: 2px 12px 2px 0; vertical-align: top; }
+#editor kbd { font: 11px ui-monospace, Menlo, monospace; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; background: var(--bg); }
+#editor .ed-empty .row { margin: 10px 0; }
+#editor .legend label { margin: 0 2px 0 0; gap: 3px; font-size: 12px; font-weight: 600; }
+`;
+
+function build() {
+  const style = document.createElement('style');
+  style.textContent = CSS;
+  document.head.appendChild(style);
+  host.innerHTML = `
+<div class="ed-head">
+  <h2>4 · Edit &amp; upload</h2>
+  <span id="ed-src" class="pill" hidden></span>
+  <span id="ed-sync" class="pill" hidden></span>
+  <span id="ed-livepill" class="pill live" hidden>LIVE</span>
+  <span class="grow"></span>
+  <span id="ed-saved" class="muted small"></span>
+  <button id="ed-helpbtn" class="small" title="Keyboard shortcuts (?)">Keys ?</button>
+</div>
+<div id="ed-empty" class="ed-empty">
+  <p><b>Load a LUT to start.</b> The editor only works on a table from a real source (a TV read, a file or a backup), never a made-up one.</p>
+  <div class="row" id="ed-start"></div>
+  <p class="muted small" id="ed-startnote"></p>
+</div>
+<div id="ed-main" hidden>
+  <div class="ed-bar">
+    <details class="menu" id="ed-loadmenu"><summary>Load ▾</summary><div class="menu-body" id="ed-loadbody"></div></details>
+    <button id="ed-undo" title="Undo (⌘Z / Ctrl+Z)">↶ Undo</button>
+    <button id="ed-redo" title="Redo (⇧⌘Z / Ctrl+Y)">↷ Redo</button>
+    <button id="ed-snap" title="Name the current state so it's easy to come back to (⌘S / Ctrl+S)">★ Save state</button>
+    <span class="sep"></span>
+    <span class="seg" id="ed-tools"></span>
+    <span class="sep"></span>
+    <span class="seg" id="ed-modes"></span>
+    <label class="small">Compare <select id="ed-cmp"></select></label>
+    <label class="small" title="How values are shown and typed: LG words 0–32767 (what the TV stores, exact), 10-bit code values 0–1023, or percent 0–100">Units <select id="ed-units"></select></label>
+    <details class="menu" id="ed-exportmenu"><summary>Export ▾</summary><div class="menu-body">
+      <button id="ed-xcube">Current state as .cube</button>
+      <button id="ed-xjson">Current state as .json (exact words, loads back)</button>
+      <button id="ed-xsession">Whole session as .json (history, save states, uploads)</button>
+    </div></details>
+  </div>
+  <div class="ed-tv" id="ed-tvbar">
+    <span id="ed-tvstate" class="small"></span>
+    <span class="grow"></span>
+    <button id="ed-read" title="Read the TV's 1D LUT for the picture mode on screen">Read TV</button>
+    <button id="ed-upload" class="primary" title="Back up the TV's LUT, then upload the current state (U)">Back up, then upload</button>
+    <button id="ed-live" title="Upload every change automatically, about half a second after you stop">● Live</button>
+    <button id="ed-flip" title="Upload the compare state and the current state in turn, to judge them on the TV">A/B flip</button>
+  </div>
+  <div id="ed-msg" class="ed-msg"></div>
+  <div class="ed-views">
+    <span class="seg" id="ed-viewbtns"></span>
+    <button id="ed-zoomin" class="small" title="Zoom in (=)">+</button>
+    <button id="ed-zoomout" class="small" title="Zoom out (−)">−</button>
+    <button id="ed-fit" class="small" title="Zoom to the selection (F)">Fit selection</button>
+    <span class="legend" id="ed-legend"></span>
+    <span id="ed-viewinfo" class="muted small"></span>
+    <span class="grow"></span>
+    <span class="muted small">pinch or ⌘/⌥ + wheel: zoom · ⇧ + wheel or Space-drag: pan</span>
+  </div>
+  <div class="ed-chartwrap" id="ed-chartwrap">
+    <canvas id="ed-chart"></canvas>
+    <canvas id="ed-strip"></canvas>
+    <div id="ed-tip" class="tip" hidden></div>
+  </div>
+  <div class="ed-guide">
+    <label class="small">Input <select id="ed-map"></select></label>
+    <span id="ed-custom" class="small" hidden>black code <input id="ed-cblack" type="number" min="0" max="1022"> white code <input id="ed-cwhite" type="number" min="1" max="1023"> → row <input id="ed-crow" type="number" min="1" max="1023"></span>
+    <span id="ed-mapinfo" class="muted small"></span>
+    <span class="sep"></span>
+    <span class="seg" id="ed-bits"><button data-bits="8" class="small">8-bit levels</button><button data-bits="10" class="small">10-bit codes</button></span>
+    <label class="small">Find <input id="ed-find" type="number" min="0" max="1023" placeholder="level"></label>
+    <span id="ed-findinfo" class="muted small"></span>
+  </div>
+  <div class="ed-tl"><canvas id="ed-timeline"></canvas><div id="ed-tltip" class="tip" hidden></div></div>
+  <div class="ed-grid">
+    <div class="ed-panel" id="ed-insp">
+      <h3 id="ed-seltitle">No rows selected</h3>
+      <div id="ed-selreads" class="small muted"></div>
+      <table class="ed-vals">
+        <thead><tr><th></th><th class="cR">R</th><th class="cG">G</th><th class="cB">B</th></tr></thead>
+        <tbody>
+          <tr><th id="ed-vlabel">value</th><td><input id="ed-v0" type="text"></td><td><input id="ed-v1" type="text"></td><td><input id="ed-v2" type="text"></td></tr>
+          <tr><th>Δ identity</th><td id="ed-di0"></td><td id="ed-di1"></td><td id="ed-di2"></td></tr>
+          <tr><th id="ed-dclabel">Δ compare</th><td id="ed-dc0"></td><td id="ed-dc1"></td><td id="ed-dc2"></td></tr>
+          <tr><th id="ed-stlabel">step in</th><td id="ed-st0"></td><td id="ed-st1"></td><td id="ed-st2"></td></tr>
+        </tbody>
+      </table>
+      <div class="ed-pad" id="ed-pad">
+        <span class="grp"><button data-ch="w" data-dir="-1" title="All channels down">W−</button><button data-ch="w" data-dir="1" title="All channels up">W+</button></span>
+        <span class="grp"><button data-ch="0" data-dir="-1" class="cR">R−</button><button data-ch="0" data-dir="1" class="cR">R+</button></span>
+        <span class="grp"><button data-ch="1" data-dir="-1" class="cG">G−</button><button data-ch="1" data-dir="1" class="cG">G+</button></span>
+        <span class="grp"><button data-ch="2" data-dir="-1" class="cB">B−</button><button data-ch="2" data-dir="1" class="cB">B+</button></span>
+      </div>
+      <div class="row small">
+        <label>Step <select id="ed-step"></select></label>
+        <label>Feather <input id="ed-feather" type="number" min="0" max="64" step="1"> rows</label>
+      </div>
+      <div class="row small">↑ ↓ keys move <span class="seg ed-chips" id="ed-chips"><button data-c="0" class="cR">R</button><button data-c="1" class="cG">G</button><button data-c="2" class="cB">B</button></span> <span class="muted">W all · R G B one</span></div>
+      <div class="row">
+        <button id="ed-line" class="small" title="Rows between the first and last selected rows become a straight line (per channel)">Line between ends</button>
+        <button id="ed-black" class="small" title="Rows 0…last selected row become a straight line from black that keeps that row's R:G:B (the shadow solve's straight table)">Line from black</button>
+        <button id="ed-revert" class="small" title="Selected rows back to the compare state, with the feather">Revert to compare</button>
+        <button id="ed-lock" class="small" title="Locked rows never move (L)">Lock</button>
+      </div>
+      <p id="ed-hint" class="muted small"></p>
+    </div>
+    <div class="ed-panel">
+      <div class="row" style="margin-top:0"><h3>Rows</h3><span id="ed-tdelta" class="muted small"></span><span class="grow"></span><span id="ed-flagsum" class="small flagsum"></span></div>
+      <div class="ed-tablewrap"><div>
+        <div class="vt-head" id="ed-thead"></div>
+        <div class="vt" id="ed-table"><div class="vt-spacer" id="ed-tspacer"><div id="ed-trows"></div><input id="ed-cellinput" type="text" hidden></div></div>
+      </div></div>
+    </div>
+    <div class="ed-panel ed-side">
+      <span class="seg" id="ed-tabs"><button data-tab="history" class="small">History</button><button data-tab="states" class="small">Save states</button><button data-tab="uploads" class="small">Uploads</button><button data-tab="session" class="small">Session</button></span>
+      <div id="ed-pane-history"><div id="ed-hlist" class="ed-list"></div></div>
+      <div id="ed-pane-states" hidden>
+        <div class="row"><input id="ed-snapname" type="text" placeholder="Name for the current state" style="flex:1"><button id="ed-snap2" class="small">★ Save state</button></div>
+        <div id="ed-slist" class="ed-list"></div>
+      </div>
+      <div id="ed-pane-uploads" hidden>
+        <div class="row"><button id="ed-calend" class="small" title="Only needed if an upload was interrupted and the TV stayed in calibration mode">Send CAL_END</button><button id="ed-dlbackup" class="small">Download last backup (.json)</button></div>
+        <div id="ed-ulist" class="ed-list"></div>
+      </div>
+      <div id="ed-pane-session" hidden>
+        <p id="ed-sessinfo" class="small"></p>
+        <div class="row"><button id="ed-sx" class="small">Export session</button><button id="ed-si" class="small">Import session…</button></div>
+        <div class="row"><button id="ed-compact" class="small" title="Drop states nothing points at (no save state, upload, or the current state's ancestry)">Compact history</button><button id="ed-new" class="small">New session…</button></div>
+        <p class="muted small">The session (every state, save state, upload and lock) autosaves in this browser and comes back after a reload. Export it to keep it somewhere safe or move it to another browser.</p>
+      </div>
+    </div>
+  </div>
+</div>
+<div id="ed-helpbox" class="ed-help" hidden></div>
+<input type="file" id="ed-file" accept=".cube,.json" hidden>
+<input type="file" id="ed-sessionfile" accept=".json" hidden>`;
+
+  $('ed-tools').innerHTML = TOOLS.map(t => `<button data-tool="${t.id}" title="${esc(t.title)}">${t.label}</button>`).join('');
+  $('ed-modes').innerHTML = MODES.map(m => `<button data-mode="${m.id}" title="${esc(m.title)}">${m.label}</button>`).join('');
+  $('ed-viewbtns').innerHTML = VIEWS.map((v, i) => `<button data-view="${i}" class="small" title="Rows ${Math.max(0, Math.ceil(v.x0))}–${Math.floor(v.x1)} (${v.key})">${v.label}</button>`).join('');
+  $('ed-units').innerHTML = Object.entries(UNITS).map(([k, u]) => `<option value="${k}">${u.label}</option>`).join('');
+  $('ed-map').innerHTML = Object.entries(MAPS).map(([k, m]) => `<option value="${k}">${m.label}</option>`).join('');
+  $('ed-step').innerHTML = `<optgroup label="LG words (1/32767)">${STEPS.filter(s => s.mode === 'words').map(s => `<option value="${s.id}">${s.label}</option>`).join('')}</optgroup>`
+    + `<optgroup label="Percent of the row's value">${STEPS.filter(s => s.mode === 'percent').map(s => `<option value="${s.id}">${s.label}</option>`).join('')}</optgroup>`;
+  $('ed-legend').innerHTML = CH.map((c, i) => `<label style="color:${CH_COL[i]}"><input type="checkbox" data-show="${i}">${c}</label>`).join('');
+  $('ed-thead').innerHTML = '<span title="Locked">🔒</span><span>row</span><span title="10-bit input codes that read this row">codes</span><span title="8-bit levels that read this row">8-bit</span><span class="cR">R</span><span class="cG">G</span><span class="cB">B</span><span class="cR">ΔR</span><span class="cG">ΔG</span><span class="cB">ΔB</span><span title="Smallest rise from the row below (all channels)">step</span>';
+  $('ed-helpbox').innerHTML = `<div class="row" style="margin:0 0 6px"><b>Keyboard</b><span class="grow"></span><button id="ed-helpclose" class="small">Close</button></div>
+<table>
+<tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Nudge the selection by the step (<kbd>⇧</kbd> ×10) on the active channels</td></tr>
+<tr><td><kbd>W</kbd> <kbd>R</kbd> <kbd>G</kbd> <kbd>B</kbd></td><td>Active channels: all, or just one</td></tr>
+<tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Move the selection a row (<kbd>⇧</kbd> extends)</td></tr>
+<tr><td><kbd>⌥</kbd> <kbd>←</kbd> <kbd>→</kbd></td><td>Previous / next 8-bit level (or 10-bit code): edits the two rows it reads, weighted</td></tr>
+<tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>Feather −/+ (rows the change fades over)</td></tr>
+<tr><td><kbd>,</kbd> <kbd>.</kbd></td><td>Smaller / larger step</td></tr>
+<tr><td><kbd>V</kbd> <kbd>D</kbd> <kbd>P</kbd> <kbd>E</kbd></td><td>Tools: select, drag, pencil, eraser</td></tr>
+<tr><td><kbd>L</kbd></td><td>Lock / unlock the selected rows</td></tr>
+<tr><td><kbd>⌘Z</kbd> <kbd>⇧⌘Z</kbd></td><td>Undo / redo (Ctrl+Z / Ctrl+Y). Nothing is lost: undo then edit starts a branch, still on the timeline</td></tr>
+<tr><td><kbd>⌘S</kbd></td><td>Save state (name the current state)</td></tr>
+<tr><td><kbd>M</kbd></td><td>Chart: Δ identity → value → step → Δ compare</td></tr>
+<tr><td><kbd>1</kbd>…<kbd>5</kbd> <kbd>F</kbd> <kbd>=</kbd> <kbd>−</kbd></td><td>Views: black, shadows, low, all, top · fit selection · zoom</td></tr>
+<tr><td><kbd>Home</kbd> <kbd>End</kbd></td><td>Row 0 / the last row an input reaches</td></tr>
+<tr><td><kbd>U</kbd></td><td>Back up, then upload (asks first)</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>Clear the selection, close this</td></tr>
+</table>
+<p class="muted">Mouse: click / drag rows in the chart or the table; click a level in the strip; double-click a table value to type it. Space-drag or ⇧-wheel pans, pinch or ⌘/⌥-wheel zooms.</p>`;
+}
+
+// ---------------------------------------------------------------- messages
+
+function note(text, cls = '') {
+  const el = $('ed-msg');
+  if (!el) return;
+  el.textContent = text;
+  el.className = 'ed-msg' + (cls ? ' ' + cls : '');
+}
+
+// ---------------------------------------------------------------- mapping + prefs
+
+function mapParams() { return S.prefs.mapping === 'custom' ? S.prefs.custom : (MAPS[S.prefs.mapping] || MAPS.full); }
+function rebuildMap() {
+  try { S.map = E.rowMapping(mapParams()); }
+  catch (e) { note(`Mapping not usable (${e.message}); back to full range.`, 'bad'); S.prefs.mapping = 'full'; S.map = E.rowMapping(MAPS.full); }
+  S.ver++;
+}
+function sanitizePrefs(p) {
+  const d = clone(DEFAULT_PREFS);
+  if (!MODES.some(m => m.id === p.mode)) p.mode = d.mode;
+  if (!UNITS[p.units]) p.units = d.units;
+  if (!STEPS.some(s => s.id === p.step)) p.step = d.step;
+  p.feather = Math.max(0, Math.min(64, Math.round(Number(p.feather) || 0)));
+  for (const k of ['channels', 'show']) p[k] = Array.isArray(p[k]) && p[k].length === 3 ? p[k].map(x => (x ? 1 : 0)) : d[k];
+  if (!TOOLS.some(t => t.id === p.tool)) p.tool = d.tool;
+  if (!p.view || !(Number(p.view.x1) > Number(p.view.x0))) p.view = d.view;
+  if (!MAPS[p.mapping]) p.mapping = d.mapping;
+  if (!p.custom || typeof p.custom !== 'object') p.custom = d.custom;
+  p.bits = p.bits === 10 ? 10 : 8;
+  if (!['history', 'states', 'uploads', 'session'].includes(p.tab)) p.tab = d.tab;
+  return p;
+}
+function loadPrefs() {
+  try { const p = JSON.parse(App.store.get(KEY_PREFS) || 'null'); if (p && typeof p === 'object') S.prefs = sanitizePrefs({ ...clone(DEFAULT_PREFS), ...p }); }
+  catch { S.prefs = clone(DEFAULT_PREFS); }
+  rebuildMap();
+}
+function savePrefsSoon() {
+  clearTimeout(S.saved.prefsTimer);
+  S.saved.prefsTimer = setTimeout(() => App.store.set(KEY_PREFS, JSON.stringify(S.prefs)), 500);
+}
+function setPref(k, v) { S.prefs[k] = v; savePrefsSoon(); renderSoon(); }
+
+// ---------------------------------------------------------------- view + selection
+
+function setView(x0, x1) {
+  const span = Math.min(Math.max(x1 - x0, 8), N);
+  let a = (x0 + x1) / 2 - span / 2, b = a + span;
+  if (a < -0.5) { b += -0.5 - a; a = -0.5; }
+  if (b > N - 0.5) { a -= b - (N - 0.5); b = N - 0.5; }
+  S.prefs.view = { x0: Math.max(-0.5, a), x1: b };
+  savePrefsSoon(); renderSoon();
+}
+function zoom(f, at) {
+  const v = S.prefs.view, c = at ?? (S.sel ? (S.sel.lo + S.sel.hi) / 2 : (v.x0 + v.x1) / 2);
+  setView(c - (c - v.x0) * f, c + (v.x1 - c) * f);
+}
+function revealSel() {
+  if (!S.sel) return;
+  const v = S.prefs.view, span = v.x1 - v.x0, { lo, hi } = S.sel;
+  if (lo - 0.5 >= v.x0 && hi + 0.5 <= v.x1) return;
+  if (hi - lo + 6 > span) setView(lo - 3, hi + 3);
+  else { const c = (lo + hi) / 2; setView(c - span / 2, c + span / 2); }
+}
+function fitSel() { if (S.sel) { const pad = Math.max(3, (S.sel.hi - S.sel.lo) * 0.25 + S.prefs.feather); setView(S.sel.lo - pad, S.sel.hi + pad); } }
+function select(sel, { reveal = true, scroll = true } = {}) {
+  S.sel = sel;
+  if (sel && reveal) revealSel();
+  if (sel && scroll) scrollTableTo(sel.lo, sel.hi);
+  renderSoon();
+}
+function selRows(a, b, anchor = a) {
+  a = clampRow(a); b = clampRow(b);
+  select({ lo: Math.min(a, b), hi: Math.max(a, b), anchor: clampRow(anchor), code: null });
+}
+function selCode(code, bits, level) {
+  const x = S.map.rowOfCode(code), rows = S.map.rowsForCode(code);
+  select({ lo: rows[0].row, hi: rows[rows.length - 1].row, anchor: rows[0].row, code: { code, bits, level, x } });
+}
+const codeOfLevel = (l, bits = S.prefs.bits) => (bits === 8 ? S.map.code8(l) : l);
+function stepLevel(dir) {
+  const bits = S.prefs.bits, max = bits === 8 ? 255 : 1023, m = S.map;
+  let l;
+  if (S.sel && S.sel.code && S.sel.code.bits === bits) l = S.sel.code.level + dir;
+  else {
+    const ref = S.sel ? (dir > 0 ? S.sel.hi : S.sel.lo) : (dir > 0 ? -1 : N);
+    if (dir > 0) { l = 0; while (l < max && m.rowOfCode(codeOfLevel(l, bits)) <= ref) l++; }
+    else { l = max; while (l > 0 && m.rowOfCode(codeOfLevel(l, bits)) >= ref) l--; }
+  }
+  l = Math.max(0, Math.min(max, l));
+  selCode(codeOfLevel(l, bits), bits, l);
+}
+function moveSel(dir, e) {
+  if (e.altKey) return stepLevel(dir);
+  if (!S.sel) return selRows(Math.max(0, Math.ceil(S.prefs.view.x0)), Math.max(0, Math.ceil(S.prefs.view.x0)));
+  const { lo, hi, anchor } = S.sel;
+  if (e.shiftKey && !S.sel.code) {
+    const end = (anchor === lo ? hi : lo) + dir;
+    return selRows(anchor, end, anchor);
+  }
+  if (S.sel.code) {   // from a level to the next whole row in that direction
+    const x = S.sel.code.x, r = clampRow(dir > 0 ? Math.floor(x) + 1 : Math.ceil(x) - 1);
+    return selRows(r, r, r);
+  }
+  const n = hi - lo, a = Math.max(0, Math.min(N - 1 - n, lo + dir));
+  selRows(a, a + n, a);
+}
+
+// ---------------------------------------------------------------- editing
+
+const stepDef = () => STEPS.find(s => s.id === S.prefs.step) || STEPS[0];
+const selOpts = sel => (sel.code ? { center: sel.code.x } : { lo: sel.lo, hi: sel.hi });
+function needSel() {
+  if (S.sel) return true;
+  note('Select a row first: click the chart or the table, or a level in the strip.');
+  return false;
+}
+// Bookkeeping after the history head changed (edit, undo, jump, load).
+function after(res, label, { edited = true } = {}) {
+  if (edited) { S.ver++; S.flip = null; saveSoon(); scheduleLive(); }
+  let msg = label;
+  if (res && res.moved) msg += ` · ${plural(res.moved, 'row')} nearby moved to stay monotone`;
+  if (res && res.stuck) msg += ` · ${plural(res.stuck, 'fall')} left between locked rows`;
+  note(msg, res && res.stuck ? 'bad' : '');
+  renderSoon();
+}
+function commitEdit(res, label) {
+  if (E.wordsEqual(res.words, cur())) { note(`${label}: no change${res.stuck ? ' (locked rows hold it)' : ''}`); return false; }
+  S.run = null;
+  S.hist.add(res.words, { label });
+  after(res, label);
+  return true;
+}
+
+// Arrow keys and the pad: a run on the same rows, channels, feather and kind of step is one history step,
+// recomputed from where the run started (so ±1 word × 10 never drifts, and a run that comes back disappears).
+function nudge(dir, { mult = 1, channels = S.prefs.channels } = {}) {
+  if (!S.hist.size || S.stroke) return;
+  if (!needSel()) return;
+  if (!channels.some(Boolean)) { note('No channel is active: press W for all, or R, G, B.'); return; }
+  const sel = S.sel, st = stepDef(), amount = dir * mult * st.amount;
+  const key = JSON.stringify([sel.lo, sel.hi, sel.code ? sel.code.x : null, channels, S.prefs.feather, st.mode, S.lockVer]);
+  const r = S.run;
+  const cont = !!r && r.key === key && S.hist.current === (r.node ?? r.baseNode) && (r.node === null || S.hist.canAmend());
+  const base = cont ? r.base : cur(), baseNode = cont ? r.baseNode : S.hist.current;
+  const total = cont ? round6(r.total + amount) : amount;
+  const res = E.nudge(base, { ...selOpts(sel), feather: S.prefs.feather, channels, mode: st.mode, amount: total, locks: S.locks });
+  const label = `${chName(channels)} ${amountText(st.mode, total)} · ${where(sel)}`;
+  if (E.wordsEqual(res.words, base)) {
+    const had = cont && r.node !== null;
+    if (had) S.hist.drop();
+    S.run = { key, base, baseNode, total, node: null };
+    const why = !total ? 'back where this run started'
+      : st.mode === 'percent' ? 'rounds to no change yet (a small % of a dark row is under one word)' : 'no change (locked rows hold it)';
+    after(null, `${label}: ${why}`, { edited: had });
+    return;
+  }
+  if (cont && r.node !== null) { S.hist.amend(res.words, label); r.total = total; }
+  else { S.hist.add(res.words, { label }); S.run = { key, base, baseNode, total, node: S.hist.current }; }
+  after(res, label);
+}
+function toolLine(fromBlack) {
+  if (!needSel()) return;
+  const { lo, hi } = S.sel, ch = S.prefs.channels;
+  if (!fromBlack && hi - lo < 2) return note('Select at least 3 rows: the end rows stay and the rows between become a straight line.');
+  if (fromBlack && hi < 2) return note('Select a row above 1: rows 0…that row become a straight line from black.');
+  const label = fromBlack ? `Line from black to row ${hi}${ch.every(Boolean) ? ' (keeps its R:G:B)' : ` (${chName(ch)})`}` : `Line ${chName(ch)} · ${rowsText(lo, hi)}`;
+  commitEdit(E.line(cur(), { lo, hi, fromBlack, channels: ch, locks: S.locks }), label);
+}
+function toolRevert() {
+  if (!needSel()) return;
+  const c = cmpInfo();
+  if (!c) return note('Nothing to compare with yet.');
+  const { lo, hi } = S.sel;
+  commitEdit(E.revert(cur(), c.words, { lo, hi, feather: S.prefs.feather, channels: S.prefs.channels, locks: S.locks }),
+    `Revert ${chName(S.prefs.channels)} · ${rowsText(lo, hi)} → ${c.label}`);
+}
+function toolLock() {
+  if (!needSel()) return;
+  const { lo, hi } = S.sel;
+  let all = true;
+  for (let r = lo; r <= hi; r++) if (!S.locks[r]) all = false;
+  for (let r = lo; r <= hi; r++) S.locks[r] = all ? 0 : 1;
+  S.lockVer++; S.run = null; saveSoon();
+  note(`${all ? 'Unlocked' : 'Locked'} ${rowsText(lo, hi)}${all ? '' : ': edits and the monotone repair leave them alone'}`);
+  renderSoon();
+}
+function parseUnits(text) {
+  const v = Number(String(text).trim().replace(/[−–]/g, '-').replace(',', '.'));
+  if (String(text).trim() === '' || !Number.isFinite(v)) return null;
+  return Math.max(0, Math.min(MAXW, Math.round(v / unitK())));
+}
+function setValue(row, c, text) {
+  const w = parseUnits(text);
+  if (w === null) { note(`"${text}" isn't a number`, 'bad'); return; }
+  if (S.locks[row]) { note(`Row ${row} is locked (select it and press L to unlock).`, 'bad'); return; }
+  if (w === cur()[c * N + row]) return;
+  const ch = [0, 1, 2].map(i => (i === c ? 1 : 0));
+  commitEdit(E.paint(cur(), { lo: row, hi: row, channels: ch, locks: S.locks, value: () => w }), `Set ${CH[c]} row ${row} = ${fmtW(w)}`);
+}
+function setFeather(v) { setPref('feather', Math.max(0, Math.min(64, Math.round(v)))); S.run = null; note(`Feather ${S.prefs.feather} row${S.prefs.feather === 1 ? '' : 's'}${S.prefs.feather ? ' (the change fades out over these rows each side)' : ' (hard edges)'}`); }
+function stepBy(d) {
+  const i = Math.max(0, Math.min(STEPS.length - 1, STEPS.findIndex(s => s.id === S.prefs.step) + d));
+  setPref('step', STEPS[i].id); note(`Step ${STEPS[i].label}`);
+}
+function solo(c) { setPref('channels', c === 'w' ? [1, 1, 1] : [0, 1, 2].map(i => (i === c ? 1 : 0))); note(`Arrow keys move ${c === 'w' ? 'all channels (W)' : CH[c]}`); }
+
+// ---------------------------------------------------------------- history navigation
+
+function moved(from, what) {
+  S.run = null; S.flip = null; S.ver++;
+  const a = rootOf(from), b = rootOf(S.hist.current);
+  if (S.live.on && a && b && a.id !== b.id) pauseLive('you moved to a different loaded LUT; arm live again to upload it');
+  const h = S.hist.head, f = S.hist.get(from), nm = n => `${n.name ? `★ ${n.name} — ` : ''}${n.label}`;
+  note(what === 'Undo' && f ? `Undid ${f.label}` : what === 'Redo' ? `Redid ${nm(h)}` : `${what}: ${nm(h)}`);
+  saveSoon(); scheduleLive(); renderSoon();
+}
+function undo() {
+  if (S.stroke) return;
+  const from = S.hist.current;
+  if (!S.hist.undo()) return note('Nothing to undo: this is where the loaded LUT started.');
+  moved(from, 'Undo');
+}
+function redo() {
+  if (S.stroke) return;
+  const from = S.hist.current;
+  if (!S.hist.redo()) return note('Nothing to redo.');
+  moved(from, 'Redo');
+}
+function jumpTo(id, what = 'Went to') {
+  const from = S.hist.current;
+  if (from === id || !S.hist.jump(id)) return;
+  moved(from, what);
+}
+function saveState(name) {
+  const n = S.hist.head;
+  if (!n) return;
+  const count = [...S.hist.nodes.values()].filter(x => x.name).length;
+  if (name === undefined || name === null) {
+    name = prompt('Name this state:', n.name || `State ${count + 1}`);
+    if (name === null) return;
+  }
+  name = String(name).trim() || `State ${count + 1}`;
+  S.hist.name(n.id, name);
+  S.run = null; S.ver++; saveSoon();
+  note(`Saved state ★ ${name}`, 'ok');
+  renderSoon();
+}
+
+// ---------------------------------------------------------------- loading + export
+
+function load(words, label, meta = {}) {
+  S.run = null; S.flip = null;
+  S.hist.add(words, { parent: null, kind: 'load', label, meta });
+  if (S.live.on) pauseLive('a different LUT was loaded; arm live again to upload it');
+  if (!S.sel) select({ lo: 0, hi: 0, anchor: 0, code: null }, { reveal: false });
+  after(null, `Loaded ${label}`);
+}
+function loadRecord(rec, what) {
+  let w;
+  try { w = E.wordsFromBase64(rec.data); } catch (e) { note(`${what}: ${e.message}`, 'bad'); return; }
+  if (S.hist.size && E.wordsEqual(w, cur())) { note(`The current state already equals this ${what}.`); return; }
+  // Already in the history (an earlier load, an uploaded edit, a backup): go there instead of adding a copy.
+  const id = S.hist.find(w);
+  if (id !== null) { jumpTo(id, `Went to the state equal to this ${what}`); return; }
+  load(w, `${what} · ${rec.pictureMode || 'active mode'} · ${when(rec.at)}`, { mode: rec.pictureMode || null, at: rec.at });
+}
+async function readTVNow() {
+  if (!App.connected) { note('Connect to the TV first (section 1).', 'bad'); return null; }
+  if (App.busy) { note('The TV is busy; try again in a moment.'); return null; }
+  note('Reading the TV…');
+  const rec = await App.read();
+  if (!rec) note('Could not read the TV (see the log).', 'bad');
+  return rec;
+}
+async function loadFromTV(fresh) {
+  if (!fresh) {
+    if (!App.lastRead) { note('No TV read yet: press Read TV.'); return; }
+    loadRecord(App.lastRead, 'TV read');
+    return;
+  }
+  const wasEmpty = !S.hist.size, rec = await readTVNow();
+  if (rec && !wasEmpty) loadRecord(rec, 'TV read');
+}
+function loadUnity() {
+  if (!confirm('Load unity (identity)?\n\nEvery row becomes the identity value. Uploading it replaces whatever calibration the TV has (the TV\'s LUT is still backed up first). Use it only if you mean to start from identity.')) return;
+  load(E.unityWords(), 'Unity (identity)', { unity: true });
+}
+function storedBackups() {
+  const out = [];
+  for (const k of App.store.keys('lgweblut.backup.')) {
+    try {
+      const j = JSON.parse(App.store.get(k));
+      if (j && typeof j.data === 'string') out.push({ key: k, first: k.startsWith('lgweblut.backup.first.'), mode: j.pictureMode, at: j.at, rec: j });
+    } catch { /* not ours */ }
+  }
+  return out.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+}
+function splicePreset(preset, name) {
+  if (!S.hist.size) throw new Error('load the LUT to splice into first');
+  const top = preset.top, blend = preset.blendRows ?? 12;
+  for (let r = 0; r <= Math.min(N - 1, top + blend); r++) if (S.locks[r]) throw new Error(`row ${r} is locked; unlock rows 0–${top + blend} to splice`);
+  if (!confirm(`Splice the shadow preset "${name}" (rows 0–${top}, blended over ${blend} rows) into the current state?\n\nA shadow preset only fits the OLED Light, contrast, black level and picture mode it was solved on. Turn off any other near-black lift, or the shadows lift twice.`)) return;
+  const rows = L.shadow.spliceShadowPreset(preset, E.rowsFromWords(cur())).map(r => r.map(v => Math.min(1, Math.max(0, v))));
+  commitEdit({ words: E.wordsFromRows(rows), moved: 0, stuck: 0 }, `Splice shadow preset ${name} (rows 0–${top} + ${blend} blend)`);
+}
+async function loadFile(file) {
+  let text;
+  try { text = await file.text(); } catch (e) { note(`${file.name}: ${e.message}`, 'bad'); return; }
+  try {
+    if (/\.cube$/i.test(file.name) || /^\s*(TITLE|LUT_1D_SIZE|LUT_3D_SIZE)/m.test(text.slice(0, 4000))) {
+      load(E.wordsFromRows(L.parseCube1D(text)), `File ${file.name}`, { file: file.name });
+      return;
+    }
+    const j = JSON.parse(text);
+    if (j && j.format === 'lgweblut-session') { importSession(j, file.name); return; }
+    if (j && typeof j.data === 'string') {
+      load(E.wordsFromBase64(j.data), `File ${file.name}${j.pictureMode ? ` · ${j.pictureMode}` : ''}`, { mode: j.pictureMode || null, file: file.name });
+      return;
+    }
+    if (j && Number.isInteger(j.top) && Array.isArray(j.rows)) { splicePreset(j, file.name); return; }
+    throw new Error('not a 1D LUT (.cube, backup .json), an editor session or a shadow preset');
+  } catch (e) { note(`${file.name}: ${e.message}`, 'bad'); }
+}
+function stateRecord(id) {
+  const n = S.hist.get(id);
+  return { format: 'lgweblut-1d', at: new Date().toISOString(), label: n.name || n.label, pictureMode: modeOf(id),
+           command: 'GET_1D_DPG_DATA', dataType: 'unsigned integer16', dataCount: 3 * N, data: E.wordsToBase64(n.words) };
+}
+const fileStem = id => `lg-1d-${(modeOf(id) || 'edit')}-${App.stampOf(Date.now())}`;
+function exportCube(id = S.hist.current) {
+  const n = S.hist.get(id);
+  App.download(`${fileStem(id)}.cube`, L.cube1DText(E.rowsFromWords(n.words), `LG 1D ${n.name || n.label}`), 'text/plain');
+}
+function exportJSON(id = S.hist.current) { App.download(`${fileStem(id)}.json`, JSON.stringify(stateRecord(id), null, 2), 'application/json'); }
+
+// ---------------------------------------------------------------- TV: reads, uploads, live, A/B
+
+App.on('read', rec => {
+  let w;
+  try { w = E.wordsFromBase64(rec.data); } catch (e) { note(`TV read not usable: ${e.message}`, 'bad'); return; }
+  S.tv = { words: w, at: rec.at, mode: rec.pictureMode || null, unverified: false };
+  if (!S.ready) { S.pendingRead = rec; return; }   // the autosaved session isn't restored yet
+  onTVRead(rec, w);
+});
+function onTVRead(rec, w) {
+  const label = `TV read · ${rec.pictureMode || 'active mode'} · ${when(rec.at)}`;
+  if (!S.hist.size) { load(w, label, { mode: rec.pictureMode || null, at: rec.at }); return; }
+  const id = S.hist.find(w);
+  if (id !== null) S.hist.record('read', { id, mode: rec.pictureMode || null });
+  else S.hist.add(w, { parent: null, kind: 'tv', label, meta: { mode: rec.pictureMode || null, at: rec.at }, select: false });
+  S.ver++; saveSoon();
+  const d = E.diffSummary(w, cur());
+  note(d.rows ? `TV read: it differs from the current state in ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)}). Load ▾ → Last TV read to edit what's on the TV.` : 'TV read: it matches the current state.', d.rows ? '' : 'ok');
+  renderSoon();
+}
+App.on('connection', on => { if (!on) pauseLive('the TV disconnected'); renderSoon(); });
+App.on('busy', b => { renderSoon(); if (!b && S.live.again) scheduleLive(100); });
+App.on('storage-error', e => {
+  if (e && e.key === KEY_SESSION) {
+    S.saved.error = e.message;
+    note('Autosave failed: this browser\'s storage is full. Export the session (Session tab), then compact the history.', 'bad');
+    renderSoon();
+  }
+});
+
+function confirmText(node, mode) {
+  const lines = [`Upload "${node.name || node.label}" to the ${mode} 1D LUT?`, ''];
+  if (S.tv) {
+    const d = E.diffSummary(S.tv.words, node.words);
+    lines.push(d.rows ? `It differs from what the editor last saw on the TV in ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)}${peakText(d)}).` : 'It is the same as what the editor last saw on the TV.');
+  } else lines.push("The editor hasn't seen the TV's LUT yet.");
+  const m = modeOf(node.id);
+  if (m && m !== mode) lines.push('', `⚠ This state was loaded from ${m}; the TV is in ${mode}.`);
+  const r = rootOf(node.id);
+  if (r && r.meta && r.meta.unity) lines.push('', '⚠ This state started from unity (identity), not from a TV read or a file.');
+  lines.push('', "The TV's current LUT is read and kept as a backup first.");
+  return lines.join('\n');
+}
+
+// Upload a history state. Returns true when it was uploaded and the read-back matched.
+async function uploadNode(id, { live = false, flip = false } = {}) {
+  const node = S.hist.get(id);
+  if (!node) return false;
+  if (!App.connected) { note('Connect to the TV first (section 1).', 'bad'); return false; }
+  if (App.busy) { note('The TV is busy; try again in a moment.'); return false; }
+  const words = node.words.slice(), rows = E.rowsFromWords(words), data = E.wordsToBase64(words);
+  if (L.upload1DBody(rows).data !== data) { note('Internal check failed: the encoded table differs from the editor state. Nothing was sent.', 'bad'); return false; }
+  const expect = S.tv ? S.tv.words : null, label = node.name || node.label;
+  S.uploading = id; renderSoon();
+  const res = await App.uploadRows(rows, {
+    label,
+    confirm: live || flip ? null : mode => confirm(confirmText(node, mode)),
+    check: backup => {
+      let bw;
+      try { bw = E.wordsFromBase64(backup.data); } catch (e) { return `the backup isn't readable (${e.message})`; }
+      if (live && S.live.mode && backup.pictureMode !== S.live.mode) return `the picture mode changed to ${backup.pictureMode}`;
+      if (expect && !E.wordsEqual(bw, expect)) {
+        if (live || flip) return 'the TV LUT changed outside the editor (it is kept as a backup state)';
+        if (!confirm("The TV's LUT changed since the editor last saw it (another tool, or a picture reset?). It has been kept as a backup state.\n\nUpload anyway?")) return 'cancelled: the TV had changed';
+      }
+      return true;
+    },
+  });
+  S.uploading = null;
+  let backupId = null;
+  if (res.backup) {
+    const bw = E.wordsFromBase64(res.backup.data), outside = expect && !E.wordsEqual(bw, expect);
+    backupId = S.hist.find(bw);
+    if (backupId === null) {
+      backupId = S.hist.add(bw, { parent: null, kind: 'tv', select: false, meta: { mode: res.backup.pictureMode, at: res.backup.at },
+        label: `TV before upload · ${res.backup.pictureMode} · ${when(res.backup.at)}${outside ? ' (changed outside the editor)' : ''}` }).id;
+    }
+    S.tv = { words: bw, at: res.backup.at, mode: res.backup.pictureMode, unverified: false };
+  }
+  if (res.cancelled) { note('Upload cancelled: nothing was read or written.'); renderSoon(); return false; }
+  const ev = { id, backup: backupId, mode: res.mode, live: live || undefined, flip: flip || undefined };
+  if (res.aborted || !res.ok) {
+    const why = res.aborted || res.error;
+    S.hist.record('upload', { ...ev, ok: false, aborted: res.aborted ? true : undefined, error: why });
+    S.ver++; saveSoon();
+    if (live) pauseLive(why);
+    note(`${live ? 'Live paused. ' : ''}${res.aborted ? 'Upload stopped before writing anything' : 'Upload failed'}: ${why}`, 'bad');
+    renderSoon();
+    return false;
+  }
+  S.hist.record('upload', { ...ev, ok: true, verified: res.verified });
+  S.tv = res.after ? { words: E.wordsFromBase64(res.after.data), at: res.after.at, mode: res.after.pictureMode, unverified: false }
+    : { words, at: new Date().toISOString(), mode: res.mode, unverified: true };
+  S.ver++; saveSoon();
+  if (res.verified) note(`${live ? 'Live: ' : flip ? 'A/B: ' : ''}uploaded and verified → ${res.mode} · ${label}`, 'ok');
+  else {
+    note(res.after ? 'Uploaded, but the read-back differs from what was sent. Check the log.' : `Uploaded; the read-back failed (${res.verifyError || 'unknown'}).`, 'bad');
+    if (live) pauseLive('the read-back did not match');
+  }
+  renderSoon();
+  return res.verified;
+}
+function uploadCurrent() {
+  if (!S.hist.size) return;
+  if (S.live.on) { note('Live is on: changes upload by themselves.'); return; }
+  uploadNode(S.hist.current);
+}
+
+function scheduleLive(delay = 400) {
+  if (!S.live.on) return;
+  clearTimeout(S.live.timer);
+  S.live.timer = setTimeout(liveTick, delay);
+}
+async function liveTick() {
+  if (!S.live.on || S.stroke) return;
+  if (S.live.busy || App.busy) { S.live.again = true; return; }
+  const id = S.hist.current, w = S.hist.words(id);
+  if (!w || (S.tv && !S.tv.unverified && E.wordsEqual(w, S.tv.words))) { renderSoon(); return; }
+  S.live.busy = true; S.live.again = false; renderSoon();
+  try { await uploadNode(id, { live: true }); }
+  finally { S.live.busy = false; }
+  if (S.live.on && (S.live.again || S.hist.current !== id)) scheduleLive(120);
+  renderSoon();
+}
+async function toggleLive() {
+  if (S.live.on) { pauseLive(null); return; }
+  if (!S.hist.size) return;
+  const rec = await readTVNow();
+  if (!rec) return;
+  const mode = rec.pictureMode;
+  if (!L.calPictureMode(mode)) { note(`Picture mode "${mode}" can't be calibrated; live stays off.`, 'bad'); return; }
+  const d = E.diffSummary(S.tv.words, cur()), lines = [`Live upload to the ${mode} 1D LUT?`, '',
+    'Every change uploads about half a second after you stop. Each upload backs up first; live pauses if the TV changes outside the editor, the picture mode changes, or you load or jump to another LUT.', ''];
+  lines.push(d.rows ? `The current state differs from the TV in ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)}${peakText(d)}): it uploads right away.` : 'The current state matches the TV.');
+  const m = modeOf(S.hist.current);
+  if (m && m !== mode) lines.push('', `⚠ This state was loaded from ${m}; the TV is in ${mode}.`);
+  if (!confirm(lines.join('\n'))) { note('Live stays off.'); return; }
+  S.live.on = true; S.live.mode = mode; S.flip = null;
+  note(`Live: every change uploads to ${mode}.`, 'ok');
+  scheduleLive(30); renderSoon();
+}
+function pauseLive(reason) {
+  if (!S.live.on) return;
+  S.live.on = false; clearTimeout(S.live.timer);
+  note(reason ? `Live paused: ${reason}.` : 'Live off.', reason ? 'bad' : '');
+  renderSoon();
+}
+async function flipAB() {
+  if (S.live.on) { note('Turn live off to flip A/B.'); return; }
+  const a = S.hist.current, c = cmpInfo();
+  let b = c ? c.id : null;
+  if (c && b === null) b = S.hist.add(c.words, { parent: null, kind: 'tv', label: `TV state · ${S.tv && S.tv.mode || ''}`, select: false }).id;
+  if (b === null || b === a || E.wordsEqual(S.hist.words(b), S.hist.words(a))) { note('A/B needs a compare state that differs from the current one (pick one under Compare).'); return; }
+  if (!S.flip || S.flip.a !== a || S.flip.b !== b) {
+    const bn = S.hist.get(b);
+    if (!confirm(`A/B flip uploads B (compare: ${bn.name || bn.label}) and A (the current state) in turn, each with a backup first.\n\nStart with B?`)) return;
+    S.flip = { a, b, showing: S.tv && E.wordsEqual(S.tv.words, S.hist.words(a)) ? 'a' : null };
+  }
+  const next = S.flip.showing === 'b' ? 'a' : 'b';
+  const ok = await uploadNode(next === 'a' ? a : b, { flip: true });
+  if (ok && S.flip) S.flip.showing = next;
+  renderSoon();
+}
+
+// ---------------------------------------------------------------- session: autosave, export, import
+
+function sessionObj() {
+  const locks = [];
+  for (let r = 0; r < N; r++) if (S.locks[r]) locks.push(r);
+  return { format: 'lgweblut-session', version: 1, savedAt: new Date().toISOString(), history: S.hist.serialize(), locks, cmp: S.cmp };
+}
+function applySession(obj) {
+  if (!obj || obj.format !== 'lgweblut-session' || obj.version !== 1) throw new Error('not an editor session (or a newer version)');
+  const h = L.History.deserialize(obj.history), locks = new Uint8Array(N);
+  for (const r of obj.locks || []) if (Number.isInteger(r) && r >= 0 && r < N) locks[r] = 1;
+  pauseLive('the session changed');
+  S.hist = h; S.locks = locks; S.lockVer++;
+  S.cmp = obj.cmp === 'start' || (Number.isInteger(obj.cmp) && h.get(obj.cmp)) ? obj.cmp : 'tv';
+  S.sel = null; S.run = null; S.flip = null; S.ver++; S.tl.follow = true;
+}
+function saveSoon() { clearTimeout(S.saved.timer); S.saved.timer = setTimeout(saveNow, 700); }
+function saveNow() {
+  clearTimeout(S.saved.timer);
+  if (!S.hist.size) return;
+  let text = JSON.stringify(sessionObj());
+  if (text.length > 2500000) {
+    const n = S.hist.compact(typeof S.cmp === 'number' ? [S.cmp] : []);
+    text = JSON.stringify(sessionObj());
+    note(`The autosave got big, so the history was compacted (${plural(n, 'state')} nothing pointed at were dropped).`);
+  }
+  S.saved.error = null;
+  App.store.set(KEY_SESSION, text);
+  S.saved.at = Date.now(); S.saved.size = text.length;
+  renderSoon();
+}
+function exportSession() { saveNow(); App.download(`lg-1d-session-${App.stampOf(Date.now())}.json`, JSON.stringify(sessionObj()), 'application/json'); }
+function importSession(obj, name) {
+  const h = L.History.deserialize(obj.history);   // validate before asking
+  if (S.hist.size && !confirm(`Replace the current session (${plural(S.hist.size, 'state')}) with ${name} (${plural(h.size, 'state')})?\n\nExport the current one first if you want to keep it.`)) return;
+  applySession(obj);
+  saveNow();
+  note(`Imported session ${name}: ${plural(S.hist.size, 'state')}.`, 'ok');
+  renderSoon();
+}
+function newSession() {
+  if (!confirm(`Start a new, empty session?\n\nThe current one (${plural(S.hist.size, 'state')}) is removed from this browser. Export it first to keep it.`)) return;
+  pauseLive('new session');
+  S.hist = new L.History(); S.locks = new Uint8Array(N); S.lockVer++; S.cmp = 'tv';
+  S.sel = null; S.run = null; S.flip = null; S.ver++;
+  App.store.remove(KEY_SESSION);
+  S.saved.at = null; S.saved.size = 0;
+  note('New session: load a LUT to start.');
+  renderSoon();
+}
+function compactHistory() {
+  const before = S.hist.size;
+  if (!confirm('Compact the history?\n\nKeeps the current state, every save state, every uploaded or backed-up state and the states leading to them; drops other branches.')) return;
+  S.hist.compact(typeof S.cmp === 'number' ? [S.cmp] : []);
+  S.ver++; S.tl.follow = true; saveNow();
+  note(`Compacted: ${plural(before - S.hist.size, 'state')} dropped, ${S.hist.size} kept.`);
+}
+
+// ---------------------------------------------------------------- rendering
+
+let raf = 0;
+function renderSoon() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); }); }
+function theme() {
+  const cs = getComputedStyle(document.documentElement), v = n => cs.getPropertyValue(n).trim();
+  const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+  return {
+    fg: v('--fg'), muted: v('--muted'), bg: v('--bg'), line: v('--line'), accent: v('--accent'), bad: v('--bad'), ok: v('--ok'),
+    sel: dark ? '78,161,255' : '0,113,227', lock: dark ? 'rgba(255,170,60,.18)' : 'rgba(255,150,0,.15)',
+    head: dark ? 'rgba(255,255,255,.045)' : 'rgba(0,0,0,.04)', amber: '#d99a00', orange: '#e8661a', purple: '#9b59b6', blue: '#3b7dd8', gold: '#e2b400',
+  };
+}
+function fitCanvas(cv) {
+  const dpr = window.devicePixelRatio || 1, w = Math.max(1, cv.clientWidth), h = Math.max(1, cv.clientHeight);
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  const g = cv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { g, w, h };
+}
+const xOf = (row, w) => PAD.l + (row - S.prefs.view.x0) / (S.prefs.view.x1 - S.prefs.view.x0) * (w - PAD.l - PAD.r);
+const rowAtX = (px, w) => S.prefs.view.x0 + (px - PAD.l) / (w - PAD.l - PAD.r) * (S.prefs.view.x1 - S.prefs.view.x0);
+function niceStep(span, count) {
+  const raw = span / Math.max(count, 1), p = 10 ** Math.floor(Math.log10(raw)), f = raw / p;
+  return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p;
+}
+function chartMode() { return S.prefs.mode === 'ref' && !cmpInfo() ? 'delta' : S.prefs.mode; }
+function seriesVal(words, c, r, ref, mode) {
+  const v = words[c * N + r], k = unitK();
+  if (mode === 'value') return v * k;
+  if (mode === 'step') return r ? (v - words[c * N + r - 1]) * k : null;
+  if (mode === 'ref') return ref ? (v - ref[c * N + r]) * k : null;
+  return (v - E.identityWord(r)) * k;
+}
+function yRange(words, ref, r0, r1, mode) {
+  let lo = Infinity, hi = -Infinity;
+  const take = v => { if (v !== null && Number.isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; } };
+  for (let r = r0; r <= r1; r++) {
+    for (let c = 0; c < 3; c++) {
+      if (!S.prefs.show[c]) continue;
+      take(seriesVal(words, c, r, ref, mode));
+      if (ref && mode !== 'ref') take(seriesVal(ref, c, r, null, mode));
+    }
+  }
+  const k = unitK();
+  if (mode !== 'value') take(0);
+  if (mode === 'step') take(32 * k);
+  if (lo === Infinity) { lo = 0; hi = 1; }
+  const minSpan = (mode === 'value' ? 64 : mode === 'step' ? 48 : 12) * k;
+  if (hi - lo < minSpan) { const m = (hi + lo) / 2; lo = m - minSpan / 2; hi = m + minSpan / 2; }
+  const pad = (hi - lo) * 0.08;
+  return [lo - pad, hi + pad];
+}
+
+function drawChart() {
+  const cv = $('ed-chart'), { g, w, h } = fitCanvas(cv), th = theme();
+  const words = cur(), cmp = cmpInfo(), ref = cmp ? cmp.words : null, a = an(), mode = chartMode();
+  const v = S.prefs.view, r0 = Math.max(0, Math.floor(v.x0)), r1 = Math.min(N - 1, Math.ceil(v.x1));
+  const [y0, y1] = S.stroke && S.stroke.yr ? S.stroke.yr : yRange(words, ref, r0, r1, mode);
+  S.geo = { w, h, y0, y1 };
+  const pw = w - PAD.l - PAD.r, ph = h - PAD.t - PAD.b;
+  const yOf = val => PAD.t + (1 - (val - y0) / (y1 - y0)) * ph;
+  const k = unitK();
+  g.clearRect(0, 0, w, h);
+  g.save();
+  g.beginPath(); g.rect(PAD.l, PAD.t, pw, ph); g.clip();
+  // headroom, locks, selection + feather weights
+  if (S.map.lastRow < N - 1) { g.fillStyle = th.head; g.fillRect(xOf(S.map.lastRow + 0.5, w), PAD.t, w, ph); }
+  g.fillStyle = th.lock;
+  for (let r = r0; r <= r1; r++) if (S.locks[r]) g.fillRect(xOf(r - 0.5, w), PAD.t, Math.max(1, xOf(r + 0.5, w) - xOf(r - 0.5, w)), ph);
+  if (S.sel) {
+    for (const [r, wt] of E.editWeights({ ...selOpts(S.sel), feather: S.prefs.feather })) {
+      if (r < r0 - 1 || r > r1 + 1) continue;
+      g.fillStyle = `rgba(${th.sel},${(0.06 + 0.16 * wt).toFixed(3)})`;
+      g.fillRect(xOf(r - 0.5, w), PAD.t, Math.max(1, xOf(r + 0.5, w) - xOf(r - 0.5, w)), ph);
+    }
+    if (S.sel.code) {
+      const x = xOf(S.sel.code.x, w);
+      g.strokeStyle = th.accent; g.lineWidth = 1.5; g.setLineDash([5, 3]);
+      g.beginPath(); g.moveTo(x, PAD.t); g.lineTo(x, PAD.t + ph); g.stroke(); g.setLineDash([]);
+    }
+  }
+  // grid
+  g.strokeStyle = th.line; g.lineWidth = 1; g.globalAlpha = 0.6;
+  const ys = niceStep(y1 - y0, 6), xs = Math.max(1, niceStep(v.x1 - v.x0, 10));
+  for (let t = Math.ceil(y0 / ys) * ys; t <= y1; t += ys) { const y = Math.round(yOf(t)) + 0.5; g.beginPath(); g.moveTo(PAD.l, y); g.lineTo(PAD.l + pw, y); g.stroke(); }
+  for (let t = Math.ceil(v.x0 / xs) * xs; t <= v.x1; t += xs) { const x = Math.round(xOf(t, w)) + 0.5; g.beginPath(); g.moveTo(x, PAD.t); g.lineTo(x, PAD.t + ph); g.stroke(); }
+  g.globalAlpha = 1;
+  // guides: zero / identity / identity step
+  g.strokeStyle = th.muted; g.lineWidth = 1;
+  if (mode === 'value') {
+    g.setLineDash([6, 4]); g.beginPath(); g.moveTo(xOf(r0, w), yOf(E.identityWord(r0) * k)); g.lineTo(xOf(r1, w), yOf(E.identityWord(r1) * k)); g.stroke(); g.setLineDash([]);
+  } else {
+    g.beginPath(); g.moveTo(PAD.l, yOf(0)); g.lineTo(PAD.l + pw, yOf(0)); g.stroke();
+    if (mode === 'step') { g.setLineDash([6, 4]); g.beginPath(); g.moveTo(PAD.l, yOf(32 * k)); g.lineTo(PAD.l + pw, yOf(32 * k)); g.stroke(); g.setLineDash([]); }
+  }
+  // compare curves (dashed), then the current curves
+  const dense = r1 - r0 <= 220;
+  const curve = (src, c, dashed) => {
+    g.strokeStyle = CH_COL[c]; g.lineWidth = dashed ? 1.2 : 1.7; g.globalAlpha = dashed ? 0.5 : 1;
+    g.setLineDash(dashed ? [4, 3] : []);
+    g.beginPath();
+    let started = false;
+    for (let r = Math.max(0, r0 - 1); r <= Math.min(N - 1, r1 + 1); r++) {
+      const val = seriesVal(src, c, r, ref, mode);
+      if (val === null) { started = false; continue; }
+      const x = xOf(r, w), y = yOf(val);
+      if (started) g.lineTo(x, y); else { g.moveTo(x, y); started = true; }
+    }
+    g.stroke(); g.setLineDash([]);
+    if (!dashed && dense) {
+      g.fillStyle = CH_COL[c];
+      for (let r = r0; r <= r1; r++) { const val = seriesVal(src, c, r, ref, mode); if (val !== null) { g.beginPath(); g.arc(xOf(r, w), yOf(val), r1 - r0 <= 80 ? 2.4 : 1.6, 0, 7); g.fill(); } }
+    }
+    g.globalAlpha = 1;
+  };
+  if (ref && mode !== 'ref') for (let c = 0; c < 3; c++) if (S.prefs.show[c]) curve(ref, c, true);
+  for (let c = 0; c < 3; c++) if (S.prefs.show[c]) curve(words, c, false);
+  // step flags along the top
+  for (let r = r0; r <= r1; r++) {
+    const f = a.flags[r];
+    if (!f) continue;
+    g.fillStyle = f === E.FLAG.FLAT ? th.bad : f === E.FLAG.COMPRESSED ? th.amber : th.orange;
+    const x = xOf(r, w);
+    g.fillRect(x - Math.max(1, Math.min(3, pw / (r1 - r0 + 1) / 2)), PAD.t, Math.max(2, Math.min(6, pw / (r1 - r0 + 1))), 4);
+  }
+  // hover
+  if (S.hover && !S.stroke?.yr) {
+    const x = xOf(S.hover.row, w);
+    g.strokeStyle = th.fg; g.globalAlpha = 0.35; g.setLineDash([2, 3]);
+    g.beginPath(); g.moveTo(x, PAD.t); g.lineTo(x, PAD.t + ph); g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
+  }
+  g.restore();
+  // axes
+  g.fillStyle = th.muted; g.font = '11px -apple-system, BlinkMacSystemFont, sans-serif'; g.textAlign = 'right'; g.textBaseline = 'middle';
+  const ydp = Math.max(0, Math.min(4, -Math.floor(Math.log10(ys) + 1e-9)));
+  for (let t = Math.ceil(y0 / ys) * ys; t <= y1; t += ys) g.fillText(Math.abs(t) < ys / 1e6 ? '0' : t.toFixed(ydp), PAD.l - 6, yOf(t));
+  g.textAlign = 'center'; g.textBaseline = 'top';
+  for (let t = Math.ceil(v.x0 / xs) * xs; t <= v.x1; t += xs) g.fillText(String(Math.round(t)), xOf(t, w), PAD.t + ph + 5);
+  g.save(); g.translate(12, PAD.t + ph / 2); g.rotate(-Math.PI / 2); g.textAlign = 'center'; g.textBaseline = 'middle';
+  const unitName = S.prefs.units === 'words' ? 'words' : S.prefs.units === 'code' ? '10-bit' : '%';
+  g.fillText(`${MODES.find(m => m.id === mode).label} (${unitName})`, 0, 0);
+  g.restore();
+  if (mode !== S.prefs.mode) { g.textAlign = 'left'; g.fillStyle = th.bad; g.fillText('nothing to compare with yet: showing Δ identity', PAD.l + 6, PAD.t + 6); }
+}
+
+function stripCells() {
+  const bits = S.prefs.bits, v = S.prefs.view, max = bits === 8 ? 255 : 1023, out = [];
+  for (let l = 0; l <= max; l++) {
+    const row = S.map.rowOfCode(codeOfLevel(l, bits));
+    if (row >= v.x0 - 3 && row <= v.x1 + 3) out.push(l);
+  }
+  return out;
+}
+function drawStrip() {
+  const cv = $('ed-strip'), { g, w, h } = fitCanvas(cv), th = theme(), bits = S.prefs.bits, m = S.map;
+  g.clearRect(0, 0, w, h);
+  g.font = '10px -apple-system, BlinkMacSystemFont, sans-serif'; g.textBaseline = 'middle'; g.textAlign = 'right';
+  g.fillStyle = th.muted; g.fillText(bits === 8 ? '8-bit' : '10-bit', PAD.l - 6, h / 2);
+  const cells = stripCells();
+  if (!cells.length) return;
+  const px = l => xOf(m.rowOfCode(codeOfLevel(l, bits)), w);
+  const cellW = cells.length > 1 ? Math.max(...cells.slice(1).map((l, i) => px(l) - px(cells[i]))) : 24;
+  if (cellW < 3) {
+    g.textAlign = 'left'; g.fillText(`${bits === 8 ? '8-bit levels' : '10-bit codes'} are too close together here: zoom in to see each one`, PAD.l + 6, h / 2);
+    return;
+  }
+  const steps = E.levelSteps(cur(), m, { bits, from: cells[0], to: cells[cells.length - 1] });
+  g.save(); g.beginPath(); g.rect(PAD.l, 0, w - PAD.l - PAD.r, h); g.clip();
+  g.textAlign = 'center';
+  cells.forEach((l, i) => {
+    const s = steps[i], x = px(l), ideal = l ? (m.rowOfCode(codeOfLevel(l, bits)) - m.rowOfCode(codeOfLevel(l - 1, bits))) * CW : 0;
+    const ratio = l && s.step !== null && ideal > 0 ? s.step / ideal : null;
+    g.fillStyle = l === 0 ? 'rgba(128,128,128,.35)' : ratio === null ? 'rgba(128,128,128,.2)' : ratio <= 0 ? 'rgba(220,50,40,.8)'
+      : ratio < 0.5 ? 'rgba(224,160,0,.6)' : ratio > 2 ? 'rgba(232,102,26,.55)' : 'rgba(47,168,79,.28)';
+    const x0 = x - cellW / 2 + 0.5, cw = Math.max(1, cellW - 1);
+    g.fillRect(x0, 3, cw, h - 6);
+    const picked = S.sel && S.sel.code && S.sel.code.bits === bits && S.sel.code.level === l;
+    const touches = S.sel && !picked && m.rowOfCode(codeOfLevel(l, bits)) > S.sel.lo - 1 && m.rowOfCode(codeOfLevel(l, bits)) < S.sel.hi + 1;
+    if (picked || touches) { g.strokeStyle = th.accent; g.lineWidth = picked ? 2 : 1; g.strokeRect(x0 + 0.5, 3.5, cw - 1, h - 7); }
+    if (cellW >= (l >= 100 ? 20 : 15)) { g.fillStyle = th.fg; g.fillText(String(l), x, h / 2 + 0.5); }
+  });
+  g.restore();
+}
+
+function drawTimeline() {
+  const cv = $('ed-timeline'), { g, w, h } = fitCanvas(cv), th = theme();
+  g.clearRect(0, 0, w, h);
+  const ev = S.hist.events, n = ev.length, anc = S.hist.ancestors(), x0 = 70;
+  g.fillStyle = th.muted; g.font = '11px -apple-system, BlinkMacSystemFont, sans-serif'; g.textBaseline = 'middle'; g.textAlign = 'left';
+  g.fillText('Timeline', 8, h / 2);
+  const gap = Math.max(7, Math.min(18, (w - x0 - 16) / Math.max(n, 1))), fit = Math.max(1, Math.floor((w - x0 - 16) / gap));
+  if (S.tl.follow) S.tl.off = Math.max(0, n - fit);
+  S.tl.off = Math.max(0, Math.min(S.tl.off, Math.max(0, n - fit)));
+  const y = h / 2 + 3;
+  g.strokeStyle = th.line; g.lineWidth = 1; g.beginPath(); g.moveTo(x0 - 4, y); g.lineTo(w - 8, y); g.stroke();
+  if (S.tl.off > 0) { g.fillStyle = th.muted; g.fillText(`‹ ${S.tl.off}`, x0 - 30, y); }
+  S.tl.layout = [];
+  for (let i = S.tl.off; i < n && i < S.tl.off + fit; i++) {
+    const e = ev[i], node = S.hist.get(e.id);
+    if (!node) continue;
+    const x = x0 + (i - S.tl.off + 0.5) * gap;
+    g.globalAlpha = anc.has(e.id) ? 1 : 0.32;
+    if (e.type === 'node') {
+      if (node.kind === 'load') { g.fillStyle = th.blue; g.fillRect(x - 4.5, y - 4.5, 9, 9); }
+      else if (node.kind === 'tv') { g.fillStyle = th.purple; g.beginPath(); g.moveTo(x, y - 5.5); g.lineTo(x + 5.5, y); g.lineTo(x, y + 5.5); g.lineTo(x - 5.5, y); g.closePath(); g.fill(); }
+      else { g.fillStyle = anc.has(e.id) ? th.fg : th.muted; g.beginPath(); g.arc(x, y, 3, 0, 7); g.fill(); }
+      if (node.name) { g.fillStyle = th.gold; g.textAlign = 'center'; g.font = '12px -apple-system, sans-serif'; g.fillText('★', x, y - 12); g.font = '11px -apple-system, BlinkMacSystemFont, sans-serif'; g.textAlign = 'left'; }
+      if (e.id === S.hist.current) { g.globalAlpha = 1; g.strokeStyle = th.accent; g.lineWidth = 2; g.beginPath(); g.arc(x, y, 7.5, 0, 7); g.stroke(); }
+    } else if (e.type === 'upload' && e.aborted) {   // stopped before anything was written: a hollow ring
+      g.strokeStyle = th.bad; g.lineWidth = 1.6; g.beginPath(); g.arc(x, y + 0.5, 4.8, 0, 7); g.stroke();
+      g.beginPath(); g.moveTo(x - 2.6, y + 3.1); g.lineTo(x + 2.6, y - 2.1); g.stroke();
+    } else if (e.type === 'upload') {
+      g.fillStyle = e.ok ? (e.verified ? th.ok : th.amber) : th.bad;
+      g.beginPath(); g.arc(x, y + 0.5, 5.5, 0, 7); g.fill();
+      g.strokeStyle = '#fff'; g.lineWidth = 1.4; g.beginPath(); g.moveTo(x, y + 3); g.lineTo(x, y - 2.5); g.moveTo(x - 2.5, y); g.lineTo(x, y - 2.5); g.lineTo(x + 2.5, y); g.stroke();
+    } else if (e.type === 'read') {
+      g.strokeStyle = th.purple; g.lineWidth = 1.6; g.beginPath(); g.arc(x, y, 4, 0, 7); g.stroke();
+    }
+    S.tl.layout.push({ i, x });
+  }
+  g.globalAlpha = 1;
+  if (S.tl.off + fit < n) { g.fillStyle = th.muted; g.textAlign = 'right'; g.fillText(`${n - S.tl.off - fit} ›`, w - 4, y); }
+}
+
+function rangeText(vals, f) {
+  if (!vals.length) return '—';
+  const lo = Math.min(...vals), hi = Math.max(...vals);
+  return lo === hi ? f(lo) : `${f(lo)}…${f(hi)}`;
+}
+function renderInspector() {
+  const sel = S.sel, words = cur(), cmp = cmpInfo(), ref = cmp && cmp.words, m = S.map;
+  const has = !!sel;
+  $('ed-seltitle').textContent = has ? (sel.code ? where(sel) : rowsText(sel.lo, sel.hi) + (sel.hi > sel.lo ? ` (${sel.hi - sel.lo + 1} rows)` : '')) : 'No rows selected';
+  let reads = '';
+  if (has && sel.code) {
+    reads = `reads ${m.rowsForCode(sel.code.code).map(x => `row ${x.row} (${Math.round(x.weight * 100)} %)`).join(' + ')}; a nudge here moves both, weighted by distance (feather ≥ 1)`;
+  } else if (has) {
+    const codes = new Map(), levels = new Set();
+    for (let r = sel.lo; r <= sel.hi; r++) {
+      for (const c of m.codesForRow(r)) codes.set(c.code, Math.max(codes.get(c.code) || 0, c.weight));
+      for (const l of m.levelsForRow(r)) levels.add(l.level);
+    }
+    const cs = [...codes.keys()].sort((a, b) => a - b), ls = [...levels].sort((a, b) => a - b);
+    if (sel.lo > m.lastRow) reads = 'headroom: no input code reaches these rows with this mapping';
+    else if (sel.lo === sel.hi) reads = `read by code ${[...codes].sort((a, b) => a[0] - b[0]).map(([c, wt]) => `${c} (${Math.round(wt * 100)} %)`).join(' · ') || '—'}${ls.length ? ` · 8-bit ${ls.join(', ')}` : ''}`;
+    else reads = `read by codes ${cs.length ? `${cs[0]}–${cs[cs.length - 1]}` : '—'}${ls.length ? ` · 8-bit ${ls[0] === ls[ls.length - 1] ? ls[0] : `${ls[0]}–${ls[ls.length - 1]}`}` : ''}`;
+    if (sel.lo > 0 && sel.lo <= m.lastRow && sel.hi > m.lastRow) reads += ' (and headroom)';
+  }
+  $('ed-selreads').textContent = reads;
+  $('ed-dclabel').textContent = cmp ? 'Δ compare' : 'Δ compare —';
+  const single = has && !sel.code && sel.lo === sel.hi;
+  $('ed-vlabel').textContent = has && sel.code ? 'output' : 'value';
+  $('ed-stlabel').textContent = has && sel.code ? `${sel.code.bits}-bit step` : 'step in';
+  for (let c = 0; c < 3; c++) {
+    const inp = $(`ed-v${c}`), o = c * N;
+    let val = '', di = '', dc = '', st = '';
+    if (has && sel.code) {
+      const x = sel.code.x, d = E.wordAt(words, c, x), idv = x * MAXW / 1023;
+      const prevL = sel.code.level - 1, prev = prevL >= 0 ? E.wordAt(words, c, m.rowOfCode(codeOfLevel(prevL, sel.code.bits))) : null;
+      val = fmtW(d, 1); di = fmtD(d - idv, 1); dc = ref ? fmtD(d - E.wordAt(ref, c, x), 1) : ''; st = prev === null ? '' : fmtD(d - prev, 1);
+    } else if (has) {
+      const rows = []; for (let r = sel.lo; r <= sel.hi; r++) rows.push(r);
+      val = single ? fmtW(words[o + sel.lo]) : `${fmtW(words[o + sel.lo])}…${fmtW(words[o + sel.hi])}`;
+      di = rangeText(rows.map(r => words[o + r] - E.identityWord(r)), fmtD);
+      dc = ref ? rangeText(rows.map(r => words[o + r] - ref[o + r]), fmtD) : '';
+      st = rangeText(rows.filter(r => r > 0).map(r => words[o + r] - words[o + r - 1]), fmtD);
+    }
+    if (document.activeElement !== inp) inp.value = val;
+    inp.disabled = !single;
+    inp.title = single ? `Type a value (${UNITS[S.prefs.units].label}) and press Enter` : 'Select a single row to type a value';
+    $(`ed-di${c}`).textContent = di; $(`ed-dc${c}`).textContent = dc; $(`ed-st${c}`).textContent = st;
+  }
+  for (const b of $('ed-pad').querySelectorAll('button')) b.disabled = !has;
+  for (const id of ['ed-line', 'ed-black', 'ed-revert', 'ed-lock']) $(id).disabled = !has;
+  $('ed-revert').disabled = !has || !cmp;
+  if (has) {
+    let all = true; for (let r = sel.lo; r <= sel.hi; r++) if (!S.locks[r]) all = false;
+    $('ed-lock').textContent = all ? 'Unlock' : 'Lock';
+  }
+  if (document.activeElement !== $('ed-step')) $('ed-step').value = S.prefs.step;
+  if (document.activeElement !== $('ed-feather')) $('ed-feather').value = S.prefs.feather;
+  for (const b of $('ed-chips').querySelectorAll('button')) b.classList.toggle('on', !!S.prefs.channels[+b.dataset.c]);
+  $('ed-hint').textContent = has
+    ? '↑ ↓ nudge (⇧ ×10) · ← → move (⇧ extend, ⌥ by level) · [ ] feather · L lock · ⌘Z undo · ? keys'
+    : 'Click a row in the chart or the table, or a level in the strip. ⌥ ← → steps through 8-bit levels.';
+}
+
+function scrollTableTo(lo, hi) {
+  const box = $('ed-table');
+  if (!box) return;
+  const top = lo * ROW_H, bottom = (hi + 1) * ROW_H, h = box.clientHeight || 400;
+  if (top < box.scrollTop || bottom > box.scrollTop + h) box.scrollTop = Math.max(0, top - h / 3);
+}
+function renderTable() {
+  const box = $('ed-table'), words = cur(), a = an(), cmp = cmpInfo(), ref = cmp && cmp.words, m = S.map;
+  $('ed-tspacer').style.height = `${N * ROW_H}px`;
+  const vsCmp = S.prefs.mode === 'ref' && ref;
+  $('ed-tdelta').textContent = vsCmp ? `Δ = minus compare (${cmp.label})` : 'Δ = minus identity';
+  const top = box.scrollTop, h = box.clientHeight || 440;
+  const first = Math.max(0, Math.floor(top / ROW_H) - 4), last = Math.min(N - 1, Math.ceil((top + h) / ROW_H) + 4);
+  let html = '';
+  for (let r = first; r <= last; r++) {
+    const sel = S.sel && r >= S.sel.lo && r <= S.sel.hi, f = a.flags[r];
+    const codes = m.codesForRow(r).map(c => c.code), lv = m.levelsForRow(r).map(l => l.level);
+    const codeTxt = r > m.lastRow ? 'headroom' : codes.length ? (codes.length > 3 ? `${codes[0]}–${codes[codes.length - 1]}` : codes.join('·')) : '—';
+    let cells = '';
+    for (let c = 0; c < 3; c++) cells += `<span class="v" data-c="${c}">${fmtW(words[c * N + r])}</span>`;
+    for (let c = 0; c < 3; c++) {
+      const d = words[c * N + r] - (vsCmp ? ref[c * N + r] : E.identityWord(r));
+      cells += `<span${d ? ` class="c${CH[c]}"` : ' class="m"'}>${d ? fmtD(d) : '·'}</span>`;
+    }
+    html += `<div class="vt-row${sel ? ' sel' : ''}${r > m.lastRow ? ' hr' : ''}" data-r="${r}" style="top:${r * ROW_H}px"><span class="lk" title="${S.locks[r] ? 'Locked: click to unlock' : 'Click to lock'}">${S.locks[r] ? '🔒' : ''}</span><span>${r}</span><span class="m">${codeTxt}</span><span class="m">${lv.join('·')}</span>${cells}<span class="f${f}">${r ? signed(a.minStep[r]) : ''}</span></div>`;
+  }
+  $('ed-trows').innerHTML = html;
+  const c = a.counts;
+  let locked = 0; for (let r = 0; r < N; r++) if (S.locks[r]) locked++;
+  $('ed-flagsum').innerHTML = `<button data-jump="1" class="f1" title="Next flat or falling step (crush / clip)">flat ${c.flat}</button> <button data-jump="2" class="f2" title="Next compressed step (under half identity)">comp. ${c.compressed}</button> <button data-jump="3" class="f3" title="Next stretched step (over twice identity)">str. ${c.stretched}</button> <span class="muted">· ≠ identity ${c.edited}${locked ? ` · 🔒 ${locked}` : ''}</span>`;
+}
+
+function historyItem(node, anc, ups) {
+  const isCur = node.id === S.hist.current, on = anc.has(node.id), last = ups && ups[ups.length - 1];
+  const badge = last ? `<span class="ub ${last.ok ? (last.verified ? 'ok' : 'warn') : 'bad'}" title="${plural(ups.length, 'upload')}; the last ${last.ok ? (last.verified ? 'verified' : 'not verified') : 'failed'}">⇪${ups.length > 1 ? ups.length : ''}</span>` : '';
+  return `<div class="hi${isCur ? ' cur' : ''}${on ? '' : ' off'}" data-id="${node.id}" title="${esc(node.label)}${on ? '' : ' (another branch: click to go there)'}">`
+    + `<span class="dot k-${node.kind}"></span><span class="lbl">${node.name ? `<b>★ ${esc(node.name)}</b> · ` : ''}${esc(node.label)}</span>`
+    + `<span class="meta">${badge} ${esc(when(node.at))} <span class="acts"><button data-act="cmp" title="Compare with this state">◐</button><button data-act="name" title="Save (name) this state">★</button></span></span></div>`;
+}
+function renderSide() {
+  const tab = S.prefs.tab;
+  for (const b of $('ed-tabs').querySelectorAll('button')) b.classList.toggle('on', b.dataset.tab === tab);
+  for (const t of ['history', 'states', 'uploads', 'session']) $(`ed-pane-${t}`).hidden = t !== tab;
+  const key = [tab, S.ver, S.hist.events.length, S.hist.current, S.cmp, S.saved.at, S.saved.error, S.prefs.units].join('|');
+  if (key === S.sideKey) return;
+  S.sideKey = key;
+  if (tab === 'history') {
+    const made = S.hist.events.filter(e => e.type === 'node'), anc = S.hist.ancestors(), ups = new Map();
+    for (const e of S.hist.events) if (e.type === 'upload') { if (!ups.has(e.id)) ups.set(e.id, []); ups.get(e.id).push(e); }
+    $('ed-hlist').innerHTML = made.slice(-400).reverse().map(e => S.hist.get(e.id)).filter(Boolean).map(n => historyItem(n, anc, ups.get(n.id))).join('')
+      + (made.length > 400 ? '<p class="muted small">Older states are on the timeline.</p>' : '');
+  } else if (tab === 'states') {
+    const named = [...S.hist.nodes.values()].filter(n => n.name).sort((a, b) => b.id - a.id), w = cur();
+    $('ed-slist').innerHTML = named.length ? named.map(n => {
+      const d = E.diffSummary(w, n.words);
+      return `<div class="card${n.id === S.hist.current ? ' cur' : ''}" data-id="${n.id}"><b>★ ${esc(n.name)}</b> <span class="muted">· ${esc(when(n.at))}${n.id === S.hist.current ? ' · current' : ` · ${d.rows ? `${plural(d.rows, 'row')} differ from current` : 'same as current'}`}</span><div class="muted small">${esc(n.label)}</div>`
+        + `<div class="row"><button data-act="go">Go</button><button data-act="cmp">Compare</button><button data-act="up">Upload</button><button data-act="cube">.cube</button><button data-act="json">.json</button><button data-act="rename">Rename</button><button data-act="unname">Remove</button></div></div>`;
+    }).join('') : '<p class="muted small">No save states yet. ★ Save state (⌘S) names the current state so you can come back to it, compare against it or upload it later.</p>';
+  } else if (tab === 'uploads') {
+    const ups = S.hist.events.filter(e => e.type === 'upload').reverse();
+    $('ed-ulist').innerHTML = ups.length ? ups.map(e => {
+      const n = S.hist.get(e.id), b = e.backup ? S.hist.get(e.backup) : null;
+      const st = e.ok ? (e.verified ? '<span class="ub ok">verified</span>' : '<span class="ub warn">not verified</span>') : `<span class="ub bad">${e.aborted ? 'stopped, nothing written' : 'failed'}</span>`;
+      return `<div class="card" data-id="${e.id}" data-backup="${e.backup || ''}">${st} <b>${esc(e.mode || '?')}</b> <span class="muted">· ${esc(when(e.at))}${e.live ? ' · live' : ''}${e.flip ? ' · A/B' : ''}</span>`
+        + `<div class="small">${n ? `${n.name ? `★ ${esc(n.name)} · ` : ''}${esc(n.label)}` : '?'}</div>${e.error ? `<div class="small bad">${esc(e.error)}</div>` : ''}`
+        + `<div class="row"><button data-act="go" title="Go to the state that was sent">Go to sent</button>${b ? '<button data-act="backup" title="Go to what the TV held just before">Go to backup</button><button data-act="bjson" title="Download that backup as .json">Backup .json</button>' : ''}</div></div>`;
+    }).join('') : '<p class="muted small">No uploads in this session yet. Every upload reads the TV\'s LUT first and keeps it as a backup state here.</p>';
+  } else {
+    const ups = S.hist.events.filter(e => e.type === 'upload').length, named = [...S.hist.nodes.values()].filter(n => n.name).length;
+    $('ed-sessinfo').innerHTML = `${plural(S.hist.size, 'state')} · ${plural(named, 'save state')} · ${plural(ups, 'upload')}<br>`
+      + (S.saved.error ? `<span class="bad">Autosave failed: ${esc(S.saved.error)}</span>` : S.saved.at ? `Autosaved ${esc(when(S.saved.at))} (${Math.ceil(S.saved.size / 1024)} KB)` : 'Not autosaved yet');
+  }
+}
+
+function renderTop() {
+  const has = S.hist.size > 0;
+  $('ed-empty').hidden = has; $('ed-main').hidden = !has;
+  const src = $('ed-src'), sync = $('ed-sync');
+  src.hidden = sync.hidden = !has;
+  $('ed-livepill').hidden = !S.live.on;
+  $('ed-saved').textContent = S.saved.error ? 'autosave failed' : S.saved.at ? `autosaved ${when(S.saved.at)}` : '';
+  $('ed-saved').className = S.saved.error ? 'bad small' : 'muted small';
+  if (!has) { renderStart(); return; }
+  const root = rootOf(S.hist.current), head = S.hist.head;
+  src.textContent = `${root.label}${head.id !== root.id ? ` → ${head.name ? `★ ${head.name}` : head.label}` : ''}`;
+  src.title = `Editing: ${src.textContent}`;
+  const d = S.tv ? E.diffSummary(S.tv.words, cur()) : null;
+  sync.className = 'pill' + (d ? (d.rows ? '' : ' ok') : '');
+  sync.textContent = !d ? 'TV: not seen yet' : d.rows ? `TV differs: ${plural(d.rows, 'row')}` : `TV matches${S.tv.unverified ? ' (unverified)' : ''} ✓`;
+}
+function renderBars() {
+  $('ed-undo').disabled = !S.hist.canUndo; $('ed-redo').disabled = !S.hist.canRedo;
+  for (const b of $('ed-tools').children) b.classList.toggle('on', b.dataset.tool === S.prefs.tool);
+  for (const b of $('ed-modes').children) b.classList.toggle('on', b.dataset.mode === S.prefs.mode);
+  for (const b of $('ed-bits').children) b.classList.toggle('on', +b.dataset.bits === S.prefs.bits);
+  for (const b of $('ed-legend').querySelectorAll('input')) b.checked = !!S.prefs.show[+b.dataset.show];
+  const chart = $('ed-chart');
+  chart.className = `t-${S.prefs.tool}${S.space ? ' panning' : ''}`;
+  if (document.activeElement !== $('ed-units')) $('ed-units').value = S.prefs.units;
+  // compare options
+  const named = [...S.hist.nodes.values()].filter(n => n.name);
+  const extra = typeof S.cmp === 'number' && S.hist.get(S.cmp) && !S.hist.get(S.cmp).name ? [S.hist.get(S.cmp)] : [];
+  const cmpKey = [S.cmp, ...named.map(n => `${n.id}:${n.name}`), ...extra.map(n => n.id), !!S.tv].join('|');
+  if (cmpKey !== S.cmpKey && document.activeElement !== $('ed-cmp')) {
+    S.cmpKey = cmpKey;
+    $('ed-cmp').innerHTML = `<option value="tv">TV (last seen)${S.tv ? '' : ' — not seen yet'}</option><option value="start">Start of this LUT (its load)</option>`
+      + named.map(n => `<option value="${n.id}">★ ${esc(n.name)}</option>`).join('')
+      + extra.map(n => `<option value="${n.id}">${esc(n.label.slice(0, 60))}</option>`).join('');
+    $('ed-cmp').value = String(S.cmp);
+  }
+  // views
+  const v = S.prefs.view;
+  for (const b of $('ed-viewbtns').children) { const p = VIEWS[+b.dataset.view]; b.classList.toggle('on', Math.abs(p.x0 - v.x0) < 0.01 && Math.abs(p.x1 - v.x1) < 0.01); }
+  const lv = stripCells();
+  $('ed-viewinfo').textContent = `rows ${Math.max(0, Math.ceil(v.x0))}–${Math.min(N - 1, Math.floor(v.x1))}${lv.length ? ` · ${S.prefs.bits}-bit ${lv[0]}–${lv[lv.length - 1]}` : ''}`;
+  // mapping
+  if (document.activeElement !== $('ed-map')) $('ed-map').value = S.prefs.mapping;
+  $('ed-custom').hidden = S.prefs.mapping !== 'custom';
+  if (S.prefs.mapping === 'custom') {
+    const c = S.prefs.custom;
+    for (const [id, k] of [['ed-cblack', 'blackCode'], ['ed-cwhite', 'whiteCode'], ['ed-crow', 'whiteRow']]) if (document.activeElement !== $(id)) $(id).value = c[k];
+  }
+  const m = S.map;
+  $('ed-mapinfo').textContent = `code c → row ${m.blackCode ? `(c − ${m.blackCode}) × ` : 'c × '}${m.whiteRow}/${m.whiteCode - m.blackCode}`
+    + `${m.lastRow < N - 1 ? ` · rows ${m.lastRow + 1}–1023 headroom` : ''}${S.prefs.mapping === 'full' ? '' : ' · a guide to test, not confirmed'}`;
+  // TV bar
+  const conn = App.connected, busy = App.busy;
+  $('ed-read').disabled = !conn || busy;
+  $('ed-upload').disabled = !conn || busy || S.live.on;
+  $('ed-live').disabled = !conn || (busy && !S.live.on);
+  $('ed-live').classList.toggle('live-on', S.live.on);
+  $('ed-live').textContent = S.live.on ? (S.live.busy ? '● Live: uploading…' : '● Live: on') : '● Live';
+  $('ed-flip').disabled = !conn || busy || S.live.on;
+  $('ed-flip').textContent = S.flip && S.flip.showing ? `A/B flip (TV shows ${S.flip.showing.toUpperCase()})` : 'A/B flip';
+  $('ed-tvbar').classList.toggle('live', S.live.on);
+  let tv = !conn ? 'TV not connected (section 1).' : busy ? (S.uploading ? 'Uploading…' : 'Talking to the TV…') : '';
+  if (conn && !busy) {
+    if (!S.tv) tv = 'Connected. The editor hasn\'t seen the TV\'s LUT yet: Read TV to compare.';
+    else {
+      const d = E.diffSummary(S.tv.words, cur());
+      tv = `TV${S.tv.mode ? ` (${S.tv.mode})` : ''}: ${d.rows ? `differs from the current state in ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)})` : 'shows the current state'}${S.tv.unverified ? ', unverified' : ''} · seen ${when(S.tv.at)}`;
+    }
+  }
+  $('ed-tvstate').textContent = tv;
+}
+function backupLabel(b, hosts) {
+  return `${b.first ? 'Original (first backup this browser took)' : 'Last backup'} · ${esc(b.mode || '?')}${hosts > 1 ? ` · ${esc(b.rec.host || '?')}` : ''} · ${esc(when(b.at))}`;
+}
+function renderStart() {
+  if (!S.ready) { $('ed-start').innerHTML = '<span class="muted">Loading the saved session…</span>'; return; }
+  const backups = storedBackups(), rec = App.lastRead, hosts = new Set(backups.map(b => b.rec.host)).size;
+  let html = `<button class="primary" data-start="read" ${App.connected && !App.busy ? '' : 'disabled title="Connect first (section 1)"'}>Read TV now</button>`
+    + `<button data-start="last" ${rec ? '' : 'disabled'}>Use last TV read${rec ? ` (${esc(rec.pictureMode || 'active')} · ${esc(when(rec.at))})` : ''}</button>`
+    + '<button data-start="file">Load .cube / .json…</button>';
+  for (const b of [...backups.filter(x => !x.first), ...backups.filter(x => x.first)].slice(0, 8)) {
+    html += `<button data-start="backup" data-key="${esc(b.key)}">${backupLabel(b, hosts)}</button>`;
+  }
+  html += '<button data-start="unity" class="small">Unity (identity)…</button>';
+  $('ed-start').innerHTML = html;
+  $('ed-startnote').textContent = App.connected ? '' : 'Not connected: you can still load a file or a backup and edit offline; uploading needs the TV.';
+}
+function renderLoadMenu() {
+  const backups = storedBackups(), rec = App.lastRead;
+  let html = `<button data-load="read" ${App.connected && !App.busy ? '' : 'disabled'}>Read TV now and load it</button>`
+    + `<button data-load="last" ${rec ? '' : 'disabled'}>Last TV read${rec ? ` · ${esc(rec.pictureMode || 'active')} · ${esc(when(rec.at))}` : ' (none yet)'}</button>`
+    + '<button data-load="file">File: .cube, backup .json, session or shadow preset…</button>';
+  if (backups.length) {
+    const hosts = new Set(backups.map(b => b.rec.host)).size;
+    html += '<div class="hd">Backups kept in this browser</div>';
+    for (const b of backups.slice(0, 12)) html += `<button data-load="backup" data-key="${esc(b.key)}">${backupLabel(b, hosts)}</button>`;
+  }
+  html += '<div class="hd">Other</div><button data-load="unity">Unity (identity)…</button>';
+  $('ed-loadbody').innerHTML = html;
+}
+function renderGuideFind() {
+  const v = $('ed-find').value, bits = S.prefs.bits, m = S.map;
+  $('ed-find').placeholder = bits === 8 ? '8-bit level' : '10-bit code';
+  $('ed-find').max = bits === 8 ? 255 : 1023;
+  if (v === '') { $('ed-findinfo').textContent = 'type a level, Enter selects it'; return; }
+  const l = Math.round(Number(v)), max = bits === 8 ? 255 : 1023;
+  if (!Number.isFinite(l) || l < 0 || l > max) { $('ed-findinfo').textContent = `0…${max}`; return; }
+  const code = codeOfLevel(l, bits), rows = m.rowsForCode(code);
+  $('ed-findinfo').textContent = `${bits === 8 ? `8-bit ${l} → code ${code}` : `code ${code}`} → row ${m.rowOfCode(code).toFixed(2)}: ${rows.map(x => `row ${x.row} ${Math.round(x.weight * 100)} %`).join(' + ')}`;
+}
+function render() {
+  renderTop();
+  if (!S.hist.size) return;
+  renderBars();
+  drawChart(); drawStrip(); drawTimeline();
+  renderInspector(); renderTable(); renderSide();
+}
+
+// ---------------------------------------------------------------- tooltips
+
+function showTip(el, html, x, y, { above = false } = {}) {
+  el.innerHTML = html; el.hidden = false;
+  const box = el.parentElement.getBoundingClientRect(), tw = el.offsetWidth, tH = el.offsetHeight;
+  el.style.left = `${Math.max(4, Math.min(box.width - tw - 4, x + 14))}px`;
+  el.style.top = `${above ? -tH - 6 : Math.max(4, y - tH - 10)}px`;
+}
+function chartTip(p) {
+  const r = p.r, words = cur(), cmp = cmpInfo(), ref = cmp && cmp.words, a = an(), m = S.map;
+  const codes = m.codesForRow(r).map(c => `${c.code} (${Math.round(c.weight * 100)} %)`).join(' · ');
+  const lv = m.levelsForRow(r).map(l => l.level).join(', ');
+  const fl = ['', 'flat / falling step', 'compressed step', 'stretched step'][a.flags[r]];
+  let t = `row ${r}${r > m.lastRow ? ' · headroom' : ` · code ${codes || '—'}`}${lv ? ` · 8-bit ${lv}` : ''}${S.locks[r] ? ' · 🔒' : ''}${fl ? ` · ${fl}` : ''}\n`;
+  for (let c = 0; c < 3; c++) {
+    const v = words[c * N + r];
+    t += `<span class="c${CH[c]}">${CH[c]}</span> ${fmtW(v).padStart(7)}  Δid ${fmtD(v - E.identityWord(r)).padStart(6)}${ref ? `  Δcmp ${fmtD(v - ref[c * N + r]).padStart(6)}` : ''}  step ${r ? fmtD(v - words[c * N + r - 1]).padStart(6) : '     —'}\n`;
+  }
+  if (S.prefs.tool === 'pencil' || S.prefs.tool === 'adjust') t += `<span class="muted">pointer: ${p.val.toFixed(unitDp() + 1)} (${MODES.find(x => x.id === chartMode()).label})</span>`;
+  showTip($('ed-tip'), t.trimEnd(), p.px, p.py);
+}
+
+// ---------------------------------------------------------------- chart gestures
+
+function chartPt(e) {
+  const rect = $('ed-chart').getBoundingClientRect(), px = e.clientX - rect.left, py = e.clientY - rect.top, geo = S.geo;
+  const row = rowAtX(px, geo.w);
+  return { px, py, row, r: clampRow(row), val: geo.y0 + (1 - (py - PAD.t) / (geo.h - PAD.t - PAD.b)) * (geo.y1 - geo.y0) };
+}
+// One gesture = one history step: the first change adds it, later moves rewrite it, returning to the start removes it.
+function strokeCommit(res, label) {
+  const st = S.stroke, mine = st.node !== null && S.hist.current === st.node && S.hist.canAmend();
+  if (E.wordsEqual(res.words, st.base)) { if (mine) { S.hist.drop(); st.node = null; } }
+  else if (mine) S.hist.amend(res.words, label);
+  else { S.hist.add(res.words, { label }); st.node = S.hist.current; }
+  st.res = res; st.label = label;
+  S.ver++;
+  renderSoon();
+}
+function applyAdjust() {
+  const st = S.stroke, sel = S.sel;
+  const res = E.nudge(st.base, { ...selOpts(sel), feather: S.prefs.feather, channels: S.prefs.channels, mode: 'words', amount: st.amount, locks: S.locks });
+  strokeCommit(res, `Drag ${chName(S.prefs.channels)} ${amountText('words', st.amount)} · ${where(sel)}`);
+}
+function strokeAdd(p) {
+  const st = S.stroke;
+  if (st.last && st.last.r !== p.r) {
+    const a = st.last, n = Math.abs(p.r - a.r), dir = Math.sign(p.r - a.r);
+    for (let i = 1; i < n; i++) st.pts.set(a.r + dir * i, a.val + (p.val - a.val) * i / n);
+  }
+  st.pts.set(p.r, p.val);
+  st.last = { r: p.r, val: p.val };
+}
+function applyStroke() {
+  const st = S.stroke, rows = [...st.pts.keys()], lo = Math.min(...rows), hi = Math.max(...rows), ch = S.prefs.channels, k = unitK();
+  const cmp = cmpInfo(), ref = cmp && cmp.words, mode = chartMode();
+  let value, label;
+  if (st.kind === 'eraser') {
+    value = (r, c) => (st.pts.has(r) ? ref[c * N + r] : st.base[c * N + r]);
+    label = `Erase ${chName(ch)} → ${cmp.label} · ${rowsText(lo, hi)}`;
+  } else {
+    // The active channels' average follows the pointer and each keeps its offset from the others (white balance);
+    // with one channel active that is the channel itself.
+    const act = [0, 1, 2].filter(c => ch[c]);
+    value = (r, c) => {
+      if (!st.pts.has(r)) return st.base[c * N + r];
+      const mean = act.reduce((s, a) => s + seriesVal(st.base, a, r, ref, mode), 0) / act.length / k;
+      return st.base[c * N + r] + st.pts.get(r) / k - mean;
+    };
+    label = `Pencil ${chName(ch)} · ${rowsText(lo, hi)}`;
+  }
+  strokeCommit(E.paint(st.base, { lo, hi, value, feather: S.prefs.feather, channels: ch, locks: S.locks }), label);
+}
+function onChartDown(e) {
+  if (!S.hist.size) return;
+  const cv = $('ed-chart'), p = chartPt(e);
+  if (e.button === 1 || (e.button === 0 && S.space)) {
+    e.preventDefault();
+    cv.setPointerCapture(e.pointerId);
+    S.stroke = { kind: 'pan', x: p.px, view: { ...S.prefs.view } };
+    return;
+  }
+  if (e.button !== 0) return;
+  cv.setPointerCapture(e.pointerId);
+  const tool = S.prefs.tool, yr = [S.geo.y0, S.geo.y1];
+  if (tool === 'select') {
+    if (e.shiftKey && S.sel && !S.sel.code) selRows(S.sel.anchor, p.r, S.sel.anchor); else selRows(p.r, p.r, p.r);
+    S.stroke = { kind: 'select', anchor: S.sel.anchor };
+    return;
+  }
+  if (!S.prefs.channels.some(Boolean)) { note('No channel is active: press W for all, or R, G, B.'); return; }
+  S.run = null; S.flip = null;
+  if (tool === 'adjust') {
+    const f = S.prefs.feather + 1;
+    if (!S.sel || p.r < S.sel.lo - f || p.r > S.sel.hi + f) selRows(p.r, p.r, p.r);
+    S.stroke = { kind: 'adjust', py: p.py, base: cur(), node: null, yr, amount: 0 };
+    return;
+  }
+  if (tool === 'pencil' && chartMode() === 'step') { note('The pencil draws values: switch the chart to Δ identity, Value or Δ compare.'); return; }
+  if (tool === 'eraser' && !cmpInfo()) { note('Nothing to erase back to yet.'); return; }
+  S.stroke = { kind: tool, base: cur(), node: null, yr, pts: new Map(), last: null };
+  strokeAdd(p); applyStroke();
+}
+function onChartMove(e) {
+  if (!S.hist.size) return;
+  const p = chartPt(e), st = S.stroke;
+  S.hover = { row: p.r };
+  if (st) {
+    if (st.kind === 'pan') {
+      const dr = (p.px - st.x) / (S.geo.w - PAD.l - PAD.r) * (st.view.x1 - st.view.x0);
+      setView(st.view.x0 - dr, st.view.x1 - dr);
+    } else if (st.kind === 'select') {
+      if (!S.sel || S.sel.hi !== Math.max(st.anchor, p.r) || S.sel.lo !== Math.min(st.anchor, p.r)) selRows(st.anchor, p.r, st.anchor);
+    } else if (st.kind === 'adjust') {
+      const perPx = (st.yr[1] - st.yr[0]) / (S.geo.h - PAD.t - PAD.b);
+      let amount = (st.py - p.py) * perPx / unitK();
+      if (e.shiftKey) amount /= 10;
+      amount = Math.round(amount);
+      if (amount !== st.amount) { st.amount = amount; applyAdjust(); }
+    } else { strokeAdd(p); applyStroke(); }
+  }
+  chartTip(p);
+  renderSoon();
+}
+function onChartUp(e) {
+  const st = S.stroke;
+  if (!st) return;
+  S.stroke = null;
+  try { $('ed-chart').releasePointerCapture(e.pointerId); } catch { /* already released */ }
+  if (st.kind !== 'pan' && st.kind !== 'select') {
+    if (st.node !== null) after(st.res, st.label);
+    else note(st.kind === 'adjust' ? 'Drag up or down to raise or lower the selection.' : 'No change.');
+  }
+  renderSoon();
+}
+function onChartWheel(e) {
+  const zoomIt = e.ctrlKey || e.metaKey || e.altKey, panIt = e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY);
+  if (!zoomIt && !panIt) return;   // plain wheel scrolls the page
+  e.preventDefault();
+  const v = S.prefs.view, span = v.x1 - v.x0, pw = S.geo.w - PAD.l - PAD.r;
+  if (zoomIt) zoom(Math.exp(Math.max(-60, Math.min(60, e.deltaY)) * (e.ctrlKey ? 0.01 : 0.004)), rowAtX(chartPt(e).px, S.geo.w));
+  else { const d = e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX; setView(v.x0 + d / pw * span, v.x1 + d / pw * span); }
+}
+
+// ---------------------------------------------------------------- wiring
+
+function wire() {
+  const chart = $('ed-chart');
+  chart.addEventListener('pointerdown', onChartDown);
+  chart.addEventListener('pointermove', onChartMove);
+  chart.addEventListener('pointerup', onChartUp);
+  chart.addEventListener('pointercancel', onChartUp);
+  chart.addEventListener('pointerleave', () => { if (!S.stroke) { S.hover = null; $('ed-tip').hidden = true; renderSoon(); } });
+  chart.addEventListener('wheel', onChartWheel, { passive: false });
+  chart.addEventListener('dblclick', () => (S.sel ? fitSel() : setView(VIEWS[1].x0, VIEWS[1].x1)));
+
+  const strip = $('ed-strip');
+  const levelAt = e => {
+    const rect = strip.getBoundingClientRect(), px = e.clientX - rect.left, w = rect.width, cells = stripCells();
+    let best = null, bd = Infinity;
+    for (const l of cells) { const d = Math.abs(xOf(S.map.rowOfCode(codeOfLevel(l)), w) - px); if (d < bd) { bd = d; best = l; } }
+    return { l: best, px, py: e.clientY - rect.top + strip.offsetTop };
+  };
+  strip.addEventListener('pointerdown', e => { const { l } = levelAt(e); if (l !== null) selCode(codeOfLevel(l), S.prefs.bits, l); });
+  strip.addEventListener('pointermove', e => {
+    const { l, px, py } = levelAt(e);
+    if (l === null) return;
+    const bits = S.prefs.bits, code = codeOfLevel(l), row = S.map.rowOfCode(code), d = E.driveAt(cur(), row);
+    const s = E.levelSteps(cur(), S.map, { bits, from: l, to: l })[0];
+    const ideal = l ? (row - S.map.rowOfCode(codeOfLevel(l - 1))) * CW : 0;
+    showTip($('ed-tip'), `${bits === 8 ? `8-bit ${l} → code ${code}` : `code ${code}`} → row ${row.toFixed(2)}\n`
+      + `output R ${fmtW(d[0], 1)}  G ${fmtW(d[1], 1)}  B ${fmtW(d[2], 1)}\n`
+      + (s.step === null ? '' : `step from ${l - 1}: ${fmtD(s.step, 1)} (${ideal ? Math.round(s.step / ideal * 100) : 0} % of identity)${s.step <= 0 ? ' · merged: these two levels look the same' : ''}`), px, py);
+  });
+  strip.addEventListener('pointerleave', () => { $('ed-tip').hidden = true; });
+
+  const tl = $('ed-timeline');
+  const eventAt = e => {
+    const rect = tl.getBoundingClientRect(), px = e.clientX - rect.left;
+    let best = null, bd = 9;
+    for (const it of S.tl.layout) { const d = Math.abs(it.x - px); if (d < bd) { bd = d; best = it; } }
+    return best ? { e: S.hist.events[best.i], x: best.x } : null;
+  };
+  tl.addEventListener('pointermove', e => {
+    const hit = eventAt(e), tip = $('ed-tltip');
+    if (!hit) { tip.hidden = true; return; }
+    const ev = hit.e, n = S.hist.get(ev.id);
+    let t = '';
+    if (ev.type === 'node') t = `${n.kind === 'load' ? 'Loaded' : n.kind === 'tv' ? 'TV state' : 'Edit'} · ${when(ev.at)}\n${n.name ? `★ ${n.name} · ` : ''}${n.label}`;
+    else if (ev.type === 'upload') t = `Upload ${ev.ok ? (ev.verified ? 'verified' : 'not verified') : ev.aborted ? 'stopped (nothing written)' : 'failed'} → ${ev.mode || '?'} · ${when(ev.at)}${ev.live ? ' · live' : ''}\n${n.name ? `★ ${n.name} · ` : ''}${n.label}${ev.error ? `\n${ev.error}` : ''}`;
+    else if (ev.type === 'read') t = `TV read (matched a known state) · ${when(ev.at)}\n${n.label}`;
+    showTip(tip, esc(t) + (ev.id === S.hist.current ? '\n(current)' : '\nclick to go here'), hit.x, 0, { above: true });
+  });
+  tl.addEventListener('pointerleave', () => { $('ed-tltip').hidden = true; });
+  tl.addEventListener('click', e => { const hit = eventAt(e); if (hit) jumpTo(hit.e.id); });
+  tl.addEventListener('wheel', e => {
+    const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+    if (!d) return;
+    e.preventDefault();
+    S.tl.off += Math.sign(d) * Math.max(1, Math.round(Math.abs(d) / 20));
+    S.tl.follow = S.tl.off + 1 >= S.hist.events.length - Math.floor(($('ed-timeline').clientWidth - 86) / 7);
+    renderSoon();
+  }, { passive: false });
+
+  // table
+  const box = $('ed-table');
+  box.addEventListener('scroll', () => { renderTable(); });
+  $('ed-trows').addEventListener('click', e => {
+    const rowEl = e.target.closest('.vt-row');
+    if (!rowEl) return;
+    const r = +rowEl.dataset.r;
+    if (e.target.closest('.lk')) {
+      S.locks[r] = S.locks[r] ? 0 : 1; S.lockVer++; S.run = null; saveSoon();
+      note(`${S.locks[r] ? 'Locked' : 'Unlocked'} row ${r}`); renderSoon();
+      return;
+    }
+    if (e.shiftKey && S.sel && !S.sel.code) selRows(S.sel.anchor, r, S.sel.anchor); else selRows(r, r, r);
+  });
+  $('ed-trows').addEventListener('dblclick', e => {
+    const cell = e.target.closest('.v'), rowEl = e.target.closest('.vt-row');
+    if (!cell || !rowEl) return;
+    const r = +rowEl.dataset.r, c = +cell.dataset.c, inp = $('ed-cellinput');
+    inp.dataset.r = r; inp.dataset.c = c;
+    inp.style.top = `${r * ROW_H}px`; inp.style.left = `${cell.offsetLeft + rowEl.offsetLeft - 4}px`; inp.style.width = `${cell.offsetWidth + 8}px`;
+    inp.value = fmtW(cur()[c * N + r]); inp.hidden = false; inp.focus(); inp.select();
+  });
+  const cellDone = commit => {
+    const inp = $('ed-cellinput');
+    if (inp.hidden) return;
+    inp.hidden = true;
+    if (commit) setValue(+inp.dataset.r, +inp.dataset.c, inp.value);
+  };
+  $('ed-cellinput').addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); cellDone(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); cellDone(false); }
+    e.stopPropagation();
+  });
+  $('ed-cellinput').addEventListener('blur', () => cellDone(true));
+  $('ed-flagsum').addEventListener('click', e => {
+    const b = e.target.closest('button[data-jump]');
+    if (!b) return;
+    const f = +b.dataset.jump, a = an(), start = S.sel ? S.sel.hi + 1 : 0;
+    for (let i = 0; i < N; i++) { const r = (start + i) % N; if (a.flags[r] === f) { selRows(r, r, r); return; } }
+    note('None of those.');
+  });
+
+  // inspector
+  for (let c = 0; c < 3; c++) {
+    const inp = $(`ed-v${c}`);
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); if (S.sel && S.sel.lo === S.sel.hi && !S.sel.code) setValue(S.sel.lo, c, inp.value); inp.blur(); }
+      else if (e.key === 'Escape') { inp.blur(); renderSoon(); }
+      e.stopPropagation();
+    });
+  }
+  $('ed-pad').addEventListener('click', e => {
+    const b = e.target.closest('button[data-dir]');
+    if (!b) return;
+    const ch = b.dataset.ch === 'w' ? [1, 1, 1] : [0, 1, 2].map(i => (i === +b.dataset.ch ? 1 : 0));
+    nudge(+b.dataset.dir, { channels: ch, mult: e.shiftKey ? 10 : 1 });
+  });
+  $('ed-step').addEventListener('change', e => { setPref('step', e.target.value); S.run = null; });
+  $('ed-feather').addEventListener('change', e => setFeather(Number(e.target.value)));
+  $('ed-chips').addEventListener('click', e => {
+    const b = e.target.closest('button[data-c]');
+    if (!b) return;
+    const ch = S.prefs.channels.slice(); ch[+b.dataset.c] = ch[+b.dataset.c] ? 0 : 1;
+    setPref('channels', ch);
+  });
+  $('ed-line').onclick = () => toolLine(false);
+  $('ed-black').onclick = () => toolLine(true);
+  $('ed-revert').onclick = toolRevert;
+  $('ed-lock').onclick = toolLock;
+
+  // bars
+  $('ed-undo').onclick = undo; $('ed-redo').onclick = redo;
+  $('ed-snap').onclick = () => saveState();
+  $('ed-tools').addEventListener('click', e => { const b = e.target.closest('button[data-tool]'); if (b) setPref('tool', b.dataset.tool); });
+  $('ed-modes').addEventListener('click', e => { const b = e.target.closest('button[data-mode]'); if (b) setPref('mode', b.dataset.mode); });
+  $('ed-units').addEventListener('change', e => setPref('units', e.target.value));
+  $('ed-cmp').addEventListener('change', e => { const v = e.target.value; S.cmp = v === 'tv' || v === 'start' ? v : Number(v); S.cmpKey = ''; saveSoon(); renderSoon(); });
+  $('ed-viewbtns').addEventListener('click', e => { const b = e.target.closest('button[data-view]'); if (b) { const p = VIEWS[+b.dataset.view]; setView(p.x0, p.x1); } });
+  $('ed-zoomin').onclick = () => zoom(0.6);
+  $('ed-zoomout').onclick = () => zoom(1 / 0.6);
+  $('ed-fit').onclick = fitSel;
+  $('ed-legend').addEventListener('change', e => { const i = +e.target.dataset.show; const s = S.prefs.show.slice(); s[i] = e.target.checked ? 1 : 0; setPref('show', s); });
+  $('ed-map').addEventListener('change', e => { S.prefs.mapping = e.target.value; rebuildMap(); savePrefsSoon(); renderSoon(); });
+  for (const [id, k] of [['ed-cblack', 'blackCode'], ['ed-cwhite', 'whiteCode'], ['ed-crow', 'whiteRow']]) {
+    $(id).addEventListener('change', e => { S.prefs.custom = { ...S.prefs.custom, [k]: Math.round(Number(e.target.value)) }; rebuildMap(); savePrefsSoon(); renderSoon(); });
+  }
+  $('ed-bits').addEventListener('click', e => { const b = e.target.closest('button[data-bits]'); if (b) { setPref('bits', +b.dataset.bits); renderGuideFind(); } });
+  $('ed-find').addEventListener('input', renderGuideFind);
+  $('ed-find').addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const l = Math.round(Number($('ed-find').value)), max = S.prefs.bits === 8 ? 255 : 1023;
+      if (Number.isFinite(l) && l >= 0 && l <= max) selCode(codeOfLevel(l), S.prefs.bits, l);
+    }
+    e.stopPropagation();
+  });
+
+  // TV bar
+  $('ed-read').onclick = () => readTVNow();
+  $('ed-upload').onclick = uploadCurrent;
+  $('ed-live').onclick = toggleLive;
+  $('ed-flip').onclick = flipAB;
+
+  // menus
+  $('ed-loadmenu').addEventListener('toggle', e => { if (e.target.open) renderLoadMenu(); });
+  $('ed-loadbody').addEventListener('click', e => {
+    const b = e.target.closest('button[data-load]');
+    if (!b) return;
+    $('ed-loadmenu').open = false;
+    startAction(b.dataset.load, b.dataset.key);
+  });
+  $('ed-start').addEventListener('click', e => { const b = e.target.closest('button[data-start]'); if (b) startAction(b.dataset.start, b.dataset.key); });
+  document.addEventListener('click', e => {
+    for (const d of host.querySelectorAll('details.menu[open]')) if (!d.contains(e.target)) d.open = false;
+  });
+  $('ed-file').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) loadFile(f); });
+  $('ed-sessionfile').addEventListener('change', async e => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (!f) return;
+    try { importSession(JSON.parse(await f.text()), f.name); } catch (err) { note(`${f.name}: ${err.message}`, 'bad'); }
+  });
+  $('ed-xcube').onclick = () => { $('ed-exportmenu').open = false; exportCube(); };
+  $('ed-xjson').onclick = () => { $('ed-exportmenu').open = false; exportJSON(); };
+  $('ed-xsession').onclick = () => { $('ed-exportmenu').open = false; exportSession(); };
+
+  // side
+  $('ed-tabs').addEventListener('click', e => { const b = e.target.closest('button[data-tab]'); if (b) setPref('tab', b.dataset.tab); });
+  $('ed-hlist').addEventListener('click', e => {
+    const item = e.target.closest('.hi');
+    if (!item) return;
+    const id = +item.dataset.id, act = e.target.closest('button[data-act]');
+    if (act && act.dataset.act === 'cmp') { S.cmp = id; S.cmpKey = ''; saveSoon(); note(`Comparing with: ${S.hist.get(id).name || S.hist.get(id).label}`); renderSoon(); return; }
+    if (act && act.dataset.act === 'name') { jumpTo(id); saveState(); return; }
+    jumpTo(id);
+  });
+  $('ed-snap2').onclick = () => { saveState($('ed-snapname').value); $('ed-snapname').value = ''; };
+  $('ed-snapname').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('ed-snap2').click(); } e.stopPropagation(); });
+  $('ed-slist').addEventListener('click', e => {
+    const card = e.target.closest('.card'), b = e.target.closest('button[data-act]');
+    if (!card || !b) return;
+    const id = +card.dataset.id, n = S.hist.get(id);
+    switch (b.dataset.act) {
+      case 'go': jumpTo(id); break;
+      case 'cmp': S.cmp = id; S.cmpKey = ''; saveSoon(); note(`Comparing with ★ ${n.name}`); renderSoon(); break;
+      case 'up': if (S.live.on) note('Turn live off first (or go to the state: live uploads it).'); else uploadNode(id); break;
+      case 'cube': exportCube(id); break;
+      case 'json': exportJSON(id); break;
+      case 'rename': { const v = prompt('Rename this save state:', n.name); if (v !== null && v.trim()) { S.hist.name(id, v.trim()); S.ver++; saveSoon(); renderSoon(); } break; }
+      case 'unname': S.hist.name(id, null); S.ver++; saveSoon(); note(`Removed ★ ${n.name} (the state itself stays in the history)`); renderSoon(); break;
+    }
+  });
+  $('ed-ulist').addEventListener('click', e => {
+    const card = e.target.closest('.card'), b = e.target.closest('button[data-act]');
+    if (!card || !b) return;
+    const id = +card.dataset.id, backup = +card.dataset.backup || null;
+    if (b.dataset.act === 'go') jumpTo(id);
+    else if (b.dataset.act === 'backup' && backup) jumpTo(backup, 'Went to the backup');
+    else if (b.dataset.act === 'bjson' && backup) exportJSON(backup);
+  });
+  $('ed-calend').onclick = async () => {
+    if (!App.connected) return note('Not connected.', 'bad');
+    const ok = await App.sendCalEnd();
+    note(ok ? 'CAL_END sent.' : 'CAL_END failed (see the log).', ok ? 'ok' : 'bad');
+  };
+  $('ed-dlbackup').onclick = () => {
+    const b = App.lastBackup;
+    if (!b) return note('No backup taken on this page yet. Older ones: Load ▾ lists the backups kept in this browser.');
+    const { rows, ...raw } = b;
+    App.download(`lg-1d-backup-${b.pictureMode}-${App.stampOf(b.at)}.json`, JSON.stringify(raw, null, 2), 'application/json');
+  };
+  $('ed-sx').onclick = exportSession;
+  $('ed-si').onclick = () => $('ed-sessionfile').click();
+  $('ed-compact').onclick = compactHistory;
+  $('ed-new').onclick = newSession;
+  $('ed-helpbtn').onclick = () => { $('ed-helpbox').hidden = !$('ed-helpbox').hidden; };
+  $('ed-helpbox').addEventListener('click', e => { if (e.target.id === 'ed-helpclose') $('ed-helpbox').hidden = true; });
+
+  document.addEventListener('keydown', onKey);
+  document.addEventListener('keyup', e => { if (e.key === ' ' && S.space) { S.space = false; renderSoon(); } });
+  new ResizeObserver(() => renderSoon()).observe($('ed-chartwrap'));
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', renderSoon);
+  window.addEventListener('beforeunload', () => { if (S.saved.timer) saveNow(); });
+}
+
+function startAction(what, key) {
+  switch (what) {
+    case 'read': loadFromTV(true); break;
+    case 'last': loadFromTV(false); break;
+    case 'file': $('ed-file').click(); break;
+    case 'unity': loadUnity(); break;
+    case 'backup': {
+      try {
+        const j = JSON.parse(App.store.get(key));
+        loadRecord(j, key.startsWith('lgweblut.backup.first.') ? 'Original backup' : 'Backup');
+      } catch (e) { note(`That backup isn't readable: ${e.message}`, 'bad'); }
+      break;
+    }
+  }
+}
+
+function onKey(e) {
+  if ($('ed-main').hidden) return;
+  const t = e.target;
+  if (t && t.closest && t.closest('input, select, textarea, [contenteditable="true"]')) return;
+  if (e.key === 'Escape' && !$('ed-helpbox').hidden) { $('ed-helpbox').hidden = true; return; }
+  const mod = e.metaKey || e.ctrlKey, k = e.key;
+  if (mod && (k === 'z' || k === 'Z')) { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
+  if (mod && (k === 'y' || k === 'Y')) { e.preventDefault(); redo(); return; }
+  if (mod && (k === 's' || k === 'S')) { e.preventDefault(); saveState(); return; }
+  if (mod) return;
+  const lower = k.length === 1 ? k.toLowerCase() : k;
+  const handled = () => e.preventDefault();
+  switch (lower) {
+    case 'ArrowUp': case 'ArrowDown': handled(); nudge(k === 'ArrowUp' ? 1 : -1, { mult: e.shiftKey ? 10 : 1 }); return;
+    case 'ArrowLeft': case 'ArrowRight': handled(); moveSel(k === 'ArrowRight' ? 1 : -1, e); return;
+    case '[': case '{': handled(); setFeather(S.prefs.feather - 1); return;
+    case ']': case '}': handled(); setFeather(S.prefs.feather + 1); return;
+    case ',': case '<': handled(); stepBy(-1); return;
+    case '.': case '>': handled(); stepBy(1); return;
+    case 'w': handled(); solo('w'); return;
+    case 'r': handled(); solo(0); return;
+    case 'g': handled(); solo(1); return;
+    case 'b': handled(); solo(2); return;
+    case 'l': handled(); toolLock(); return;
+    case 'v': handled(); setPref('tool', 'select'); return;
+    case 'd': handled(); setPref('tool', 'adjust'); return;
+    case 'p': handled(); setPref('tool', 'pencil'); return;
+    case 'e': handled(); setPref('tool', 'eraser'); return;
+    case 'm': handled(); setPref('mode', MODES[(MODES.findIndex(m => m.id === S.prefs.mode) + 1) % MODES.length].id); return;
+    case 'f': handled(); fitSel(); return;
+    case '=': case '+': handled(); zoom(0.6); return;
+    case '-': case '_': handled(); zoom(1 / 0.6); return;
+    case 'u': handled(); uploadCurrent(); return;
+    case '?': handled(); $('ed-helpbox').hidden = !$('ed-helpbox').hidden; return;
+    case 'Home': handled(); selRows(0, 0); return;
+    case 'End': handled(); selRows(S.map.lastRow, S.map.lastRow); return;
+    case 'Escape': if (S.sel) { handled(); select(null); } return;
+    case ' ': if (S.hover) { handled(); if (!S.space) { S.space = true; renderSoon(); } } return;
+    default: {
+      const view = VIEWS.find(v => v.key === k);
+      if (view) { handled(); setView(view.x0, view.x1); }
+    }
+  }
+}
+
+// ---------------------------------------------------------------- start
+
+build();
+wire();
+rebuildMap();
+render();
+App.storeReady.then(() => {
+  loadPrefs();
+  const text = App.store.get(KEY_SESSION);
+  if (text) {
+    try {
+      const obj = JSON.parse(text);
+      applySession(obj);
+      S.saved.at = Date.parse(obj.savedAt) || null; S.saved.size = text.length;
+      const ups = S.hist.events.filter(e => e.type === 'upload' && e.ok).length;
+      note(`Restored your session: ${plural(S.hist.size, 'state')}${ups ? `, ${plural(ups, 'upload')}` : ''}, saved ${when(obj.savedAt)}. The TV may have changed since: Read TV to compare.`);
+      select({ lo: 0, hi: 0, anchor: 0, code: null }, { reveal: false });
+    } catch (e) {
+      App.store.set(`${KEY_SESSION}.unreadable`, text);
+      note(`The autosaved session couldn't be read (${e.message}); a copy is kept as ${KEY_SESSION}.unreadable.`, 'bad');
+    }
+  }
+  S.ready = true;
+  if (S.pendingRead) { const rec = S.pendingRead; S.pendingRead = null; onTVRead(rec, E.wordsFromBase64(rec.data)); }
+  renderGuideFind();
+  renderSoon();
+});
+})();

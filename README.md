@@ -2,9 +2,9 @@
 
 Browser tool for an LG webOS TV's 1D calibration LUT. Part of Kyaalibrator.
 
-**Status: early.** It pairs with the TV and reads the 1D LUT of the active picture mode. Uploading is built but hidden until it has been tested on a TV: add `?write=1` to the URL to show it. Upload takes a 1D LUT from a `.cube`, a backup `.json`, the last TV read, or unity. The per-row editor isn't built yet.
+**Status: early.** It pairs with the TV and reads the 1D LUT of the active picture mode. Writing is built but hidden until it has been tested on a TV: add `?write=1` to the URL to show the row editor (section 4). It starts from a TV read, a `.cube`, a backup `.json` or unity, edits the LUT row by row and uploads it.
 
-Every upload backs up the TV's current LUT first (downloaded as `.json` and kept in this browser), and only writes the picture mode the TV is showing.
+Every upload reads the TV's current LUT first and keeps it (in this browser, and as a state in the editor's history). It is also downloaded as `.json` the first time the page uploads to that TV and picture mode, and whenever the TV holds a LUT the page hasn't seen. If that read fails, nothing is written. Only the picture mode the TV is showing is written.
 
 Live page: https://deadlylover.github.io/kyaalibrator-1dlut/
 
@@ -14,9 +14,23 @@ Live page: https://deadlylover.github.io/kyaalibrator-1dlut/
 2. The first time, the browser has to accept the TV's self-signed certificate: open `https://<tv-ip>:3001`, click past the warning (Chrome: Advanced → Proceed), come back and press Connect again.
 3. Accept the pairing prompt on the TV. The pairing key is kept in this browser only (`localStorage`).
 4. **Read 1D LUT**, then download it as `.cube` or a raw `.json` backup.
-5. To write (only with `?write=1`): load the edit buffer, then **Back up, then upload**. To undo, load the backup into the edit buffer and upload it.
+5. To write (only with `?write=1`): load a LUT into the editor, edit it, then **Back up, then upload**. To go back, pick an earlier state (or the backup on the Uploads tab) and upload that.
 
 Chrome may also ask to allow access to devices on your local network.
+
+## Editor (`?write=1`)
+
+The editor works on the TV's own values: 0–32767 per row and channel ("words", one 10-bit code step ≈ 32 words). What you see is exactly what uploads. Values can be shown and typed as words, 10-bit codes or percent.
+
+- **Pick rows** in the chart or the row table, or pick an input level on the strip under the chart (8-bit level or 10-bit code). A level usually lands between two rows; a nudge there moves both, weighted by distance. The strip colours each level by its output step, so flat (posterised) and compressed steps stand out, and the flag buttons jump to the next one.
+- **Input range.** Which row a level reads depends on what the TV is fed. Full-range RGB maps code `c` to row `c · 940/1023` (confirmed on a C4). Video range and row = code are offered as untested guesses, and you can set a custom mapping. The mapping only moves the guide; it never changes the table. Check whether your source sends full or limited range, then use your eyes: live upload shows whether a row you edit is one the picture reaches.
+- **Nudge** with ↑/↓ or the buttons: 1–64 words, or 0.1–5 % of the row's value (⇧ ×10), on all channels (W) or R, G, B alone. **Feather** fades the change over neighbouring rows. After every edit each channel stays non-decreasing: a raise pushes the rows above up, a lower pulls the rows below down. **Locked** rows never move.
+- **Tools:** Select, Drag (raise or lower the selection), Pencil (draw the curve; with several channels their average follows the pointer and each keeps its offset, so white balance holds), Eraser (brush rows back to the compare state). Also: type a value, straight line between the ends, straight line from black that keeps that row's R:G:B, revert to compare.
+- **Chart:** difference from identity, value, step (rise from the row below; ≤ 0 is flat) or difference from the compare state. **Compare** with what the TV last held, the LUT as it was loaded, or any state. **A/B flip** uploads the compare state and the current state in turn.
+- **History** works like a painting program: undo / redo, and nothing is lost (an edit after an undo starts a branch). A run of nudges on the same rows is one step. **★ Save state** names a state so it's easy to find, compare against or upload later.
+- **Timeline:** dots are edits, blue squares loaded LUTs, purple diamonds LUTs that came from the TV, filled circles uploads (green verified, amber not verified, red failed), a hollow red ring an upload stopped before it wrote anything, a purple ring a TV read, a gold star a save state. The ringed mark is where you are; faded marks are on another branch. Click a mark to go there.
+- **Live** re-uploads about half a second after the last change (each upload still reads the backup first). It pauses when the TV's LUT changed outside the editor, the picture mode changed, another LUT was loaded, an upload failed, or the TV disconnected.
+- **Session:** every state, save state, upload and lock autosaves in this browser and comes back after a reload. Export it as `.json` to keep it or move it. **Send CAL_END** is there in case an interrupted upload left the TV in calibration mode. **Keys ?** lists the shortcuts.
 
 ## How it works
 
@@ -40,4 +54,4 @@ On an LG C4 fed full-range RGB, the TV scales to video range before the 1D LUT: 
 node --test test/*.test.js
 ```
 
-When changing `lut.js` or `app.html`, bump the `?v=` in `index.html` (where it sets the iframe `src`) / `app.html`: Pages lets browsers cache files for 10 minutes and the hard refresh only reloads the outer page.
+When changing `app.html`, `lut.js` or `editor.js`, bump its `?v=`: `app.html?v=` in `index.html` (where it sets the iframe `src`), `lut.js?v=` and `editor.js?v=` in `app.html`. Pages lets browsers cache files for 10 minutes and the hard refresh only reloads the outer page.

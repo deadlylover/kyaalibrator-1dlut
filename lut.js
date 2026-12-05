@@ -12,6 +12,9 @@
 //   ROW_SCALE / rowOf / codeOf / valueAtRow   LG 1D row = 940/1023 · code (code 1023 → row ≈ 940)
 //   shadow.*           shadow solve (straight table, isotonic, invert, solve, missRatio) + preset splice
 //   targets.*          bt1886, blendedShadowTarget (soft-2's BT.1886 → power blend)
+//   edit.*             row editor core on the TV's words (Uint16Array 3072): nudge / paint / line / revert with
+//                      feathering and local monotone repair, analyze (step flags), input-code → row guide
+//   History            edit history tree + timeline events, serialize / deserialize, compact
 (function (root) {
   const LUT_SIZE = 1024;
   const SCALE = 32767;
@@ -282,7 +285,7 @@
     };
   }
 
-  // ---- Shadow presets (harness lg_shadow_presets JSON: absolute rows 0…top, optional blendRows, default 12) ----
+  // ---- Shadow presets (JSON: absolute rows 0…top, optional blendRows, default 12) ----
   // Rows 0…top from the preset; the next blendRows smoothstep from the preset's top row (carried at the curve's own
   // per-channel ratio) into the curve; non-decreasing afterwards.
   function spliceShadowPreset(preset, values) {
@@ -306,6 +309,438 @@
 
   const presetRows = (curve, top) => curve.slice(0, top + 1).map(r => r.slice());
 
+  // ---- Row editor core ----
+  // The editor works in the TV's own words: Uint16Array(3072), channel-major like the wire format (index
+  // c·1024 + row, 0…32767), so what you see is exactly what uploads. Every edit is computed from the state it
+  // started on and rounded once (half away from zero, so +x and −x mirror). After an edit each channel is kept
+  // non-decreasing, locally: a step may not end lower than min(0, what it was before the edit), so a new fall is
+  // repaired (raises push the rows above up, lowers pull the rows below down) and an
+  // old one elsewhere is left alone. Locked rows never move; an edit that would cross one is capped.
+  const WORDS = 3 * LUT_SIZE;
+  const CODE_WORDS = SCALE / (LUT_SIZE - 1);   // one 10-bit code ≈ 32.03 words
+  const clampWord = v => (v < 0 ? 0 : v > SCALE ? SCALE : v);
+  const roundAway = x => (x < 0 ? -Math.round(-x) : Math.round(x));
+  const identityWord = r => Math.round(r * SCALE / (LUT_SIZE - 1));
+
+  function checkWords(w) {
+    if (!(w instanceof Uint16Array) || w.length !== WORDS) throw new Error(`a 1D table is ${WORDS} words`);
+    for (let i = 0; i < WORDS; i++) if (w[i] > SCALE) throw new Error(`word ${i} is ${w[i]}, above ${SCALE}`);
+    return w;
+  }
+  function wordsFromRows(rows) {
+    validate1DRows(rows);
+    const w = new Uint16Array(WORDS);
+    rows.forEach((row, r) => { for (let c = 0; c < 3; c++) w[c * LUT_SIZE + r] = Math.round(row[c] * SCALE); });
+    return w;
+  }
+  function rowsFromWords(w) {
+    checkWords(w);
+    const rows = new Array(LUT_SIZE);
+    for (let r = 0; r < LUT_SIZE; r++) rows[r] = [w[r] / SCALE, w[LUT_SIZE + r] / SCALE, w[2 * LUT_SIZE + r] / SCALE];
+    return rows;
+  }
+  function wordsFromBase64(b64) {
+    const bytes = base64ToBytes(b64);
+    if (bytes.length !== WORDS * 2) throw new Error(`1D LUT is ${bytes.length} bytes, expected ${WORDS * 2}`);
+    const view = new DataView(bytes.buffer), w = new Uint16Array(WORDS);
+    for (let i = 0; i < WORDS; i++) w[i] = view.getUint16(i * 2, true);
+    return checkWords(w);
+  }
+  function wordsToBase64(w) {
+    checkWords(w);
+    const view = new DataView(new ArrayBuffer(WORDS * 2));
+    for (let i = 0; i < WORDS; i++) view.setUint16(i * 2, w[i], true);
+    return bytesToBase64(new Uint8Array(view.buffer));
+  }
+  function unityWords() {
+    const w = new Uint16Array(WORDS);
+    for (let r = 0; r < LUT_SIZE; r++) w[r] = w[LUT_SIZE + r] = w[2 * LUT_SIZE + r] = identityWord(r);
+    return w;
+  }
+  function wordsEqual(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+  // FNV-1a, for spotting equal tables quickly (always confirm with wordsEqual).
+  function wordsHash(w) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < w.length; i++) {
+      h = Math.imul(h ^ (w[i] & 0xff), 0x01000193);
+      h = Math.imul(h ^ (w[i] >>> 8), 0x01000193);
+    }
+    return (h >>> 0).toString(16).padStart(8, '0');
+  }
+  // Channel c at a fractional row (linear between rows, clamped), in words.
+  function wordAt(w, c, row) {
+    const x = Math.min(Math.max(row, 0), LUT_SIZE - 1), i = Math.min(Math.floor(x), LUT_SIZE - 2), f = x - i;
+    return w[c * LUT_SIZE + i] * (1 - f) + w[c * LUT_SIZE + i + 1] * f;
+  }
+  const driveAt = (w, row) => [0, 1, 2].map(c => wordAt(w, c, row));
+
+  // Rows an edit touches and how much. Rows lo…hi get 1 and the change fades over `feather` rows each side with a
+  // raised cosine ½(1 + cos(π·d / (feather + 1))). With `center` (a code's fractional row) it is a feathered point
+  // edit: rows within ±max(feather, 1) of the center, weighted by distance, so the two rows a code reads
+  // between share the change by how close the code lands to each.
+  const fade = (d, W) => 0.5 * (1 + Math.cos(Math.PI * d / (W + 1)));
+  function editWeights({ lo = 0, hi = lo, center = null, feather = 0 } = {}) {
+    const out = [];
+    if (center !== null) {
+      const W = Math.max(Math.round(feather), 1);
+      const a = Math.max(Math.ceil(center - W), 0), b = Math.min(Math.floor(center + W), LUT_SIZE - 1);
+      for (let r = a; r <= b; r++) out.push([r, fade(Math.abs(r - center), W)]);
+      return out;
+    }
+    const W = Math.max(Math.round(feather), 0);
+    for (let r = Math.max(lo - W, 0); r <= Math.min(hi + W, LUT_SIZE - 1); r++) {
+      const d = r < lo ? lo - r : r > hi ? r - hi : 0;
+      out.push([r, d ? fade(d, W) : 1]);
+    }
+    return out;
+  }
+
+  // Make `want` (an edited copy of `before`) a valid table, in place. Held words (the ones the user set) and locked
+  // rows stay; if that leaves a fall (a held row pressed against a lock) the held words give way, the locks don't.
+  // Returns { words, moved: rows the repair changed beyond the edit, stuck: falls left (only between locks) }.
+  function settle(want, before, { held = null, locks = null } = {}) {
+    const N = LUT_SIZE, edited = want.slice();
+    let stuck = 0;
+    for (let c = 0; c < 3; c++) {
+      const o = c * N;
+      let up = 0, down = 0;
+      for (let r = 0; r < N; r++) { const d = want[o + r] - before[o + r]; if (d > 0) up += d; else down -= d; }
+      if (!up && !down) continue;
+      const allow = r => Math.min(0, before[o + r] - before[o + r - 1]);
+      const locked = r => !!(locks && locks[r]);
+      const fixed = r => locked(r) || !!(held && held[o + r]);
+      const pass = (dir, keep) => {
+        if (dir > 0) {
+          for (let r = 1; r < N; r++) { const m = want[o + r - 1] + allow(r); if (want[o + r] < m && !keep(r)) want[o + r] = m; }
+        } else {
+          for (let r = N - 1; r >= 1; r--) { const m = want[o + r] - allow(r); if (want[o + r - 1] > m && !keep(r - 1)) want[o + r - 1] = m; }
+        }
+      };
+      const falls = () => { let n = 0; for (let r = 1; r < N; r++) if (want[o + r] - want[o + r - 1] < allow(r)) n++; return n; };
+      const order = up >= down ? [1, -1] : [-1, 1];
+      order.forEach(d => pass(d, fixed));
+      if (falls()) order.forEach(d => pass(d, locked));
+      stuck += falls();
+    }
+    let moved = 0;
+    for (let r = 0; r < N; r++) {
+      if (want[r] !== edited[r] || want[N + r] !== edited[N + r] || want[2 * N + r] !== edited[2 * N + r]) moved++;
+    }
+    return { words: want, moved, stuck };
+  }
+
+  // Raise or lower rows. mode 'words' adds `amount` words; 'percent' adds amount % of the row's own value (at least
+  // one 10-bit code's worth, so a crushed row can still lift). With `center` the change is worked out at that
+  // fractional row and spread with the weights (a feathered point edit); otherwise every row in lo…hi gets its own.
+  function nudge(before, { lo = 0, hi = lo, center = null, feather = 0, channels = [1, 1, 1], mode = 'words', amount = 0, locks = null } = {}) {
+    const want = before.slice(), held = new Uint8Array(WORDS);
+    if (!amount || !Number.isFinite(amount)) return { words: want, moved: 0, stuck: 0 };
+    const weights = editWeights({ lo, hi, center, feather });
+    const change = v => (mode === 'percent' ? Math.max(v, CODE_WORDS) * amount / 100 : amount);
+    for (let c = 0; c < 3; c++) {
+      if (!channels[c]) continue;
+      const o = c * LUT_SIZE, at = center === null ? null : change(wordAt(before, c, center));
+      for (const [r, w] of weights) {
+        if (locks && locks[r]) continue;
+        const v = before[o + r];
+        want[o + r] = clampWord(v + roundAway((at === null ? change(v) : at) * w));
+        if (center === null && w === 1) held[o + r] = 1;
+      }
+    }
+    return settle(want, before, { held, locks });
+  }
+
+  // Set rows lo…hi to value(row, channel) (held) and fade each end's change over `feather` rows outside.
+  function paint(before, { lo, hi = lo, value, feather = 0, channels = [1, 1, 1], locks = null }) {
+    const want = before.slice(), held = new Uint8Array(WORDS), W = Math.max(Math.round(feather), 0);
+    lo = Math.max(0, lo); hi = Math.min(LUT_SIZE - 1, hi);
+    for (let c = 0; c < 3; c++) {
+      if (!channels[c]) continue;
+      const o = c * LUT_SIZE;
+      for (let r = lo; r <= hi; r++) {
+        if (locks && locks[r]) continue;
+        want[o + r] = clampWord(roundAway(value(r, c)));
+        held[o + r] = 1;
+      }
+      const dLo = want[o + lo] - before[o + lo], dHi = want[o + hi] - before[o + hi];
+      for (let d = 1; d <= W; d++) {
+        const w = fade(d, W), a = lo - d, b = hi + d;
+        if (a >= 0 && !(locks && locks[a])) want[o + a] = clampWord(before[o + a] + roundAway(dLo * w));
+        if (b < LUT_SIZE && !(locks && locks[b])) want[o + b] = clampWord(before[o + b] + roundAway(dHi * w));
+      }
+    }
+    return settle(want, before, { held, locks });
+  }
+
+  // Rows lo…hi become a straight line per channel between the end rows' values. fromBlack: rows 0…hi become a line
+  // from 0 to row hi (the shadow solve's straight table: every row keeps row hi's R:G:B).
+  function line(before, { lo = 0, hi, fromBlack = false, channels = [1, 1, 1], locks = null }) {
+    const a = fromBlack ? 0 : lo;
+    if (!(hi > a)) return { words: before.slice(), moved: 0, stuck: 0 };
+    return paint(before, {
+      lo: a, hi, channels, locks,
+      value: (r, c) => {
+        const o = c * LUT_SIZE, va = fromBlack ? 0 : before[o + a], vb = before[o + hi];
+        return va + (vb - va) * (r - a) / (hi - a);
+      },
+    });
+  }
+
+  // Rows lo…hi back to `source` (a snapshot, the base, the TV), fading over `feather` rows.
+  const revert = (before, source, opts) => paint(before, { ...opts, value: (r, c) => source[c * LUT_SIZE + r] });
+
+  // Per-row health, in words: the smallest per-channel rise from the previous row, flagged against the identity rise
+  // (flat or falling = crushed / clipped, under half = compressed, over twice = stretched). Rows past `lastRow` are
+  // headroom no input code reaches; only a fall counts there.
+  const FLAG = Object.freeze({ NONE: 0, FLAT: 1, COMPRESSED: 2, STRETCHED: 3 });
+  function analyze(w, { lastRow = LUT_SIZE - 1 } = {}) {
+    const minStep = new Int32Array(LUT_SIZE), flags = new Uint8Array(LUT_SIZE);
+    const counts = { flat: 0, compressed: 0, stretched: 0, edited: 0 };
+    for (let r = 0; r < LUT_SIZE; r++) {
+      const id = identityWord(r);
+      if (w[r] !== id || w[LUT_SIZE + r] !== id || w[2 * LUT_SIZE + r] !== id) counts.edited++;
+      if (!r) continue;
+      let step = Infinity;
+      for (let c = 0; c < 3; c++) step = Math.min(step, w[c * LUT_SIZE + r] - w[c * LUT_SIZE + r - 1]);
+      minStep[r] = step;
+      const ideal = id - identityWord(r - 1);
+      let f = FLAG.NONE;
+      if (r > lastRow) f = step < 0 ? FLAG.FLAT : FLAG.NONE;
+      else if (step <= 0) f = FLAG.FLAT;
+      else if (step * 2 < ideal) f = FLAG.COMPRESSED;
+      else if (step > ideal * 2) f = FLAG.STRETCHED;
+      flags[r] = f;
+      if (f === FLAG.FLAT) counts.flat++; else if (f === FLAG.COMPRESSED) counts.compressed++; else if (f === FLAG.STRETCHED) counts.stretched++;
+    }
+    return { minStep, flags, counts };
+  }
+
+  // What changed from a to b: rows touched, their span, and per channel the largest change { row, delta } (words).
+  function diffSummary(a, b) {
+    let rows = 0, first = -1, last = -1;
+    const peak = [null, null, null];
+    for (let r = 0; r < LUT_SIZE; r++) {
+      let changed = false;
+      for (let c = 0; c < 3; c++) {
+        const d = b[c * LUT_SIZE + r] - a[c * LUT_SIZE + r];
+        if (!d) continue;
+        changed = true;
+        if (!peak[c] || Math.abs(d) > Math.abs(peak[c].delta)) peak[c] = { row: r, delta: d };
+      }
+      if (changed) { rows++; if (first < 0) first = r; last = r; }
+    }
+    return { rows, first, last, peak };
+  }
+
+  // ---- Input code → LUT row (a guide for which rows a pattern reads) ----
+  // Linear: row = (code − blackCode) · whiteRow / (whiteCode − blackCode), clamped to the table. A code between two
+  // rows reads both, weighted by distance. Only `full` is hardware-confirmed; the others are there to test against.
+  const MAPPINGS = Object.freeze({
+    full: Object.freeze({ blackCode: 0, whiteCode: 1023, whiteRow: 940 }),    // full-range RGB, LG C4
+    video: Object.freeze({ blackCode: 64, whiteCode: 940, whiteRow: 940 }),   // video range: an untested guess
+    direct: Object.freeze({ blackCode: 0, whiteCode: 1023, whiteRow: 1023 }), // row = code
+  });
+  function rowMapping({ blackCode = 0, whiteCode = 1023, whiteRow = 940 } = {}) {
+    if (!(whiteCode > blackCode && whiteRow > 0 && whiteRow <= LUT_SIZE - 1)) throw new Error('mapping needs black code < white code and a white row in 1…1023');
+    const k = whiteRow / (whiteCode - blackCode), top = LUT_SIZE - 1;
+    const rowOfCode = c => Math.min(Math.max((c - blackCode) * k, 0), top);
+    // 8-bit level → 10-bit code: bit replication when white is 1023 (255 → 1023), ×4 otherwise (235 → 940).
+    const code8 = l => (whiteCode >= 1020 ? (l << 2) | (l >> 6) : l * 4);
+    const lastRow = Math.min(top, Math.ceil(rowOfCode(1023) - 1e-9));
+    const rowsForCode = c => {
+      const x = rowOfCode(c), i = Math.floor(x + 1e-9), f = x - i;
+      return f < 1e-9 || i >= top ? [{ row: Math.min(i, top), weight: 1 }] : [{ row: i, weight: 1 - f }, { row: i + 1, weight: f }];
+    };
+    // 10-bit codes whose read touches row r, with the share row r gets.
+    const codesForRow = r => {
+      const out = [], c0 = Math.max(0, Math.floor((r - 1) / k + blackCode)), c1 = Math.min(1023, Math.ceil((r + 1) / k + blackCode));
+      for (let c = c0; c <= c1; c++) { const w = 1 - Math.abs(rowOfCode(c) - r); if (w > 1e-9) out.push({ code: c, weight: w }); }
+      return out;
+    };
+    const levelsForRow = r => {
+      const out = [];
+      for (let l = 0; l < 256; l++) { const c = code8(l), w = 1 - Math.abs(rowOfCode(c) - r); if (w > 1e-9) out.push({ level: l, code: c, weight: w }); }
+      return out;
+    };
+    return { blackCode, whiteCode, whiteRow, k, rowOfCode, code8, lastRow, rowsForCode, codesForRow, levelsForRow };
+  }
+
+  // Output step between consecutive input levels (8-bit levels or 10-bit codes) from..to: what the panel gets at each
+  // level and the smallest channel's rise from the level below, in words. A rise ≤ 0 merges two levels (posterisation).
+  function levelSteps(w, mapping, { bits = 8, from = 0, to = 32 } = {}) {
+    const codeOf = l => (bits === 8 ? mapping.code8(l) : l);
+    const out = [];
+    let prev = from > 0 ? driveAt(w, mapping.rowOfCode(codeOf(from - 1))) : null;
+    for (let l = from; l <= to; l++) {
+      const code = codeOf(l), row = mapping.rowOfCode(code), drive = driveAt(w, row);
+      const step = prev ? Math.min(...drive.map((v, c) => v - prev[c])) : null;
+      out.push({ level: l, code, row, drive, step });
+      prev = drive;
+    }
+    return out;
+  }
+
+  // ---- Edit history ----
+  // A tree of table states (nothing is lost: an edit after an undo starts a branch) plus a chronological event list
+  // for the timeline: { type: 'node' } when a state is made, 'upload' (state sent to the TV, with its backup),
+  // 'read' (a TV read that matched a known state). Nodes keep their words in memory; serialize() writes roots and
+  // every 32nd generation whole (base64) and the rest as runs of changed words against the parent.
+  function diffRuns(a, b) {
+    const runs = [];
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] === b[i]) continue;
+      const run = [i];
+      while (i < a.length && a[i] !== b[i]) run.push(b[i++]);
+      runs.push(run);
+    }
+    return runs;
+  }
+  function applyRuns(a, runs) {
+    const w = a.slice();
+    for (const run of runs) {
+      if (!Array.isArray(run) || !Number.isInteger(run[0]) || run[0] < 0 || run[0] + run.length - 1 > w.length) throw new Error('bad history run');
+      for (let j = 1; j < run.length; j++) {
+        const v = run[j];
+        if (!Number.isInteger(v) || v < 0 || v > SCALE) throw new Error('bad history word');
+        w[run[0] + j - 1] = v;
+      }
+    }
+    return checkWords(w);
+  }
+
+  class History {
+    constructor() { this.nodes = new Map(); this.events = []; this.current = null; this.nextId = 1; }
+    get(id) { return this.nodes.get(id) || null; }
+    get head() { return this.get(this.current); }
+    get size() { return this.nodes.size; }
+    words(id = this.current) { const n = this.get(id); return n ? n.words : null; }
+    children(id) { return [...this.nodes.values()].filter(n => n.parent === id); }
+
+    // A new state, child of `parent` (null: a root, e.g. a load). select: make it the current state.
+    add(words, { parent = this.current, kind = 'edit', label = '', meta = null, at = Date.now(), select = true } = {}) {
+      checkWords(words);
+      if (parent !== null && !this.nodes.has(parent)) throw new Error(`no history state ${parent}`);
+      const node = { id: this.nextId++, parent, kind, label, at, words: words.slice(), name: null, meta, lastChild: null };
+      this.nodes.set(node.id, node);
+      this.events.push({ type: 'node', id: node.id, at });
+      if (select) {
+        if (parent !== null) this.get(parent).lastChild = node.id;
+        this.current = node.id;
+      }
+      return node;
+    }
+    // The head may be rewritten in place (a run of nudges on the same rows is one step) while nothing points at it.
+    canAmend(id = this.current) {
+      const n = this.get(id);
+      return !!n && n.kind === 'edit' && !n.name && !this.children(id).length && !this.events.some(e => e.type !== 'node' && (e.id === id || e.backup === id));
+    }
+    amend(words, label) {
+      if (!this.canAmend()) throw new Error('this state can no longer change');
+      checkWords(words);
+      const n = this.head;
+      n.words = words.slice();
+      if (label !== undefined) n.label = label;
+      return n;
+    }
+    // Remove the head (a run that came back to where it started).
+    drop() {
+      if (!this.canAmend()) return false;
+      const n = this.head;
+      this.nodes.delete(n.id);
+      this.events = this.events.filter(e => e.id !== n.id);
+      const p = this.get(n.parent);
+      if (p) { const kids = this.children(p.id); p.lastChild = kids.length ? kids[kids.length - 1].id : null; }
+      this.current = n.parent;
+      return true;
+    }
+    get canUndo() { const n = this.head; return !!n && n.parent !== null; }
+    get canRedo() { const n = this.head; return !!n && n.lastChild !== null && this.nodes.has(n.lastChild); }
+    undo() {
+      if (!this.canUndo) return false;
+      const n = this.head;
+      this.get(n.parent).lastChild = n.id;
+      this.current = n.parent;
+      return true;
+    }
+    redo() {
+      if (!this.canRedo) return false;
+      this.current = this.head.lastChild;
+      return true;
+    }
+    // Go to any state; redo from its ancestors then leads back down to it.
+    jump(id) {
+      if (!this.nodes.has(id)) return false;
+      this.current = id;
+      for (let n = this.get(id); n.parent !== null; n = this.get(n.parent)) this.get(n.parent).lastChild = n.id;
+      return true;
+    }
+    ancestors(id = this.current) {
+      const out = new Set();
+      for (let n = this.get(id); n; n = this.get(n.parent)) out.add(n.id);
+      return out;
+    }
+    name(id, name) { const n = this.get(id); if (n) n.name = name ? String(name).slice(0, 80) : null; return n; }
+    record(type, data = {}) { const e = { type, at: Date.now(), ...data }; this.events.push(e); return e; }
+    // A state with these words: the head first, then its ancestors, then the newest.
+    find(words) {
+      for (const id of this.ancestors()) if (wordsEqual(this.get(id).words, words)) return id;
+      const all = [...this.nodes.values()];
+      for (let i = all.length - 1; i >= 0; i--) if (wordsEqual(all[i].words, words)) return all[i].id;
+      return null;
+    }
+    // Keep the head, named states, states an upload or read points at, and `keep`, with their ancestors.
+    compact(keep = []) {
+      const want = new Set();
+      const mark = id => { for (let n = this.get(id); n && !want.has(n.id); n = this.get(n.parent)) want.add(n.id); };
+      mark(this.current);
+      keep.forEach(mark);
+      for (const n of this.nodes.values()) if (n.name) mark(n.id);
+      for (const e of this.events) if (e.type !== 'node') { mark(e.id); if (e.backup) mark(e.backup); }
+      let dropped = 0;
+      for (const id of [...this.nodes.keys()]) if (!want.has(id)) { this.nodes.delete(id); dropped++; }
+      for (const n of this.nodes.values()) if (n.lastChild !== null && !this.nodes.has(n.lastChild)) n.lastChild = null;
+      this.events = this.events.filter(e => this.nodes.has(e.id));
+      return dropped;
+    }
+    serialize() {
+      const depth = new Map(), nodes = [];
+      for (const n of [...this.nodes.values()].sort((a, b) => a.id - b.id)) {
+        const p = this.get(n.parent), d = p ? depth.get(p.id) + 1 : 0, whole = !p || d >= 32;
+        depth.set(n.id, whole ? 0 : d);
+        const out = { id: n.id, parent: n.parent, kind: n.kind, label: n.label, at: n.at };
+        if (n.name) out.name = n.name;
+        if (n.meta) out.meta = n.meta;
+        if (n.lastChild !== null) out.lastChild = n.lastChild;
+        if (whole) out.w = wordsToBase64(n.words); else out.d = diffRuns(p.words, n.words);
+        nodes.push(out);
+      }
+      return { format: 'lgweblut-history', version: 1, nextId: this.nextId, current: this.current, nodes, events: this.events.map(e => ({ ...e })) };
+    }
+    static deserialize(obj) {
+      if (!obj || obj.format !== 'lgweblut-history' || obj.version !== 1 || !Array.isArray(obj.nodes)) throw new Error('not an LG 1D edit history');
+      const h = new History();
+      for (const s of [...obj.nodes].sort((a, b) => a.id - b.id)) {
+        if (!Number.isInteger(s.id) || h.nodes.has(s.id)) throw new Error('bad history state id');
+        const p = s.parent === null ? null : h.get(s.parent);
+        if (s.parent !== null && !p) throw new Error(`history state ${s.id} has no parent ${s.parent}`);
+        const words = typeof s.w === 'string' ? wordsFromBase64(s.w) : p && Array.isArray(s.d) ? applyRuns(p.words, s.d) : null;
+        if (!words) throw new Error(`history state ${s.id} has no table`);
+        h.nodes.set(s.id, { id: s.id, parent: s.parent, kind: String(s.kind || 'edit'), label: String(s.label || ''), at: Number(s.at) || 0,
+                            words, name: s.name ? String(s.name) : null, meta: s.meta || null, lastChild: Number.isInteger(s.lastChild) ? s.lastChild : null });
+      }
+      for (const n of h.nodes.values()) if (n.lastChild !== null && !h.nodes.has(n.lastChild)) n.lastChild = null;
+      h.events = (Array.isArray(obj.events) ? obj.events : []).filter(e => e && typeof e.type === 'string' && h.nodes.has(e.id));
+      const ids = [...h.nodes.keys()];
+      h.nextId = Math.max(Number(obj.nextId) || 1, ...ids.map(i => i + 1), 1);
+      h.current = h.nodes.has(obj.current) ? obj.current : ids.length ? ids[ids.length - 1] : null;
+      return h;
+    }
+  }
+
   root.LGLUT = {
     LUT_SIZE, SDR_MODES, HDR_MODES, ROW_SCALE,
     base64ToBytes, bytesToBase64, decode1DLUT, encode1DLUT, validate1DRows,
@@ -317,5 +752,12 @@
       spliceShadowPreset, presetRows,
     },
     targets: { bt1886, blendedShadowTarget },
+    edit: {
+      WORDS, CODE_WORDS, FLAG, MAPPINGS,
+      identityWord, unityWords, wordsFromRows, rowsFromWords, wordsFromBase64, wordsToBase64, checkWords,
+      wordsEqual, wordsHash, wordAt, driveAt, editWeights, settle, nudge, paint, line, revert,
+      analyze, diffSummary, rowMapping, levelSteps, diffRuns, applyRuns,
+    },
+    History,
   };
 })(globalThis);
