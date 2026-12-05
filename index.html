@@ -42,7 +42,7 @@
     if (m.type === 'storage-remove') localStorage.removeItem(m.key);
   });
   // Set after the listener so the frame's storage-ready? is never missed. ?write=1 shows the upload section.
-  frame.src = 'app.html?v=4' + (new URLSearchParams(location.search).get('write') === '1' ? '&write=1' : '');
+  frame.src = 'app.html?v=5' + (new URLSearchParams(location.search).get('write') === '1' ? '&write=1' : '');
 </script>
 </body>
 </html>
