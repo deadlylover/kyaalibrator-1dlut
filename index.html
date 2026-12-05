@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<!--
+  Agent map — LGWebLUT: READ-ONLY browser test that pairs with an LG webOS TV over wss://<tv>:3001 and reads its 1D LUT.
+  Feasibility probe for a GitHub-Pages-hosted 1D LUT tool. It never sends setExternalPqData / CAL_START / CAL_END.
+  Protocol mirrors CS1000A app/LG/LGWebOSClient.swift (register manifest, request, calibrationGet).
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LG 1D LUT reader (read-only test)</title>
+<style>
+  :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6e6e73; --bg: #fff; --card: #f5f5f7; --line: #d2d2d7; --accent: #0071e3; --bad: #c4291c; --ok: #1a7f37; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #f5f5f7; --muted: #a1a1a6; --bg: #111; --card: #1c1c1e; --line: #3a3a3c; --accent: #4ea1ff; --bad: #ff6b5e; --ok: #4cc764; } }
+  body { font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); max-width: 880px; margin: 24px auto; padding: 0 16px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
+  h2 { font-size: 14px; margin: 0 0 8px; }
+  label { display: inline-flex; gap: 6px; align-items: center; margin-right: 12px; }
+  input[type=text] { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); width: 160px; }
+  button { font: inherit; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .muted { color: var(--muted); }
+  .ok { color: var(--ok); } .bad { color: var(--bad); }
+  table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  td, th { padding: 2px 10px 2px 0; text-align: left; }
+  canvas { width: 100%; height: 320px; display: block; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+  pre#log { max-height: 220px; overflow: auto; font: 12px ui-monospace, Menlo, monospace; margin: 0; white-space: pre-wrap; }
+  ol { margin: 4px 0 0; padding-left: 20px; }
+</style>
+</head>
+<body>
+<h1>LG 1D LUT reader</h1>
+<p class="sub">Read-only test. Pairs with the TV and reads the active picture mode's 1D LUT. Nothing is written to the TV.</p>
+
+<section>
+  <h2>1 · Connect</h2>
+  <div class="row">
+    <label>TV IP <input id="host" type="text" placeholder="192.168.1.50" autocomplete="off"></label>
+    <button id="connect" class="primary">Connect</button>
+    <button id="disconnect" disabled>Disconnect</button>
+    <button id="forget">Forget pairing</button>
+  </div>
+  <p id="status" class="muted">Not connected.</p>
+  <div id="certHelp" hidden>
+    <p class="bad"><b>The connection was refused before it opened.</b> Usually the browser hasn't accepted the TV's self-signed certificate yet:</p>
+    <ol>
+      <li>Open <a id="certLink" target="_blank" rel="noopener">https://TV:3001</a> in a new tab.</li>
+      <li>Click past the warning. In Chrome: <i>Advanced → Proceed</i>. In Firefox: <i>Advanced → Accept the Risk</i>. A blank or error page afterwards is fine.</li>
+      <li>Come back and press Connect again.</li>
+    </ol>
+    <p class="muted">Other causes: the TV is off or on another network, the browser blocked local network access (check the address bar for a permission prompt), or the IP is wrong.</p>
+  </div>
+</section>
+
+<section>
+  <h2>2 · TV</h2>
+  <table id="info"><tr><td class="muted">Connect first.</td></tr></table>
+</section>
+
+<section>
+  <h2>3 · Read 1D LUT</h2>
+  <div class="row">
+    <button id="read" class="primary" disabled>Read 1D LUT</button>
+    <button id="dlCube" disabled>Download .cube</button>
+    <button id="dlJson" disabled>Download raw backup (.json)</button>
+  </div>
+  <p id="lutStatus" class="muted">Reads <code>GET_1D_DPG_DATA</code> for whatever picture mode the TV is showing.</p>
+  <canvas id="plot" width="1600" height="640" hidden></canvas>
+  <table id="lutStats" hidden></table>
+</section>
+
+<section>
+  <h2>Log</h2>
+  <pre id="log"></pre>
+</section>
+
+<script type="module">
+import { decode1DLUT, cube1DText } from './lut.js';
+
+const $ = id => document.getElementById(id);
+const KEY_PREFIX = 'lgweblut.clientKey.';
+let ws = null, counter = 0, pending = new Map(), lastRead = null;
+
+$('host').value = localStorage.getItem('lgweblut.host') || '';
+
+function log(msg) {
+  const t = new Date().toLocaleTimeString();
+  $('log').textContent += `[${t}] ${msg}\n`;
+  $('log').scrollTop = $('log').scrollHeight;
+}
+function setStatus(msg, cls = 'muted') { $('status').className = cls; $('status').textContent = msg; }
+function setConnected(on) {
+  $('connect').disabled = on; $('disconnect').disabled = !on; $('read').disabled = !on; $('host').disabled = on;
+}
+
+// Same manifest and signature the app registers with (LGWebOSClient.makeRegistrationMessage).
+const SIGNATURE =
+  'eyJhbGdvcml0aG0iOiJSU0EtU0hBMjU2Iiwia2V5SWQiOiJ0ZXN0LXNpZ25pbm' +
+  'ctY2VydCIsInNpZ25hdHVyZVZlcnNpb24iOjF9.hrVRgjCwXVvE2OOSpDZ58hR' +
+  '+59aFNwYDyjQgKk3auukd7pcegmE2CzPCa0bJ0ZsRAcKkCTJrWo5iDzNhMBWRy' +
+  'aMOv5zWSrthlf7G128qvIlpMT0YNY+n/FaOHE73uLrS/g7swl3/qH/BGFG2Hu4' +
+  'RlL48eb3lLKqTt2xKHdCs6Cd4RMfJPYnzgvI4BNrFUKsjkcu+WD4OO2A27Pq1n' +
+  '50cMchmcaXadJhGrOqH5YmHdOCj5NSHzJYrsW0HPlpuAx/ECMeIZYDh6RMqaFM' +
+  '2DXzdKX9NmmyqzJ3o/0lkk/N97gfVRLW5hA29yeAwaCViZNCP8iC9aO0q9fQoj' +
+  'oa7NQnAtw==';
+
+function registrationMessage(clientKey) {
+  const payload = {
+    forcePairing: false,
+    manifest: {
+      appVersion: '1.1', manifestVersion: 1,
+      permissions: ['LAUNCH', 'LAUNCH_WEBAPP', 'APP_TO_APP', 'CLOSE', 'TEST_OPEN', 'TEST_PROTECTED', 'CONTROL_AUDIO',
+        'CONTROL_DISPLAY', 'CONTROL_INPUT_JOYSTICK', 'CONTROL_INPUT_MEDIA_RECORDING', 'CONTROL_INPUT_MEDIA_PLAYBACK',
+        'CONTROL_INPUT_TV', 'CONTROL_POWER', 'CONTROL_TV_SCREEN', 'READ_APP_STATUS', 'READ_CURRENT_CHANNEL',
+        'READ_INPUT_DEVICE_LIST', 'READ_NETWORK_STATE', 'READ_RUNNING_APPS', 'READ_TV_CHANNEL_LIST',
+        'WRITE_NOTIFICATION_TOAST', 'READ_POWER_STATE', 'READ_COUNTRY_INFO', 'CONTROL_INPUT_TEXT',
+        'CONTROL_MOUSE_AND_KEYBOARD', 'READ_INSTALLED_APPS', 'READ_SETTINGS', 'READ_STORAGE_DEVICE_LIST'],
+      signatures: [{ signature: SIGNATURE, signatureVersion: 1 }],
+      signed: {
+        appId: 'com.lge.test', created: '20140509',
+        localizedAppNames: { '': 'LG Remote App', 'ko-KR': '리모컨 앱', 'zxx-XX': 'ЛГ Rэмotэ AПП' },
+        localizedVendorNames: { '': 'LG Electronics' },
+        permissions: ['TEST_SECURE', 'CONTROL_INPUT_TEXT', 'CONTROL_MOUSE_AND_KEYBOARD', 'READ_INSTALLED_APPS',
+          'READ_LGE_SDX', 'READ_NOTIFICATIONS', 'SEARCH', 'WRITE_SETTINGS', 'WRITE_NOTIFICATION_ALERT', 'CONTROL_POWER',
+          'READ_CURRENT_CHANNEL', 'READ_RUNNING_APPS', 'READ_UPDATE_INFO', 'UPDATE_FROM_REMOTE_APP',
+          'READ_LGE_TV_INPUT_EVENTS', 'READ_TV_CURRENT_TIME'],
+        serial: '2f930e2d2cfe083771f68e4fe7bb07', vendorId: 'com.lge',
+      },
+    },
+    pairingType: 'PROMPT',
+  };
+  if (clientKey) payload['client-key'] = clientKey;
+  return { type: 'register', id: 'register_0', payload };
+}
+
+function openSocket(host) {
+  return new Promise((resolve, reject) => {
+    const sock = new WebSocket(`wss://${host}:3001`);
+    let opened = false;
+    // An unreachable IP otherwise waits for the OS TCP timeout (~75 s).
+    const timer = setTimeout(() => { if (!opened) { sock.close(); reject(new Error('socket-refused')); } }, 8000);
+    sock.onopen = () => { opened = true; clearTimeout(timer); resolve(sock); };
+    sock.onerror = () => { if (!opened) { clearTimeout(timer); reject(new Error('socket-refused')); } };
+    sock.onclose = ev => {
+      log(`socket closed (code ${ev.code}${ev.reason ? ', ' + ev.reason : ''})`);
+      for (const p of pending.values()) p.reject(new Error('TV closed the connection'));
+      pending.clear();
+      if (ws === sock) { ws = null; setConnected(false); setStatus('Disconnected.'); }
+    };
+    sock.onmessage = ev => onMessage(ev.data);
+  });
+}
+
+let registerWaiter = null;
+function onMessage(text) {
+  let msg;
+  try { msg = JSON.parse(text); } catch { log('non-JSON frame ignored'); return; }
+  if (msg.id === 'register_0' && registerWaiter) { registerWaiter(msg); return; }
+  const p = pending.get(msg.id);
+  if (!p) return;
+  pending.delete(msg.id);
+  const payload = msg.payload || {};
+  if (msg.type === 'error' || payload.returnValue === false) {
+    p.reject(new Error(payload.errorText || msg.error || payload.errorCode || 'request failed'));
+  } else {
+    p.resolve(payload);
+  }
+}
+
+function register(clientKey, timeoutMs = 60000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { registerWaiter = null; reject(new Error('timed out waiting for pairing')); }, timeoutMs);
+    const finish = (fn, v) => { clearTimeout(timer); registerWaiter = null; fn(v); };
+    registerWaiter = msg => {
+      const payload = msg.payload || {};
+      if (msg.type === 'error' || payload.returnValue === false) {
+        return finish(reject, new Error(payload.errorText || msg.error || 'pairing refused'));
+      }
+      if (msg.type === 'registered') return finish(resolve, payload['client-key'] || null);
+      if (payload.pairingType && payload.pairingType.toLowerCase() === 'prompt') {
+        setStatus('Accept the pairing prompt on the TV…', 'muted');
+        log('TV is showing the pairing prompt');
+      }
+    };
+    ws.send(JSON.stringify(registrationMessage(clientKey)));
+  });
+}
+
+function request(endpoint, payload, timeoutMs = 15000) {
+  return new Promise((resolve, reject) => {
+    if (!ws) return reject(new Error('not connected'));
+    const id = `req_${++counter}`;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`${endpoint} timed out`)); }, timeoutMs);
+    pending.set(id, {
+      resolve: v => { clearTimeout(timer); resolve(v); },
+      reject: e => { clearTimeout(timer); reject(e); },
+    });
+    const msg = { id, type: 'request', uri: `ssap://${endpoint}` };
+    if (payload) msg.payload = payload;
+    ws.send(JSON.stringify(msg));
+  });
+}
+
+async function connect() {
+  const host = $('host').value.trim();
+  if (!/^[A-Za-z0-9.\-:\[\]]+$/.test(host)) { setStatus('Enter the TV IP address.', 'bad'); return; }
+  localStorage.setItem('lgweblut.host', host);
+  $('certLink').href = $('certLink').textContent = `https://${host}:3001`;
+  $('certHelp').hidden = true;
+  $('connect').disabled = true;
+  setStatus(`Opening wss://${host}:3001…`);
+  log(`page origin ${location.origin}; connecting to wss://${host}:3001`);
+  try {
+    ws = await openSocket(host);
+    log('socket open');
+    const stored = localStorage.getItem(KEY_PREFIX + host);
+    setStatus(stored ? 'Registering with stored key…' : 'Pairing: watch the TV for a prompt…');
+    const newKey = await register(stored);
+    if (newKey && newKey !== stored) { localStorage.setItem(KEY_PREFIX + host, newKey); log('stored new client key in this browser'); }
+    setConnected(true);
+    setStatus('Connected and paired.', 'ok');
+    log('registered');
+    await loadInfo();
+  } catch (err) {
+    if (ws) { ws.close(); ws = null; }
+    setConnected(false);
+    if (err.message === 'socket-refused') {
+      setStatus('Could not open the socket.', 'bad');
+      $('certHelp').hidden = false;
+      log('socket error before open (certificate not accepted, network access blocked, or TV unreachable)');
+    } else {
+      setStatus(`Failed: ${err.message}`, 'bad');
+      log(`error: ${err.message}`);
+    }
+  }
+}
+
+async function loadInfo() {
+  const rows = [];
+  try {
+    const sw = await request('com.webos.service.update/getCurrentSWInformation');
+    rows.push(['Model', sw.model_name || sw.modelName || '—'], ['Firmware', sw.major_ver && sw.minor_ver ? `${sw.major_ver}.${sw.minor_ver}` : (sw.firmwareVersion || '—')]);
+    log(`software info: ${JSON.stringify(sw).slice(0, 300)}`);
+  } catch (e) { rows.push(['Model', `unavailable (${e.message})`]); log(`software info failed: ${e.message}`); }
+  try {
+    const s = await request('settings/getSystemSettings', { category: 'picture', keys: ['pictureMode'] });
+    rows.push(['Picture mode', s.settings?.pictureMode ?? 'not reported']);
+  } catch (e) { rows.push(['Picture mode', `not reported (${e.message})`]); }
+  $('info').innerHTML = rows.map(([k, v]) => `<tr><th class="muted">${k}</th><td>${String(v).replace(/[<&]/g, c => ({ '<': '&lt;', '&': '&amp;' })[c])}</td></tr>`).join('');
+}
+
+async function read1D() {
+  $('read').disabled = true;
+  $('lutStatus').className = 'muted'; $('lutStatus').textContent = 'Reading…';
+  try {
+    const t0 = performance.now();
+    const r = await request('externalpq/getExternalPqData', { command: 'GET_1D_DPG_DATA' }, 30000);
+    const ms = Math.round(performance.now() - t0);
+    const count = Number(r.dataCount) || undefined;
+    const rows = decode1DLUT(r.data, count ?? 3072);
+    let mode = null;
+    try { mode = (await request('settings/getSystemSettings', { category: 'picture', keys: ['pictureMode'] })).settings?.pictureMode ?? null; } catch {}
+    lastRead = { at: new Date().toISOString(), host: $('host').value.trim(), pictureMode: mode, command: 'GET_1D_DPG_DATA',
+                 dataType: r.dataType || 'unsigned integer16', dataCount: count ?? rows.length * 3, data: r.data, rows };
+    log(`1D LUT: ${rows.length} entries/channel, ${r.dataType || 'uint16'}, ${ms} ms`);
+    $('lutStatus').className = 'ok';
+    $('lutStatus').textContent = `Read ${rows.length} entries per channel in ${ms} ms${mode ? ` (picture mode ${mode})` : ''}.`;
+    drawPlot(rows); showStats(rows);
+    $('dlCube').disabled = $('dlJson').disabled = false;
+  } catch (e) {
+    $('lutStatus').className = 'bad'; $('lutStatus').textContent = `Read failed: ${e.message}`;
+    log(`read failed: ${e.message}`);
+  } finally { $('read').disabled = !ws; }
+}
+
+function drawPlot(rows) {
+  const c = $('plot'); c.hidden = false;
+  const g = c.getContext('2d'), W = c.width, H = c.height, pad = 40;
+  const css = getComputedStyle(document.documentElement);
+  g.clearRect(0, 0, W, H);
+  g.strokeStyle = css.getPropertyValue('--line'); g.lineWidth = 1;
+  g.fillStyle = css.getPropertyValue('--muted'); g.font = '22px -apple-system, sans-serif';
+  for (let i = 0; i <= 4; i++) {
+    const y = H - pad - (H - 2 * pad) * i / 4;
+    g.beginPath(); g.moveTo(pad, y); g.lineTo(W - pad, y); g.stroke();
+    g.fillText((i / 4).toFixed(2), 2, y + 7);
+  }
+  const n = rows.length;
+  // Identity reference, then one line per channel.
+  g.setLineDash([8, 8]); g.beginPath(); g.moveTo(pad, H - pad); g.lineTo(W - pad, pad); g.stroke(); g.setLineDash([]);
+  ['#e0443e', '#2fa84f', '#3b7dd8'].forEach((col, ch) => {
+    g.strokeStyle = col; g.lineWidth = 2.5; g.beginPath();
+    rows.forEach((r, i) => {
+      const x = pad + (W - 2 * pad) * i / (n - 1), y = H - pad - (H - 2 * pad) * r[ch];
+      i ? g.lineTo(x, y) : g.moveTo(x, y);
+    });
+    g.stroke();
+  });
+}
+
+function showStats(rows) {
+  const n = rows.length, pick = [0, 16, 64, 256, 512, 768, n - 1].filter(i => i < n);
+  const head = '<tr><th>index</th><th>R</th><th>G</th><th>B</th><th class="muted">R−identity</th></tr>';
+  const body = pick.map(i => {
+    const id = i / (n - 1), r = rows[i];
+    return `<tr><td>${i}</td>${r.map(v => `<td>${v.toFixed(5)}</td>`).join('')}<td class="muted">${(r[0] - id >= 0 ? '+' : '') + (r[0] - id).toFixed(5)}</td></tr>`;
+  }).join('');
+  $('lutStats').innerHTML = head + body; $('lutStats').hidden = false;
+}
+
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+const stamp = () => lastRead.at.replace(/[:.]/g, '-').slice(0, 19);
+
+$('connect').onclick = connect;
+$('disconnect').onclick = () => { if (ws) ws.close(); };
+$('forget').onclick = () => {
+  const host = $('host').value.trim();
+  localStorage.removeItem(KEY_PREFIX + host);
+  log(`forgot pairing key for ${host || '(no host)'}`);
+};
+$('read').onclick = read1D;
+$('dlCube').onclick = () => download(`lg-1d-${lastRead.pictureMode || 'active'}-${stamp()}.cube`,
+  cube1DText(lastRead.rows, `LG 1D ${lastRead.pictureMode || 'active'} ${lastRead.at}`), 'text/plain');
+$('dlJson').onclick = () => {
+  const { rows, ...raw } = lastRead;
+  download(`lg-1d-${lastRead.pictureMode || 'active'}-${stamp()}.json`, JSON.stringify(raw, null, 2), 'application/json');
+};
+</script>
+</body>
+</html>
