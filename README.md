@@ -18,3 +18,7 @@ Chrome may also ask to allow access to devices on your local network.
 ## How it works
 
 webOS SSAP over `wss://<tv>:3001`: register, then `ssap://externalpq/getExternalPqData` with `GET_1D_DPG_DATA`. The reply is 3 × 1024 little-endian uint16, channel-major (all R, then G, then B), scaled by 1/32767.
+
+### Why the iframe
+
+The TV closes any WebSocket whose `Origin` is an http(s) site with `1008 invalid origin`, including GitHub Pages and localhost. It accepts no Origin, `null`, `file://` and `chrome-extension://`. So `index.html` is a thin shell that runs the tool (`app.html`) in a sandboxed iframe without `allow-same-origin`: the frame's origin is opaque and its socket sends `Origin: null`. The frame has no web storage of its own, so the shell keeps the TV IP and pairing key in its `localStorage` (`lgweblut.*`) and hands them over with `postMessage`.
