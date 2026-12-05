@@ -22,3 +22,5 @@ webOS SSAP over `wss://<tv>:3001`: register, then `ssap://externalpq/getExternal
 ### Why the iframe
 
 The TV closes any WebSocket whose `Origin` is an http(s) site with `1008 invalid origin`, including GitHub Pages and localhost. It accepts no Origin, `null`, `file://` and `chrome-extension://`. So `index.html` is a thin shell that runs the tool (`app.html`) in a sandboxed iframe without `allow-same-origin`: the frame's origin is opaque and its socket sends `Origin: null`. The frame has no web storage of its own, so the shell keeps the TV IP and pairing key in its `localStorage` (`lgweblut.*`) and hands them over with `postMessage`.
+
+When changing `lut.js` or `app.html`, bump the `?v=` in `index.html` / `app.html`: Pages lets browsers cache files for 10 minutes and the hard refresh only reloads the outer page.

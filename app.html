@@ -80,8 +80,18 @@
   <pre id="log"></pre>
 </section>
 
-<script src="lut.js"></script>
 <script>
+  // Show script failures on the page; otherwise a dead script just looks like an unresponsive button.
+  window.addEventListener('error', e => {
+    const msg = `script error: ${e.message} (${(e.filename || '').split('/').pop()}:${e.lineno})`;
+    const log = document.getElementById('log'), st = document.getElementById('status');
+    if (log) log.textContent += msg + '\n';
+    if (st) { st.className = 'bad'; st.textContent = msg; }
+  });
+</script>
+<script src="lut.js?v=2"></script>
+<script>
+if (!globalThis.LGLUT) throw new Error('lut.js did not load (stale cache?) — reload the page');
 const { decode1DLUT, cube1DText } = globalThis.LGLUT;
 
 const $ = id => document.getElementById(id);
