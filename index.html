@@ -16,7 +16,7 @@
 </style>
 </head>
 <body>
-<iframe id="app" src="app.html?v=3"
+<iframe id="app"
         sandbox="allow-scripts allow-downloads allow-popups allow-popups-to-escape-sandbox allow-modals"
         allow="local-network-access; local-network; loopback-network"></iframe>
 <script>
@@ -41,6 +41,8 @@
     if (m.type === 'storage-set') localStorage.setItem(m.key, String(m.value));
     if (m.type === 'storage-remove') localStorage.removeItem(m.key);
   });
+  // Set after the listener so the frame's storage-ready? is never missed. ?write=1 shows the upload section.
+  frame.src = 'app.html?v=4' + (new URLSearchParams(location.search).get('write') === '1' ? '&write=1' : '');
 </script>
 </body>
 </html>

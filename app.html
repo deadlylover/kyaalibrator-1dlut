@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <!--
-  Agent map — LGWebLUT: browser tool that pairs with an LG webOS TV over wss://<tv>:3001, reads its 1D LUT and
+  Agent map — LGWebLUT (upload UI only with ?write=1): browser tool that pairs with an LG webOS TV over wss://<tv>:3001, reads its 1D LUT and
   uploads an edited one. Upload = backup (GET_1D_DPG_DATA, kept in memory + parent storage + downloaded) →
   CAL_START → 1D_DPG_DATA → CAL_END (always) → read-back verify. Only the TV's current picture mode is written, so
   the backup and the write are the same memory. The edit buffer starts empty: nothing uploads from a placeholder.
@@ -38,7 +38,7 @@
 </head>
 <body>
 <h1>LG 1D LUT tool</h1>
-<p class="sub">Pairs with the TV, reads the active picture mode's 1D LUT, and uploads an edited one. Every upload backs up the TV's current LUT first.</p>
+<p class="sub" id="sub">Pairs with the TV and reads the active picture mode's 1D LUT. Nothing is written to the TV.</p>
 
 <section>
   <h2>1 · Connect</h2>
@@ -77,7 +77,7 @@
   <table id="lutStats" hidden></table>
 </section>
 
-<section>
+<section id="uploadSection" hidden>
   <h2>4 · Upload 1D LUT</h2>
   <p class="muted">Edit buffer: the LUT that will be uploaded. Load it from a real source; it starts empty.</p>
   <div class="row">
@@ -110,13 +110,19 @@
     if (st) { st.className = 'bad'; st.textContent = msg; }
   });
 </script>
-<script src="lut.js?v=3"></script>
+<script src="lut.js?v=4"></script>
 <script>
 if (!globalThis.LGLUT) throw new Error('lut.js did not load (stale cache?) — reload the page');
 const { decode1DLUT, cube1DText, validate1DRows, upload1DBody, calStartBody, calEndBody, calPictureMode,
         unity1DRows, parseCube1D } = globalThis.LGLUT;
 
 const $ = id => document.getElementById(id);
+// Writing to the TV is opt-in until it has been tested on hardware: ?write=1 (index.html passes it through).
+const WRITE_ENABLED = new URLSearchParams(location.search).get('write') === '1';
+if (WRITE_ENABLED) {
+  $('uploadSection').hidden = false;
+  $('sub').textContent = "Pairs with the TV, reads the active picture mode's 1D LUT, and uploads an edited one. Every upload backs up the TV's current LUT first.";
+}
 const KEY_PREFIX = 'lgweblut.clientKey.';
 let ws = null, counter = 0, pending = new Map(), lastRead = null;
 let edit = null;        // { rows, source, at } — null until loaded from a real source
@@ -403,7 +409,7 @@ function saveBackup(rec) {
 }
 
 async function uploadEdit() {
-  if (!ws || !edit || busy) return;
+  if (!WRITE_ENABLED || !ws || !edit || busy) return;
   const rows = edit.rows, source = edit.source;
   let body;
   try { body = upload1DBody(rows); } catch (e) { upStatus(`Edit buffer invalid: ${e.message}`, 'bad'); return; }

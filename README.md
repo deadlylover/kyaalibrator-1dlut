@@ -2,7 +2,7 @@
 
 Browser tool for an LG webOS TV's 1D calibration LUT. Part of Kyaalibrator.
 
-**Status: early.** It pairs with the TV, reads the 1D LUT of the active picture mode, and can upload a 1D LUT loaded from a `.cube`, a backup `.json`, the last TV read, or unity. The per-row editor isn't built yet.
+**Status: early.** It pairs with the TV and reads the 1D LUT of the active picture mode. Uploading is built but hidden until it has been tested on a TV: add `?write=1` to the URL to show it. Upload takes a 1D LUT from a `.cube`, a backup `.json`, the last TV read, or unity. The per-row editor isn't built yet.
 
 Every upload backs up the TV's current LUT first (downloaded as `.json` and kept in this browser), and only writes the picture mode the TV is showing.
 
@@ -14,7 +14,7 @@ Live page: https://deadlylover.github.io/kyaalibrator-1dlut/
 2. The first time, the browser has to accept the TV's self-signed certificate: open `https://<tv-ip>:3001`, click past the warning (Chrome: Advanced → Proceed), come back and press Connect again.
 3. Accept the pairing prompt on the TV. The pairing key is kept in this browser only (`localStorage`).
 4. **Read 1D LUT**, then download it as `.cube` or a raw `.json` backup.
-5. To write: load the edit buffer, then **Back up, then upload**. To undo, load the backup into the edit buffer and upload it.
+5. To write (only with `?write=1`): load the edit buffer, then **Back up, then upload**. To undo, load the backup into the edit buffer and upload it.
 
 Chrome may also ask to allow access to devices on your local network.
 
@@ -40,4 +40,4 @@ On an LG C4 fed full-range RGB, the TV scales to video range before the 1D LUT: 
 node --test test/*.test.js
 ```
 
-When changing `lut.js` or `app.html`, bump the `?v=` in `index.html` / `app.html`: Pages lets browsers cache files for 10 minutes and the hard refresh only reloads the outer page.
+When changing `lut.js` or `app.html`, bump the `?v=` in `index.html` (where it sets the iframe `src`) / `app.html`: Pages lets browsers cache files for 10 minutes and the hard refresh only reloads the outer page.
