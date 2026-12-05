@@ -1,7 +1,9 @@
 <!DOCTYPE html>
 <!--
-  Agent map — LGWebLUT: READ-ONLY browser test that pairs with an LG webOS TV over wss://<tv>:3001 and reads its 1D LUT.
-  Feasibility probe for a GitHub-Pages-hosted 1D LUT tool. It never sends setExternalPqData / CAL_START / CAL_END.
+  Agent map — LGWebLUT: browser tool that pairs with an LG webOS TV over wss://<tv>:3001, reads its 1D LUT and
+  uploads an edited one. Upload = backup (GET_1D_DPG_DATA, kept in memory + parent storage + downloaded) →
+  CAL_START → 1D_DPG_DATA → CAL_END (always) → read-back verify. Only the TV's current picture mode is written, so
+  the backup and the write are the same memory. The edit buffer starts empty: nothing uploads from a placeholder.
   Runs inside index.html's sandboxed iframe (opaque origin → the TV sees Origin: null; http(s) origins get 1008
   "invalid origin"). The frame has no web storage: `store` mirrors the parent's lgweblut.* keys over postMessage.
   webOS SSAP protocol as in bscpylgtv (register manifest, request, getExternalPqData).
@@ -10,7 +12,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LG 1D LUT reader (read-only test)</title>
+<title>LG 1D LUT tool</title>
 <style>
   :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6e6e73; --bg: #fff; --card: #f5f5f7; --line: #d2d2d7; --accent: #0071e3; --bad: #c4291c; --ok: #1a7f37; }
   @media (prefers-color-scheme: dark) { :root { --fg: #f5f5f7; --muted: #a1a1a6; --bg: #111; --card: #1c1c1e; --line: #3a3a3c; --accent: #4ea1ff; --bad: #ff6b5e; --ok: #4cc764; } }
@@ -35,8 +37,8 @@
 </style>
 </head>
 <body>
-<h1>LG 1D LUT reader</h1>
-<p class="sub">Read-only test. Pairs with the TV and reads the active picture mode's 1D LUT. Nothing is written to the TV.</p>
+<h1>LG 1D LUT tool</h1>
+<p class="sub">Pairs with the TV, reads the active picture mode's 1D LUT, and uploads an edited one. Every upload backs up the TV's current LUT first.</p>
 
 <section>
   <h2>1 · Connect</h2>
@@ -76,6 +78,25 @@
 </section>
 
 <section>
+  <h2>4 · Upload 1D LUT</h2>
+  <p class="muted">Edit buffer: the LUT that will be uploaded. Load it from a real source; it starts empty.</p>
+  <div class="row">
+    <button id="editFromRead" disabled>Use last TV read</button>
+    <label><input id="editFile" type="file" accept=".cube,.json" hidden><button id="editFileBtn">Load .cube / .json…</button></label>
+    <button id="editUnity">Unity (identity)</button>
+    <button id="dlEdit" disabled>Download edit .cube</button>
+  </div>
+  <p id="editStatus" class="muted">Edit buffer empty.</p>
+  <div class="row">
+    <button id="upload" class="primary" disabled>Back up, then upload</button>
+    <button id="calEnd" disabled title="Only needed if an upload was interrupted">Send CAL_END</button>
+    <button id="dlBackup" disabled>Download last backup (.json)</button>
+    <button id="restoreBackup" disabled>Load last backup into edit buffer</button>
+  </div>
+  <p id="uploadStatus" class="muted">Uploads go to the picture mode the TV is showing now.</p>
+</section>
+
+<section>
   <h2>Log</h2>
   <pre id="log"></pre>
 </section>
@@ -89,14 +110,18 @@
     if (st) { st.className = 'bad'; st.textContent = msg; }
   });
 </script>
-<script src="lut.js?v=2"></script>
+<script src="lut.js?v=3"></script>
 <script>
 if (!globalThis.LGLUT) throw new Error('lut.js did not load (stale cache?) — reload the page');
-const { decode1DLUT, cube1DText } = globalThis.LGLUT;
+const { decode1DLUT, cube1DText, validate1DRows, upload1DBody, calStartBody, calEndBody, calPictureMode,
+        unity1DRows, parseCube1D } = globalThis.LGLUT;
 
 const $ = id => document.getElementById(id);
 const KEY_PREFIX = 'lgweblut.clientKey.';
 let ws = null, counter = 0, pending = new Map(), lastRead = null;
+let edit = null;        // { rows, source, at } — null until loaded from a real source
+let lastBackup = null;  // the lastRead-shaped record taken right before the most recent upload
+let busy = false;
 
 // Parent-backed storage (an opaque-origin frame has no web storage of its own).
 const embedded = window.parent !== window;
@@ -124,6 +149,7 @@ function log(msg) {
 function setStatus(msg, cls = 'muted') { $('status').className = cls; $('status').textContent = msg; }
 function setConnected(on) {
   $('connect').disabled = on; $('disconnect').disabled = !on; $('read').disabled = !on; $('host').disabled = on;
+  refreshButtons();
 }
 
 // Same manifest and signature the app registers with (LGWebOSClient.makeRegistrationMessage).
@@ -290,23 +316,148 @@ async function read1D() {
   $('lutStatus').className = 'muted'; $('lutStatus').textContent = 'Reading…';
   try {
     const t0 = performance.now();
-    const r = await request('externalpq/getExternalPqData', { command: 'GET_1D_DPG_DATA' }, 30000);
-    const ms = Math.round(performance.now() - t0);
-    const count = Number(r.dataCount) || undefined;
-    const rows = decode1DLUT(r.data, count ?? 3072);
-    let mode = null;
-    try { mode = (await request('settings/getSystemSettings', { category: 'picture', keys: ['pictureMode'] })).settings?.pictureMode ?? null; } catch {}
-    lastRead = { at: new Date().toISOString(), host: $('host').value.trim(), pictureMode: mode, command: 'GET_1D_DPG_DATA',
-                 dataType: r.dataType || 'unsigned integer16', dataCount: count ?? rows.length * 3, data: r.data, rows };
-    log(`1D LUT: ${rows.length} entries/channel, ${r.dataType || 'uint16'}, ${ms} ms`);
+    lastRead = await readTV();
+    const ms = Math.round(performance.now() - t0), rows = lastRead.rows, mode = lastRead.pictureMode;
+    log(`1D LUT: ${rows.length} entries/channel, ${lastRead.dataType}, ${ms} ms`);
     $('lutStatus').className = 'ok';
     $('lutStatus').textContent = `Read ${rows.length} entries per channel in ${ms} ms${mode ? ` (picture mode ${mode})` : ''}.`;
     drawPlot(rows); showStats(rows);
     $('dlCube').disabled = $('dlJson').disabled = false;
+    refreshButtons();
   } catch (e) {
     $('lutStatus').className = 'bad'; $('lutStatus').textContent = `Read failed: ${e.message}`;
     log(`read failed: ${e.message}`);
   } finally { $('read').disabled = !ws; }
+}
+
+async function currentPictureMode() {
+  return (await request('settings/getSystemSettings', { category: 'picture', keys: ['pictureMode'] })).settings?.pictureMode ?? null;
+}
+
+// GET_1D_DPG_DATA + picture mode → a self-describing record (also the backup format).
+async function readTV() {
+  const r = await request('externalpq/getExternalPqData', { command: 'GET_1D_DPG_DATA' }, 30000);
+  const count = Number(r.dataCount) || 3072;
+  const rows = decode1DLUT(r.data, count);
+  let mode = null;
+  try { mode = await currentPictureMode(); } catch {}
+  return { at: new Date().toISOString(), host: $('host').value.trim(), pictureMode: mode, command: 'GET_1D_DPG_DATA',
+           dataType: r.dataType || 'unsigned integer16', dataCount: count, data: r.data, rows };
+}
+
+// ---- edit buffer ----
+
+function setEdit(rows, source) {
+  validate1DRows(rows);   // throws: a bad file never becomes the edit buffer
+  edit = { rows: rows.map(r => r.slice()), source, at: new Date().toISOString() };
+  let note = '';
+  if (lastRead && lastRead.rows.length === rows.length) {
+    let max = 0, at = 0;
+    rows.forEach((r, i) => r.forEach((v, c) => { const d = Math.abs(v - lastRead.rows[i][c]); if (d > max) { max = d; at = i; } }));
+    note = max === 0 ? ' Identical to the last TV read.' : ` Largest difference from the last TV read: ${(max * 100).toFixed(3)} % at row ${at}.`;
+  }
+  $('editStatus').className = 'ok';
+  $('editStatus').textContent = `Edit buffer: ${source}, ${rows.length} rows.${note}`;
+  log(`edit buffer ← ${source}`);
+  refreshButtons();
+}
+
+function editError(e) {
+  $('editStatus').className = 'bad';
+  $('editStatus').textContent = `Not loaded: ${e.message}${edit ? ` (edit buffer still holds ${edit.source})` : ''}`;
+  log(`edit load failed: ${e.message}`);
+}
+
+async function loadEditFile(file) {
+  try {
+    const text = await file.text();
+    if (/\.json$/i.test(file.name)) {
+      const j = JSON.parse(text);
+      if (typeof j.data !== 'string') throw new Error('JSON has no base64 "data" field (expected a backup from this tool)');
+      setEdit(decode1DLUT(j.data, Number(j.dataCount) || 3072), `${file.name}${j.pictureMode ? ` (${j.pictureMode}, ${j.at})` : ''}`);
+    } else {
+      setEdit(parseCube1D(text), file.name);
+    }
+  } catch (e) { editError(e); }
+}
+
+// ---- upload ----
+
+function refreshButtons() {
+  const on = !!ws && !busy;
+  $('editFromRead').disabled = !lastRead;
+  $('dlEdit').disabled = !edit;
+  $('upload').disabled = !(on && edit);
+  $('calEnd').disabled = !on;
+  $('dlBackup').disabled = $('restoreBackup').disabled = !lastBackup;
+}
+
+function upStatus(msg, cls = 'muted') { $('uploadStatus').className = cls; $('uploadStatus').textContent = msg; }
+
+function saveBackup(rec) {
+  lastBackup = rec;
+  const { rows, ...raw } = rec;
+  // Survives a reload or a blocked download: parent localStorage, one slot per TV + picture mode.
+  store.set(`lgweblut.backup.${rec.host}.${rec.pictureMode}`, JSON.stringify(raw));
+  download(`lg-1d-backup-${rec.pictureMode}-${stampOf(rec.at)}.json`, JSON.stringify(raw, null, 2), 'application/json');
+}
+
+async function uploadEdit() {
+  if (!ws || !edit || busy) return;
+  const rows = edit.rows, source = edit.source;
+  let body;
+  try { body = upload1DBody(rows); } catch (e) { upStatus(`Edit buffer invalid: ${e.message}`, 'bad'); return; }
+
+  busy = true; refreshButtons();
+  let calStarted = false, sent = false;
+  try {
+    // 1. Which memory: only the mode on screen, so the backup (GET reads the active mode) is of the same memory.
+    upStatus('Checking picture mode…');
+    const settingsMode = await currentPictureMode();
+    const picMode = calPictureMode(settingsMode);
+    if (!picMode) throw new Error(`picture mode "${settingsMode}" can't be calibrated; switch the TV to Cinema, Expert, Filmmaker or Game`);
+    if (!confirm(`Upload "${source}" to the ${settingsMode} 1D LUT?\n\nThe current LUT is backed up first.`)) { upStatus('Cancelled.'); return; }
+
+    // 2. Back up. No backup, no upload.
+    upStatus('Backing up the current 1D LUT…');
+    const backup = await readTV();
+    if (backup.pictureMode !== settingsMode) throw new Error('picture mode changed during backup; nothing uploaded');
+    saveBackup(backup);
+    log(`backup taken (${settingsMode}, ${backup.at})`);
+
+    // 3. CAL_START → 1D_DPG_DATA → CAL_END.
+    upStatus(`CAL_START ${picMode}…`);
+    await request('externalpq/setExternalPqData', calStartBody(picMode), 30000);
+    calStarted = true;
+    upStatus('Uploading 1D_DPG_DATA…');
+    await request('externalpq/setExternalPqData', body, 30000);
+    log(`1D_DPG_DATA sent (${source})`);
+    sent = true;
+  } catch (e) {
+    upStatus(`Upload failed: ${e.message}`, 'bad');
+    log(`upload failed: ${e.message}`);
+  } finally {
+    if (calStarted) {
+      try { await request('externalpq/setExternalPqData', calEndBody(), 30000); log('CAL_END sent'); calStarted = false; }
+      catch (e) { log(`CAL_END failed: ${e.message}`); upStatus(`CAL_END failed (${e.message}). Reconnect and press Send CAL_END.`, 'bad'); }
+    }
+    busy = false; refreshButtons();
+  }
+  if (!sent || calStarted) return;
+
+  // 4. Read back and compare to what was sent.
+  try {
+    const after = await readTV();
+    const same = after.data === body.data;
+    upStatus(same ? `Uploaded and verified (${source}).` : 'Uploaded, but the read-back differs from what was sent. Check the log.', same ? 'ok' : 'bad');
+    log(same ? 'read-back matches upload' : `read-back differs: sent ${body.data.length} b64 chars, got ${after.data.length}`);
+    lastRead = after; drawPlot(after.rows); showStats(after.rows); refreshButtons();
+  } catch (e) { upStatus(`Uploaded; read-back failed: ${e.message}`, 'muted'); }
+}
+
+async function sendCalEnd() {
+  try { await request('externalpq/setExternalPqData', calEndBody(), 30000); log('CAL_END sent'); upStatus('CAL_END sent.'); }
+  catch (e) { log(`CAL_END failed: ${e.message}`); upStatus(`CAL_END failed: ${e.message}`, 'bad'); }
 }
 
 function drawPlot(rows) {
@@ -350,7 +501,8 @@ function download(name, text, type) {
   a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
-const stamp = () => lastRead.at.replace(/[:.]/g, '-').slice(0, 19);
+const stampOf = at => at.replace(/[:.]/g, '-').slice(0, 19);
+const stamp = () => stampOf(lastRead.at);
 
 $('connect').onclick = connect;
 $('disconnect').onclick = () => { if (ws) ws.close(); };
@@ -360,6 +512,16 @@ $('forget').onclick = () => {
   log(`forgot pairing key for ${host || '(no host)'}`);
 };
 $('read').onclick = read1D;
+$('editFromRead').onclick = () => { try { setEdit(lastRead.rows, `TV read ${lastRead.pictureMode || ''} ${lastRead.at}`); } catch (e) { editError(e); } };
+$('editFileBtn').onclick = () => $('editFile').click();
+$('editFile').onchange = ev => { const f = ev.target.files[0]; ev.target.value = ''; if (f) loadEditFile(f); };
+$('editUnity').onclick = () => setEdit(unity1DRows(), 'unity');
+$('dlEdit').onclick = () => download(`lg-1d-edit-${stampOf(edit.at)}.cube`, cube1DText(edit.rows, `LG 1D edit ${edit.source}`), 'text/plain');
+$('upload').onclick = uploadEdit;
+$('calEnd').onclick = sendCalEnd;
+$('dlBackup').onclick = () => { const { rows, ...raw } = lastBackup; download(`lg-1d-backup-${lastBackup.pictureMode}-${stampOf(lastBackup.at)}.json`, JSON.stringify(raw, null, 2), 'application/json'); };
+$('restoreBackup').onclick = () => { try { setEdit(lastBackup.rows, `backup ${lastBackup.pictureMode} ${lastBackup.at}`); } catch (e) { editError(e); } };
+refreshButtons();
 $('dlCube').onclick = () => download(`lg-1d-${lastRead.pictureMode || 'active'}-${stamp()}.cube`,
   cube1DText(lastRead.rows, `LG 1D ${lastRead.pictureMode || 'active'} ${lastRead.at}`), 'text/plain');
 $('dlJson').onclick = () => {
