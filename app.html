@@ -18,8 +18,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LG 1D LUT tool</title>
 <style>
-  :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6e6e73; --bg: #fff; --card: #f5f5f7; --line: #d2d2d7; --accent: #0071e3; --bad: #c4291c; --ok: #1a7f37; }
-  @media (prefers-color-scheme: dark) { :root { --fg: #f5f5f7; --muted: #a1a1a6; --bg: #111; --card: #1c1c1e; --line: #3a3a3c; --accent: #4ea1ff; --bad: #ff6b5e; --ok: #4cc764; } }
+  :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6e6e73; --bg: #fff; --card: #f5f5f7; --line: #d2d2d7; --accent: #0071e3; --bad: #c4291c; --ok: #1a7f37; --try: #d9480f; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #f5f5f7; --muted: #a1a1a6; --bg: #111; --card: #1c1c1e; --line: #3a3a3c; --accent: #4ea1ff; --bad: #ff6b5e; --ok: #4cc764; --try: #e8590c; } }
   body { font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); max-width: 880px; margin: 24px auto; padding: 0 16px; }
   h1 { font-size: 20px; margin: 0 0 4px; }
   .sub { color: var(--muted); margin: 0 0 20px; }
@@ -40,6 +40,10 @@
   ol { margin: 4px 0 0; padding-left: 20px; }
   body.wide { max-width: 1480px; }
   .small { font-size: 12px; } button.small { padding: 3px 8px; }
+  .try { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 10px 12px; margin: 0 0 12px; border-radius: 8px;
+    background: color-mix(in srgb, var(--try) 12%, transparent); border: 1px solid color-mix(in srgb, var(--try) 45%, transparent); }
+  button.try-btn { background: var(--try); border-color: var(--try); color: #fff; font-weight: 600; font-size: 15px; padding: 7px 16px; border-radius: 8px; }
+  button.try-btn:hover:not(:disabled) { filter: brightness(1.08); }
   #practice { margin-top: 10px; } #practice .pr-ctl { margin: 6px 0; } #practice canvas { height: 210px; }
 </style>
 </head>
@@ -49,12 +53,15 @@
 
 <section>
   <h2>1 · Connect</h2>
+  <div class="try">
+    <button id="practiceBtn" class="try-btn" title="A simulated TV in this page: try everything, including uploads and live, without a TV">Try the Practice TV</button>
+    <span>New here? Start with a simulated TV in this page. Uploads and live editing work, and nothing is sent to a real TV.</span>
+  </div>
   <div class="row">
     <label>TV IP <input id="host" type="text" placeholder="192.168.1.50" autocomplete="off"></label>
     <button id="connect" class="primary">Connect</button>
     <button id="disconnect" disabled>Disconnect</button>
     <button id="forget">Forget pairing</button>
-    <button id="practiceBtn" title="A simulated TV in this page: try everything, including uploads and live, without a TV">Practice TV</button>
   </div>
   <p id="status" class="muted">Not connected.</p>
   <div id="certHelp" hidden>
