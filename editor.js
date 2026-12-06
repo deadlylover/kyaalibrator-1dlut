@@ -374,7 +374,7 @@ function build() {
         <div id="ed-slist" class="ed-list"></div>
       </div>
       <div id="ed-pane-uploads" hidden>
-        <div class="row"><button id="ed-calend" class="small" title="Only needed if an upload was interrupted and the TV stayed in calibration mode">Send CAL_END</button><button id="ed-gamut" class="small" title="Calibration mode switches Color Gamut to Native; this sets the current picture mode back to Auto">Color Gamut → Auto</button><button id="ed-dlbackup" class="small">Download last backup (.json)</button></div>
+        <div class="row"><button id="ed-calend" class="small" title="Only needed if an upload was interrupted and the TV stayed in calibration mode">Send CAL_END</button><button id="ed-dlbackup" class="small">Download last backup (.json)</button></div>
         <div id="ed-ulist" class="ed-list"></div>
       </div>
       <div id="ed-pane-session" hidden>
@@ -1832,11 +1832,6 @@ function wire() {
     if (!App.connected) return note('Not connected.', 'bad');
     const ok = await App.sendCalEnd();
     note(ok ? 'CAL_END sent.' : 'CAL_END failed (see the log).', ok ? 'ok' : 'bad');
-  };
-  $('ed-gamut').onclick = async () => {
-    if (!App.connected) return note('Not connected.', 'bad');
-    const r = await App.setColorGamutAuto();
-    note(r.text, r.ok ? 'ok' : 'bad');
   };
   $('ed-dlbackup').onclick = () => {
     const b = App.lastBackup;
