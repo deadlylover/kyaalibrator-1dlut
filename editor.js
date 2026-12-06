@@ -758,6 +758,9 @@ function exportJSON(id = S.hist.current) { App.download(`${fileStem(id)}.json`, 
 
 // ---------------------------------------------------------------- TV: reads, uploads, live, A/B
 
+// A TV table's words, or null if the editor can't hold it (not 3072 words, or a word above 32767).
+const tvWords = b64 => { try { return E.wordsFromBase64(b64); } catch { return null; } };
+
 App.on('read', rec => {
   let w;
   try { w = E.wordsFromBase64(rec.data); } catch (e) { note(`TV read not usable: ${e.message}`, 'bad'); return; }
@@ -826,8 +829,9 @@ async function uploadNode(id, { live = false, flip = false } = {}) {
   });
   S.uploading = null;
   let backupId = null;
-  if (res.backup) {
-    const bw = E.wordsFromBase64(res.backup.data), outside = expect && !E.wordsEqual(bw, expect);
+  const bw = res.backup ? tvWords(res.backup.data) : null;   // null also when the editor can't hold it (it is still saved)
+  if (bw) {
+    const outside = expect && !E.wordsEqual(bw, expect);
     backupId = S.hist.find(bw);
     if (backupId === null) {
       backupId = S.hist.add(bw, { parent: null, kind: 'tv', select: false, meta: { mode: res.backup.pictureMode, at: res.backup.at },
@@ -846,14 +850,16 @@ async function uploadNode(id, { live = false, flip = false } = {}) {
     renderSoon();
     return false;
   }
-  S.hist.record('upload', { ...ev, ok: true, verified: res.verified });
-  S.tv = res.after ? { words: E.wordsFromBase64(res.after.data), at: res.after.at, mode: res.after.pictureMode, unverified: false }
+  const why = res.verified ? undefined : res.mismatch || `the read-back failed (${res.verifyError || 'unknown'})`;
+  S.hist.record('upload', { ...ev, ok: true, verified: res.verified, error: why });
+  const aw = res.after ? tvWords(res.after.data) : null;
+  S.tv = aw ? { words: aw, at: res.after.at, mode: res.after.pictureMode, unverified: false }
     : { words, at: new Date().toISOString(), mode: res.mode, unverified: true };
   S.ver++; saveSoon();
   if (res.verified) note(`${live ? 'Live: ' : flip ? 'A/B: ' : ''}uploaded and verified → ${res.mode} · ${label}`, 'ok');
   else {
-    note(res.after ? 'Uploaded, but the read-back differs from what was sent. Check the log.' : `Uploaded; the read-back failed (${res.verifyError || 'unknown'}).`, 'bad');
-    if (live) pauseLive('the read-back did not match');
+    if (live) pauseLive(why);
+    note(`${live ? 'Live paused. ' : ''}Uploaded, but ${why}.`, 'bad');
   }
   renderSoon();
   return res.verified;
