@@ -66,6 +66,9 @@
 <section>
   <h2>2 · TV</h2>
   <table id="info"><tr><td class="muted">Connect first.</td></tr></table>
+  <p id="modePick" hidden><label>Picture mode on screen <select id="modeSel"></select></label>
+    <span class="muted small">This TV doesn't let apps read it. Pick the mode the TV is showing: reads and backups are
+    labelled with it, and an upload writes to it. A wrong pick writes another mode's LUT, which has no backup.</span></p>
 </section>
 
 <section>
@@ -316,8 +319,8 @@ async function loadInfo() {
     log(`software info: ${JSON.stringify(sw).slice(0, 300)}`);
   } catch (e) { rows.push(['Model', `unavailable (${e.message})`]); log(`software info failed: ${e.message}`); }
   try {
-    const s = await request('settings/getSystemSettings', { category: 'picture', keys: ['pictureMode'] });
-    rows.push(['Picture mode', s.settings?.pictureMode ?? 'not reported']);
+    const m = await screenMode();
+    rows.push(['Picture mode', m.source === 'tv' ? (m.mode ?? 'not reported') : "this TV doesn't let apps read it: pick it below"]);
   } catch (e) { rows.push(['Picture mode', `not reported (${e.message})`]); }
   $('info').innerHTML = rows.map(([k, v]) => `<tr><th class="muted">${k}</th><td>${String(v).replace(/[<&]/g, c => ({ '<': '&lt;', '&': '&amp;' })[c])}</td></tr>`).join('');
 }
@@ -356,14 +359,34 @@ async function currentPictureMode() {
   return (await request('settings/getSystemSettings', { category: 'picture', keys: ['pictureMode'] })).settings?.pictureMode ?? null;
 }
 
+// Some firmware refuses to tell apps the picture mode ("Some keys are not allowed for the request"). Then the mode
+// picked in section 2 stands in for it. → { mode, source: 'tv' | 'chosen' }; mode is null if blocked and none picked.
+const MODE_CHOICES = [...LGLUT.SDR_MODES, 'hdrCinema', 'hdrGame', 'hdrTechnicolorExpert', 'hdrFilmMaker'];
+const modeKey = () => `lgweblut.pictureMode.${$('host').value.trim()}`;
+const chosenMode = () => $('modeSel').value || null;
+function showModePick() {
+  const sel = $('modeSel'), keep = store.get(modeKey()) || '';
+  sel.innerHTML = '<option value="">— pick —</option>' + MODE_CHOICES.map(m => `<option>${m}</option>`).join('');
+  sel.value = MODE_CHOICES.includes(keep) ? keep : '';
+  $('modePick').hidden = false;
+}
+async function screenMode() {
+  try { return { mode: await currentPictureMode(), source: 'tv' }; }
+  catch (e) {
+    if (!/not allowed/i.test(e.message)) throw e;
+    if ($('modePick').hidden) showModePick();
+    return { mode: chosenMode(), source: 'chosen' };
+  }
+}
+
 // GET_1D_DPG_DATA + picture mode → a self-describing record (also the backup format).
 async function readTV() {
   const r = await request('externalpq/getExternalPqData', { command: 'GET_1D_DPG_DATA' }, 30000);
   const count = Number(r.dataCount) || 3072;
   const rows = decode1DLUT(r.data, count);
-  let mode = null;
-  try { mode = await currentPictureMode(); } catch {}
-  return { at: new Date().toISOString(), host: $('host').value.trim(), pictureMode: mode, command: 'GET_1D_DPG_DATA',
+  let mode = null, modeSource = null;
+  try { ({ mode, source: modeSource } = await screenMode()); } catch {}
+  return { at: new Date().toISOString(), host: $('host').value.trim(), pictureMode: mode, pictureModeSource: modeSource, command: 'GET_1D_DPG_DATA',
            dataType: r.dataType || 'unsigned integer16', dataCount: count, data: r.data, rows };
 }
 
@@ -412,7 +435,7 @@ function saveBackup(rec) {
 // { ok, verified, cancelled, aborted, error, mode, backup, after, data }, plus mismatch / notApplied when the
 // read-back differs and verifyError when it failed.
 //   opts.label    for the log
-//   opts.confirm  (settings picture mode) → bool, asked before anything is read or written (omit: no prompt)
+//   opts.confirm  (settings picture mode, 'tv' | 'chosen') → bool, asked before anything is read or written (omit: no prompt)
 //   opts.check    (backup record) → true, or a reason to stop before CAL_START
 async function uploadRows(rows, opts = {}) {
   const res = { ok: false, verified: false, cancelled: false, aborted: null, error: null, mode: null, backup: null, after: null, data: null };
@@ -429,11 +452,12 @@ async function uploadRows(rows, opts = {}) {
     const at = step => e => { throw new Error(`${step}: ${e.message}`); };   // name the step a TV error came from
     try {
       // 1. Which memory: only the mode on screen, so the backup (GET reads the active mode) is of the same memory.
-      const settingsMode = await currentPictureMode().catch(at('picture mode read'));
+      const { mode: settingsMode, source: modeSource } = await screenMode().catch(at('picture mode read'));
+      if (!settingsMode) throw new Error("this TV doesn't let apps read the picture mode: pick the one on screen in section 2");
       res.mode = settingsMode;
       const picMode = calPictureMode(settingsMode);
       if (!picMode) throw new Error(`picture mode "${settingsMode}" can't be calibrated; switch the TV to Cinema, Expert, Filmmaker or Game`);
-      if (opts.confirm && !opts.confirm(settingsMode)) { res.cancelled = true; return res; }
+      if (opts.confirm && !opts.confirm(settingsMode, modeSource)) { res.cancelled = true; return res; }
 
       // 2. Back up. No backup, no upload.
       const backup = await readTV().catch(at('backup read'));
@@ -545,6 +569,7 @@ $('forget').onclick = () => {
   log(`forgot pairing key for ${host || '(no host)'}`);
 };
 $('read').onclick = read1D;
+$('modeSel').onchange = () => { store.set(modeKey(), $('modeSel').value); log(`picture mode picked: ${$('modeSel').value || 'none'}`); };
 $('dlCube').onclick = () => download(`lg-1d-${lastRead.pictureMode || 'active'}-${stamp()}.cube`,
   cube1DText(lastRead.rows, `LG 1D ${lastRead.pictureMode || 'active'} ${lastRead.at}`), 'text/plain');
 $('dlJson').onclick = () => {
@@ -568,7 +593,7 @@ if (WRITE_ENABLED) {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=2';
+  s.src = 'editor.js?v=3';
   s.onerror = () => { ed.innerHTML = '<h2>4 · Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }

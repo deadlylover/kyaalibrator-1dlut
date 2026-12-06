@@ -36,7 +36,7 @@ The editor works on the TV's own values: 0–32767 per row and channel ("words",
 
 webOS SSAP over `wss://<tv>:3001`: register, then `ssap://externalpq/getExternalPqData` with `GET_1D_DPG_DATA`. The reply is 3 × 1024 little-endian uint16, channel-major (all R, then G, then B), scaled by 1/32767.
 
-Upload is `ssap://externalpq/setExternalPqData`: `CAL_START` (picMode) → `1D_DPG_DATA` (same packing, `dataOpt: 1`) → `CAL_END`, then a read-back to verify. Calibration mode is required: outside it the TV answers a 1D write with success but doesn't apply it, so only the read-back proves an upload landed. `CAL_END` goes out whenever `CAL_START` did, even if the upload failed or `CAL_START` got no answer.
+Upload is `ssap://externalpq/setExternalPqData`: `CAL_START` (picMode) → `1D_DPG_DATA` (same packing, `dataOpt: 1`) → `CAL_END`, then a read-back to verify. Calibration mode is required: outside it the TV answers a 1D write with success but doesn't apply it, so only the read-back proves an upload landed. `CAL_END` goes out whenever `CAL_START` did, even if the upload failed or `CAL_START` got no answer. Some firmware won't tell apps the picture mode; then section 2 asks which mode the TV is showing (remembered per TV), and that name goes to `CAL_START`.
 
 ### Why the iframe
 

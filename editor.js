@@ -789,8 +789,9 @@ App.on('storage-error', e => {
   }
 });
 
-function confirmText(node, mode) {
+function confirmText(node, mode, chosen) {
   const lines = [`Upload "${node.name || node.label}" to the ${mode} 1D LUT?`, ''];
+  if (chosen) lines.push(`⚠ This TV doesn't report its picture mode; ${mode} is the one picked in section 2. Check the TV is showing ${mode}: otherwise another mode's LUT is overwritten, with no backup.`, '');
   if (S.tv) {
     const d = E.diffSummary(S.tv.words, node.words);
     lines.push(d.rows ? `It differs from what the editor last saw on the TV in ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)}${peakText(d)}).` : 'It is the same as what the editor last saw on the TV.');
@@ -815,7 +816,7 @@ async function uploadNode(id, { live = false, flip = false } = {}) {
   S.uploading = id; renderSoon();
   const res = await App.uploadRows(rows, {
     label,
-    confirm: live || flip ? null : mode => confirm(confirmText(node, mode)),
+    confirm: live || flip ? null : (mode, source) => confirm(confirmText(node, mode, source === 'chosen')),
     check: backup => {
       let bw;
       try { bw = E.wordsFromBase64(backup.data); } catch (e) { return `the backup isn't readable (${e.message})`; }
