@@ -91,6 +91,30 @@
     return HDR_MODES.includes(cal) ? cal : null;
   }
 
+  // webOS settings pictureMode → the name in the TV's picture menu. Calibratable modes first (picker order).
+  const PICTURE_MODES = [
+    { key: 'filmMaker', name: 'Filmmaker Mode', hdr: false },
+    { key: 'expert2', name: 'ISF Expert (Dark Room)', hdr: false },
+    { key: 'expert1', name: 'ISF Expert (Bright Room)', hdr: false },
+    { key: 'cinema', name: 'Cinema', hdr: false },
+    { key: 'game', name: 'Game Optimizer', hdr: false },
+    { key: 'technicolorExpert', name: 'Technicolor Expert', hdr: false, older: true },
+    { key: 'hdrFilmMaker', name: 'Filmmaker Mode (HDR)', hdr: true },
+    { key: 'hdrCinema', name: 'Cinema (HDR)', hdr: true },
+    { key: 'hdrGame', name: 'Game Optimizer (HDR)', hdr: true },
+    { key: 'hdrTechnicolorExpert', name: 'Technicolor (HDR)', hdr: true, older: true },
+  ];
+  // Known but not calibratable (shown so people can tell what to switch away from).
+  const OTHER_PICTURE_MODES = [
+    { key: 'vivid', name: 'Vivid' }, { key: 'normal', name: 'Standard' }, { key: 'eco', name: 'Eco' },
+    { key: 'sports', name: 'Sports' },
+  ];
+  function pictureModeName(key) {
+    if (!key) return key;
+    const m = PICTURE_MODES.find(p => p.key === key) || OTHER_PICTURE_MODES.find(p => p.key === key);
+    return m ? m.name : key;
+  }
+
   function unity1DRows() {
     const rows = [];
     for (let i = 0; i < LUT_SIZE; i++) {
@@ -744,7 +768,7 @@
   root.LGLUT = {
     LUT_SIZE, SDR_MODES, HDR_MODES, ROW_SCALE,
     base64ToBytes, bytesToBase64, decode1DLUT, encode1DLUT, validate1DRows,
-    upload1DBody, calStartBody, calEndBody, calPictureMode, unity1DRows, parseCube1D, cube1DText,
+    upload1DBody, calStartBody, calEndBody, calPictureMode, PICTURE_MODES, OTHER_PICTURE_MODES, pictureModeName, unity1DRows, parseCube1D, cube1DText,
     rowOf, codeOf, valueAtRow,
     shadow: {
       DEFAULTS: SHADOW_DEFAULTS, settings: shadowSettings, characterizationCodes, verifyCodes,

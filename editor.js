@@ -685,7 +685,7 @@ function loadRecord(rec, what) {
   // Already in the history (an earlier load, an uploaded edit, a backup): go there instead of adding a copy.
   const id = S.hist.find(w);
   if (id !== null) { jumpTo(id, `Went to the state equal to this ${what}`); return; }
-  load(w, `${what} · ${rec.pictureMode || 'active mode'} · ${when(rec.at)}`, { mode: rec.pictureMode || null, at: rec.at });
+  load(w, `${what} · ${L.pictureModeName(rec.pictureMode) || 'active mode'} · ${when(rec.at)}`, { mode: rec.pictureMode || null, at: rec.at });
 }
 async function readTVNow() {
   if (!App.connected) { note('Connect to the TV first (section 1).', 'bad'); return null; }
@@ -737,7 +737,7 @@ async function loadFile(file) {
     const j = JSON.parse(text);
     if (j && j.format === 'lgweblut-session') { importSession(j, file.name); return; }
     if (j && typeof j.data === 'string') {
-      load(E.wordsFromBase64(j.data), `File ${file.name}${j.pictureMode ? ` · ${j.pictureMode}` : ''}`, { mode: j.pictureMode || null, file: file.name });
+      load(E.wordsFromBase64(j.data), `File ${file.name}${j.pictureMode ? ` · ${L.pictureModeName(j.pictureMode)}` : ''}`, { mode: j.pictureMode || null, file: file.name });
       return;
     }
     if (j && Number.isInteger(j.top) && Array.isArray(j.rows)) { splicePreset(j, file.name); return; }
@@ -769,7 +769,7 @@ App.on('read', rec => {
   onTVRead(rec, w);
 });
 function onTVRead(rec, w) {
-  const label = `TV read · ${rec.pictureMode || 'active mode'} · ${when(rec.at)}`;
+  const label = `TV read · ${L.pictureModeName(rec.pictureMode) || 'active mode'} · ${when(rec.at)}`;
   if (!S.hist.size) { load(w, label, { mode: rec.pictureMode || null, at: rec.at }); return; }
   const id = S.hist.find(w);
   if (id !== null) S.hist.record('read', { id, mode: rec.pictureMode || null });
@@ -820,7 +820,7 @@ async function uploadNode(id, { live = false, flip = false } = {}) {
     check: backup => {
       let bw;
       try { bw = E.wordsFromBase64(backup.data); } catch (e) { return `the backup isn't readable (${e.message})`; }
-      if (live && S.live.mode && backup.pictureMode !== S.live.mode) return `the picture mode changed to ${backup.pictureMode}`;
+      if (live && S.live.mode && backup.pictureMode !== S.live.mode) return `the picture mode changed to ${L.pictureModeName(backup.pictureMode)}`;
       if (expect && !E.wordsEqual(bw, expect)) {
         if (live || flip) return 'the TV LUT changed outside the editor (it is kept as a backup state)';
         if (!confirm("The TV's LUT changed since the editor last saw it (another tool, or a picture reset?). It has been kept as a backup state.\n\nUpload anyway?")) return 'cancelled: the TV had changed';
@@ -836,7 +836,7 @@ async function uploadNode(id, { live = false, flip = false } = {}) {
     backupId = S.hist.find(bw);
     if (backupId === null) {
       backupId = S.hist.add(bw, { parent: null, kind: 'tv', select: false, meta: { mode: res.backup.pictureMode, at: res.backup.at },
-        label: `TV before upload · ${res.backup.pictureMode} · ${when(res.backup.at)}${outside ? ' (changed outside the editor)' : ''}` }).id;
+        label: `TV before upload · ${L.pictureModeName(res.backup.pictureMode)} · ${when(res.backup.at)}${outside ? ' (changed outside the editor)' : ''}` }).id;
     }
     S.tv = { words: bw, at: res.backup.at, mode: res.backup.pictureMode, unverified: false };
   }
@@ -893,8 +893,8 @@ async function toggleLive() {
   const rec = await readTVNow();
   if (!rec) return;
   const mode = rec.pictureMode;
-  if (!L.calPictureMode(mode)) { note(`Picture mode "${mode}" can't be calibrated; live stays off.`, 'bad'); return; }
-  const d = E.diffSummary(S.tv.words, cur()), lines = [`Live upload to the ${mode} 1D LUT?`, '',
+  if (!L.calPictureMode(mode)) { note(`Picture mode "${L.pictureModeName(mode)}" can't be calibrated; live stays off.`, 'bad'); return; }
+  const d = E.diffSummary(S.tv.words, cur()), lines = [`Live upload to the ${L.pictureModeName(mode)} 1D LUT?`, '',
     'Every change uploads about half a second after you stop. Each upload backs up first; live pauses if the TV changes outside the editor, the picture mode changes, or you load or jump to another LUT.', ''];
   lines.push(d.rows ? `The current state differs from the TV in ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)}${peakText(d)}): it uploads right away.` : 'The current state matches the TV.');
   const m = modeOf(S.hist.current);
@@ -1425,7 +1425,7 @@ function renderStart() {
   if (!S.ready) { $('ed-start').innerHTML = '<span class="muted">Loading the saved session…</span>'; return; }
   const backups = storedBackups(), rec = App.lastRead, hosts = new Set(backups.map(b => b.rec.host)).size;
   let html = `<button class="primary" data-start="read" ${App.connected && !App.busy ? '' : 'disabled title="Connect first (section 1)"'}>Read TV now</button>`
-    + `<button data-start="last" ${rec ? '' : 'disabled'}>Use last TV read${rec ? ` (${esc(rec.pictureMode || 'active')} · ${esc(when(rec.at))})` : ''}</button>`
+    + `<button data-start="last" ${rec ? '' : 'disabled'}>Use last TV read${rec ? ` (${esc(L.pictureModeName(rec.pictureMode) || 'active')} · ${esc(when(rec.at))})` : ''}</button>`
     + '<button data-start="file">Load .cube / .json…</button>';
   for (const b of [...backups.filter(x => !x.first), ...backups.filter(x => x.first)].slice(0, 8)) {
     html += `<button data-start="backup" data-key="${esc(b.key)}">${backupLabel(b, hosts)}</button>`;
@@ -1437,7 +1437,7 @@ function renderStart() {
 function renderLoadMenu() {
   const backups = storedBackups(), rec = App.lastRead;
   let html = `<button data-load="read" ${App.connected && !App.busy ? '' : 'disabled'}>Read TV now and load it</button>`
-    + `<button data-load="last" ${rec ? '' : 'disabled'}>Last TV read${rec ? ` · ${esc(rec.pictureMode || 'active')} · ${esc(when(rec.at))}` : ' (none yet)'}</button>`
+    + `<button data-load="last" ${rec ? '' : 'disabled'}>Last TV read${rec ? ` · ${esc(L.pictureModeName(rec.pictureMode) || 'active')} · ${esc(when(rec.at))}` : ' (none yet)'}</button>`
     + '<button data-load="file">File: .cube, backup .json, session or shadow preset…</button>';
   if (backups.length) {
     const hosts = new Set(backups.map(b => b.rec.host)).size;
