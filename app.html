@@ -39,6 +39,8 @@
   pre#log { max-height: 220px; overflow: auto; font: 12px ui-monospace, Menlo, monospace; margin: 0; white-space: pre-wrap; }
   ol { margin: 4px 0 0; padding-left: 20px; }
   body.wide { max-width: 1480px; }
+  .small { font-size: 12px; } button.small { padding: 3px 8px; }
+  #practice { margin-top: 10px; } #practice .pr-ctl { margin: 6px 0; } #practice canvas { height: 210px; }
 </style>
 </head>
 <body>
@@ -52,6 +54,7 @@
     <button id="connect" class="primary">Connect</button>
     <button id="disconnect" disabled>Disconnect</button>
     <button id="forget">Forget pairing</button>
+    <button id="practiceBtn" title="A simulated TV in this page: try everything, including uploads and live, without a TV">Practice TV</button>
   </div>
   <p id="status" class="muted">Not connected.</p>
   <div id="certHelp" hidden>
@@ -70,6 +73,7 @@
   <table id="info"><tr><td class="muted">Connect first.</td></tr></table>
   <p id="gamutRow" hidden><button id="gamutAuto" disabled title="Calibration mode switches Color Gamut to Native; this sets the current picture mode back to Auto">Color Gamut → Auto</button>
     <span id="gamutStatus" class="muted">Calibration mode (every upload) leaves Color Gamut on Native.</span></p>
+  <div id="practice" hidden></div>
   <p id="modePick" hidden><label>Picture mode on screen <select id="modeSel"></select></label>
     <span class="muted small">This TV doesn't let apps read it. Pick the mode the TV is showing: reads and backups are
     labelled with it, and an upload writes to it. A wrong pick writes another mode's LUT, which has no backup.</span></p>
@@ -107,6 +111,7 @@
   });
 </script>
 <script src="lut.js?v=6"></script>
+<script src="practice.js?v=1"></script>
 <script>
 if (!globalThis.LGLUT) throw new Error('lut.js did not load (stale cache?) — reload the page');
 const { decode1DLUT, cube1DText, upload1DBody, calStartBody, calEndBody, calPictureMode } = globalThis.LGLUT;
@@ -120,6 +125,10 @@ if (WRITE_ENABLED) {
 }
 const KEY_PREFIX = 'lgweblut.clientKey.';
 let ws = null, counter = 0, pending = new Map(), lastRead = null;
+let practice = false;   // connected to the simulated Practice TV (practice.js), not a real one
+const PRACTICE_HOST = 'practice';
+// Writing to a real TV needs ?write=1; the Practice TV can always be written.
+const canWrite = () => WRITE_ENABLED || practice;
 let lastBackup = null;  // the readTV record taken right before the most recent upload
 let busy = false;       // a read or an upload is talking to the TV
 
@@ -164,9 +173,35 @@ function log(msg) {
 function setStatus(msg, cls = 'muted') { $('status').className = cls; $('status').textContent = msg; }
 function refreshButtons() { $('read').disabled = $('gamutAuto').disabled = !ws || busy; }
 function setConnected(on) {
-  $('connect').disabled = on; $('disconnect').disabled = !on; $('host').disabled = on;
+  $('connect').disabled = $('practiceBtn').disabled = on; $('disconnect').disabled = !on; $('host').disabled = on;
+  if (!on && practice) {
+    practice = false; showPractice(false); $('modePick').hidden = true;
+    $('host').value = store.get('lgweblut.host') || '192.168.1.50';
+  }
+  $('gamutRow').hidden = !canWrite();
   refreshButtons();
   emit('connection', on);
+}
+
+// The Practice TV's screen and controls (section 2), and the editor, which practice opens even without ?write=1.
+let unmountPractice = null;
+function showPractice(on) {
+  $('practice').hidden = !on;
+  if (on && !unmountPractice) unmountPractice = LGPractice.mount($('practice'));
+  if (!on && unmountPractice) { unmountPractice(); unmountPractice = null; $('practice').innerHTML = ''; }
+  if (on) loadEditor();
+}
+let editorLoaded = false;
+function loadEditor() {
+  if (editorLoaded) return;
+  editorLoaded = true;
+  document.body.classList.add('wide');
+  const ed = $('editor');
+  ed.hidden = false;
+  const s = document.createElement('script');
+  s.src = 'editor.js?v=8';
+  s.onerror = () => { ed.innerHTML = '<h2>4 · Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
+  document.body.appendChild(s);
 }
 function setBusy(on) { busy = on; refreshButtons(); emit('busy', on); }
 
@@ -212,7 +247,7 @@ function registrationMessage(clientKey) {
 
 function openSocket(host) {
   return new Promise((resolve, reject) => {
-    const sock = new WebSocket(`wss://${host}:3001`);
+    const sock = practice ? new LGPractice.Socket() : new WebSocket(`wss://${host}:3001`);
     let opened = false;
     // An unreachable IP otherwise waits for the OS TCP timeout (~75 s).
     const timer = setTimeout(() => { if (!opened) { sock.close(); reject(new Error('socket-refused')); } }, 8000);
@@ -285,24 +320,27 @@ function request(endpoint, payload, timeoutMs = 15000) {
   });
 }
 
-async function connect() {
+async function connect(asPractice = false) {
+  practice = asPractice;
+  if (practice) { LGPractice.load(store); $('host').value = PRACTICE_HOST; }
   const host = $('host').value.trim();
-  if (!/^[A-Za-z0-9.\-:\[\]]+$/.test(host)) { setStatus('Enter the TV IP address.', 'bad'); return; }
-  store.set('lgweblut.host', host);
+  if (!practice && (host === PRACTICE_HOST || !/^[A-Za-z0-9.\-:\[\]]+$/.test(host))) { setStatus('Enter the TV IP address.', 'bad'); return; }
+  if (!practice) store.set('lgweblut.host', host);
   $('certLink').href = $('certLink').textContent = `https://${host}:3001`;
   $('certHelp').hidden = true;
-  $('connect').disabled = true;
-  setStatus(`Opening wss://${host}:3001…`);
-  log(`page origin ${location.origin}; connecting to wss://${host}:3001`);
+  $('connect').disabled = $('practiceBtn').disabled = true;
+  setStatus(practice ? 'Starting the Practice TV…' : `Opening wss://${host}:3001…`);
+  log(practice ? 'connecting to the Practice TV (simulated in this page; nothing is sent anywhere)' : `page origin ${location.origin}; connecting to wss://${host}:3001`);
   try {
     ws = await openSocket(host);
     log('socket open');
     const stored = store.get(KEY_PREFIX + host);
     setStatus(stored ? 'Registering with stored key…' : 'Pairing: watch the TV for a prompt…');
     const newKey = await register(stored);
-    if (newKey && newKey !== stored) { store.set(KEY_PREFIX + host, newKey); log('stored new client key in this browser'); }
+    if (!practice && newKey && newKey !== stored) { store.set(KEY_PREFIX + host, newKey); log('stored new client key in this browser'); }
     setConnected(true);
-    setStatus('Connected and paired.', 'ok');
+    setStatus(practice ? 'Practice TV connected. It is simulated in this page: nothing is sent to a real TV.' : 'Connected and paired.', 'ok');
+    if (practice) showPractice(true);
     log('registered');
     await endLeftoverSession(host);
     await loadInfo();
@@ -451,7 +489,7 @@ function saveBackup(rec) {
   const first = `lgweblut.backup.first.${rec.host}.${rec.pictureMode}`;
   if (!store.get(first)) store.set(first, json);
   const unseen = seen.has(key) && seen.get(key) !== rec.data;
-  if (!uploadedTo.has(key) || unseen) {
+  if (rec.host !== PRACTICE_HOST && (!uploadedTo.has(key) || unseen)) {
     download(`lg-1d-backup-${rec.pictureMode}-${stampOf(rec.at)}.json`, JSON.stringify(raw, null, 2), 'application/json');
     log(`backup downloaded (${unseen ? 'the TV held a LUT this page had not seen' : 'first upload to this picture mode'})`);
   }
@@ -468,7 +506,7 @@ function saveBackup(rec) {
 //   opts.check    (backup record) → true, or a reason to stop before CAL_START
 async function uploadRows(rows, opts = {}) {
   const res = { ok: false, verified: false, cancelled: false, aborted: null, error: null, mode: null, backup: null, after: null, data: null };
-  if (!WRITE_ENABLED) { res.error = 'writing is off (open the page with ?write=1)'; return res; }
+  if (!canWrite()) { res.error = 'writing to a real TV is off (open the page with ?write=1); the Practice TV can always be written'; return res; }
   if (!ws) { res.error = 'not connected'; return res; }
   if (busy) { res.error = 'the TV is busy with another request'; return res; }
   if (cal.open) { res.error = 'live is on (calibration session open): end it first'; return res; }
@@ -522,10 +560,13 @@ async function uploadRows(rows, opts = {}) {
 
     // 4. Read back. Only this proves the write landed (see 3). Bytes are compared, not base64 text, which can differ
     //    for the same table (line breaks, padding).
+    //    The TV answers a write before it has applied it (~25–50 ms on a C4), so a mismatch is re-read for up to 1 s.
     try {
-      const after = await readTV();
+      const sentB = bytesOf(body.data), t0 = performance.now();
+      let after = await readTV();
+      while (bytesOf(after.data) !== sentB && performance.now() - t0 < 1000) { await sleep(40); after = await readTV(); }
       res.after = after;
-      const sentB = bytesOf(body.data), gotB = bytesOf(after.data), beforeB = bytesOf(res.backup.data);
+      const gotB = bytesOf(after.data), beforeB = bytesOf(res.backup.data);
       res.verified = gotB !== null && gotB === sentB;
       if (!res.verified) {
         const d = gotB === null ? null : rowsDiffering(gotB, sentB);
@@ -616,7 +657,7 @@ function setCalIdle(ms) { cal.idleMs = Math.max(60000, Math.min(60 * 60000, ms))
 // Resolves { ok, cancelled, aborted, error, mode, backup }. opts.confirm / opts.check as in uploadRows.
 async function startCalSession(opts = {}) {
   const res = { ok: false, cancelled: false, aborted: null, error: null, mode: null, backup: null };
-  if (!WRITE_ENABLED) { res.error = 'writing is off (open the page with ?write=1)'; return res; }
+  if (!canWrite()) { res.error = 'writing to a real TV is off (open the page with ?write=1); the Practice TV can always be written'; return res; }
   if (!ws) { res.error = 'not connected'; return res; }
   if (busy) { res.error = 'the TV is busy with another request'; return res; }
   if (cal.open) { res.error = 'a calibration session is already open'; return res; }
@@ -761,7 +802,8 @@ function download(name, text, type) {
 const stampOf = at => new Date(at).toISOString().replace(/[:.]/g, '-').slice(0, 19);
 const stamp = () => stampOf(lastRead.at);
 
-$('connect').onclick = connect;
+$('connect').onclick = () => connect(false);
+$('practiceBtn').onclick = () => connect(true);
 $('disconnect').onclick = async () => { if (cal.open) await endCalSession('Disconnect pressed'); if (ws) ws.close(); };
 $('forget').onclick = () => {
   const host = $('host').value.trim();
@@ -799,14 +841,7 @@ window.LGApp = {
   get cal() { return calInfo(); },
   startCalSession, calWrite, endCalSession, touchCal, setCalIdle,
 };
-if (WRITE_ENABLED) {
-  const ed = $('editor');
-  ed.hidden = false;
-  const s = document.createElement('script');
-  s.src = 'editor.js?v=8';
-  s.onerror = () => { ed.innerHTML = '<h2>4 · Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
-  document.body.appendChild(s);
-}
+if (WRITE_ENABLED) loadEditor();
 </script>
 </body>
 </html>

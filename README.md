@@ -8,6 +8,12 @@ Every upload reads the TV's current LUT first and keeps it (in this browser, and
 
 Live page: https://deadlylover.github.io/kyaalibrator-1dlut/
 
+## Practice TV
+
+No TV? Press **Practice TV** in section 1. It connects to a simulated LG OLED inside the page (nothing is sent anywhere) and opens the editor, even without `?write=1`. Everything works as with a real TV: backups, uploads, live, read-back checks, the calibration banner, Color Gamut. Each picture mode has its own LUT, kept in this browser until you press **Reset practice TV**.
+
+Section 2 shows the practice TV's screen: a test pattern (near-black steps, greyscale, ramps) drawn through the LUT of the mode on screen and a panel with flaws to fix: coarse steps near black, blue that doesn't light below about 2 %, green slightly hot in the mids, red slightly low near white. **Preview boost** brightens the picture so shadow steps are visible on a normal monitor. You can switch picture mode (as with the remote) and make the TV hide its mode from apps, as 2024 and later TVs do.
+
 ## Use
 
 1. Same network as the TV. Enter the TV's IP and press **Connect**.
@@ -36,7 +42,7 @@ The editor works on the TV's own values: 0–32767 per row and channel ("words",
 
 webOS SSAP over `wss://<tv>:3001`: register, then `ssap://externalpq/getExternalPqData` with `GET_1D_DPG_DATA`. The reply is 3 × 1024 little-endian uint16, channel-major (all R, then G, then B), scaled by 1/32767.
 
-Upload is `ssap://externalpq/setExternalPqData`: `CAL_START` (picMode) → `1D_DPG_DATA` (same packing, `dataOpt: 1`) → `CAL_END`, then a read-back to verify. Calibration mode is required: outside it the TV answers a 1D write with success but doesn't apply it, so only the read-back proves an upload landed. `CAL_END` goes out whenever `CAL_START` did, even if the upload failed or `CAL_START` got no answer. Inside calibration mode each write applies at once (read-back matches within about 50 ms, but a read sent the moment the write is answered can still show the old table). Calibration mode lasted over 11 minutes in testing with no timeout, survives a closed connection, and survives a picture-mode change: writes keep going to the mode named in `CAL_START`, while reads return the mode on screen. Calibration mode also switches Color Gamut to Native; with `?write=1`, **Color Gamut → Auto** in section 2 puts it back (through a blank alert that flashes on the TV). Some firmware won't tell apps the picture mode; then section 2 asks which mode the TV is showing (remembered per TV), and that name goes to `CAL_START`.
+Upload is `ssap://externalpq/setExternalPqData`: `CAL_START` (picMode) → `1D_DPG_DATA` (same packing, `dataOpt: 1`) → `CAL_END`, then a read-back to verify (retried for up to a second, because the TV answers a write a little before it applies it). Calibration mode is required: outside it the TV answers a 1D write with success but doesn't apply it, so only the read-back proves an upload landed. `CAL_END` goes out whenever `CAL_START` did, even if the upload failed or `CAL_START` got no answer. Inside calibration mode each write applies at once (read-back matches within about 50 ms, but a read sent the moment the write is answered can still show the old table). Calibration mode lasted over 11 minutes in testing with no timeout, survives a closed connection, and survives a picture-mode change: writes keep going to the mode named in `CAL_START`, while reads return the mode on screen. Calibration mode also switches Color Gamut to Native; with `?write=1`, **Color Gamut → Auto** in section 2 puts it back (through a blank alert that flashes on the TV). Some firmware won't tell apps the picture mode; then section 2 asks which mode the TV is showing (remembered per TV), and that name goes to `CAL_START`.
 
 ### Why the iframe
 

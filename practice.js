@@ -1,0 +1,197 @@
+// Agent map — Practice TV: a simulated LG OLED for trying the tool without a TV. app.html connects to it instead of a
+//   real socket (LGPractice.Socket speaks the same SSAP messages), so every path (backup, upload, live, verify) runs
+//   unchanged. Nothing leaves the page. Behaviour follows what a real C4 did (tested 2026-12-06):
+//   - each picture mode has its own 1D table; GET reads the mode on screen;
+//   - a 1D write outside CAL_START…CAL_END is answered with success but not applied; CAL_END alone changes nothing;
+//   - inside calibration mode each write applies at once (shows in reads ~40 ms after its answer), to the CAL_START
+//     mode, even after a picture-mode change; calibration mode survives a closed socket;
+//   - CAL_START shows a "calibration start" banner for ~5 s and switches Color Gamut to Native.
+//   The screen: an 8-bit full-range test pattern → row = code · 940/1023 (the TV scales to video range first) → the
+//   1D table → a panel model with flaws to fix (near-black posterisation, a blue cut-off, a slight tint).
+//   State persists through the store app.html passes in (lgweblut.practice.*).
+(function () {
+'use strict';
+const L = globalThis.LGLUT, E = L.edit, N = L.LUT_SIZE, MAXW = 32767;
+const K_TABLES = 'lgweblut.practice.tables', K_MODE = 'lgweblut.practice.mode', K_HIDE = 'lgweblut.practice.hideMode';
+const MODES = ['expert2', 'expert1', 'filmMaker', 'cinema', 'game'];
+const BANNER_MS = 5000, APPLY_MS = 40;
+
+let store = null;
+const listeners = new Set();
+const tv = { mode: 'expert2', tables: {}, cal: false, gamut: 'auto', hideMode: false, bannerUntil: 0 };
+const changed = () => { for (const fn of listeners) { try { fn(); } catch {} } };
+
+function factoryTable() { return E.wordsToBase64(E.unityWords()); }
+function load(s) {
+  store = s;
+  let t = null;
+  try { t = JSON.parse(store.get(K_TABLES) || 'null'); } catch {}
+  tv.tables = {};
+  for (const m of MODES) {
+    let ok = false;
+    try { ok = t && typeof t[m] === 'string' && E.wordsFromBase64(t[m]).length === 3 * N; } catch {}
+    tv.tables[m] = ok ? t[m] : factoryTable();
+  }
+  const m = store.get(K_MODE);
+  tv.mode = MODES.includes(m) ? m : 'expert2';
+  tv.hideMode = store.get(K_HIDE) === '1';
+}
+function save() {
+  if (!store) return;
+  store.set(K_TABLES, JSON.stringify(tv.tables));
+  store.set(K_MODE, tv.mode);
+  store.set(K_HIDE, tv.hideMode ? '1' : '0');
+}
+function setMode(m) { if (MODES.includes(m) && m !== tv.mode) { tv.mode = m; save(); changed(); } }
+function setHideMode(on) { tv.hideMode = !!on; save(); changed(); }
+function reset() { for (const m of MODES) tv.tables[m] = factoryTable(); tv.cal = false; tv.gamut = 'auto'; save(); changed(); }
+
+// ---- the socket ----
+class Socket {
+  constructor() {
+    this.readyState = 0;
+    setTimeout(() => { this.readyState = 1; this.onopen && this.onopen(); }, 30);
+  }
+  reply(obj, delay) { setTimeout(() => { if (this.readyState === 1 && this.onmessage) this.onmessage({ data: JSON.stringify(obj) }); }, delay); }
+  send(text) {
+    const m = JSON.parse(text), p = m.payload || {}, uri = String(m.uri || '');
+    const ok = (payload, delay = 20) => this.reply({ type: 'response', id: m.id, payload: { returnValue: true, ...payload } }, delay);
+    const err = text => this.reply({ type: 'error', id: m.id, error: text, payload: { returnValue: false, errorText: text } }, 20);
+    if (m.type === 'register') return this.reply({ type: 'registered', id: m.id, payload: { 'client-key': 'practice' } }, 60);
+    if (uri.endsWith('getCurrentSWInformation')) return ok({ model_name: 'Practice OLED (simulated)', firmwareVersion: 'simulated' });
+    if (uri.endsWith('getSystemSettings')) {
+      const keys = p.keys || [];
+      if (keys.includes('colorGamut')) return ok({ settings: { colorGamut: tv.gamut } });
+      if (keys.includes('pictureMode')) return tv.hideMode ? err('Some keys are not allowed for the request. ( pictureMode )') : ok({ settings: { pictureMode: tv.mode } });
+      return ok({ settings: {} });
+    }
+    if (uri.endsWith('createAlert')) {
+      const b = p.buttons && p.buttons[0];
+      if (b && /setSystemSettings$/.test(b.onClick) && b.params && b.params.settings && b.params.settings.colorGamut) { tv.gamut = b.params.settings.colorGamut; changed(); }
+      return ok({ alertId: 'practice-alert' });
+    }
+    if (uri.endsWith('closeAlert')) return ok({});
+    if (uri.endsWith('getExternalPqData')) {
+      if (p.command !== 'GET_1D_DPG_DATA') return err('unsupported in practice');
+      const data = tv.tables[tv.mode] || factoryTable();
+      return ok({ data, dataCount: 3 * N, dataType: 'unsigned integer16' }, 25);
+    }
+    if (uri.endsWith('setExternalPqData')) {
+      if (p.command === 'CAL_START') {
+        const mode = MODES.find(x => L.calPictureMode(x) === p.picMode);
+        if (!mode) return err(`practice TV has no ${p.picMode} mode`);
+        tv.cal = mode; tv.gamut = 'native'; tv.bannerUntil = Date.now() + BANNER_MS; changed();
+        setTimeout(changed, BANNER_MS + 50);
+      } else if (p.command === 'CAL_END') { tv.cal = false; changed(); }
+      else if (p.command === '1D_DPG_DATA') {
+        if (tv.cal && p.dataOpt === 1 && Number(p.dataCount) === 3 * N) {
+          let ok1 = false;
+          try { ok1 = E.wordsFromBase64(p.data).length === 3 * N; } catch {}
+          if (!ok1) return err('bad data');
+          const mode = tv.cal, data = p.data;
+          setTimeout(() => { tv.tables[mode] = data; save(); changed(); }, 20 + APPLY_MS);
+        } else if (tv.cal && p.dataOpt === 2) {
+          const mode = tv.cal;
+          setTimeout(() => { tv.tables[mode] = factoryTable(); save(); changed(); }, 20 + APPLY_MS);
+        }
+        // outside calibration mode: success, not applied (as the real TV)
+      }
+      return ok({});
+    }
+    return err('not available on the practice TV');
+  }
+  close() {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    setTimeout(() => this.onclose && this.onclose({ code: 1000, reason: '' }), 5);
+  }
+}
+
+// ---- the panel model ----
+// Input: the 1D table's output per channel (0…1, a video signal). Output: what the panel shows, as a signal 0…1.
+// Flaws: near black the panel can only make coarse steps (posterisation: below ~6 % it rounds to steps of ~0.45 %),
+// blue below ~2.2 % doesn't light at all, green runs ~2 % hot in the mids, red ~2 % low near white.
+function panel(v, c) {
+  let x = Math.max(0, Math.min(1, v));
+  if (c === 2 && x < 0.022) return 0;
+  if (x < 0.06) x = Math.round(x / 0.0045) * 0.0045;
+  if (c === 1) x *= 1 + 0.02 * Math.sin(Math.PI * Math.min(1, x / 0.8));
+  if (c === 0) x *= 1 - 0.02 * Math.max(0, (x - 0.6) / 0.4);
+  return Math.max(0, Math.min(1, x));
+}
+// 8-bit full-range level → panel output [r, g, b] (0…1) through the table on screen.
+function shade(words, level) {
+  const row = (level * 1023 / 255) * 940 / 1023, r0 = Math.floor(row), f = row - r0, r1 = Math.min(N - 1, r0 + 1);
+  const out = [0, 0, 0];
+  for (let c = 0; c < 3; c++) {
+    const v = (words[c * N + r0] * (1 - f) + words[c * N + r1] * f) / MAXW;
+    out[c] = panel(v, c);
+  }
+  return out;
+}
+
+const PATTERNS = [
+  { id: 'black', name: 'Near-black steps (8-bit 0–24)', boost: 16, bars: () => Array.from({ length: 25 }, (_, i) => i) },
+  { id: 'grey', name: 'Greyscale 0–100 % (5 % steps)', boost: 1, bars: () => Array.from({ length: 21 }, (_, i) => i * 255 / 20) },
+  { id: 'ramp', name: 'Smooth ramp 0–100 %', boost: 1, ramp: [0, 255] },
+  { id: 'lowramp', name: 'Shadow ramp 0–12 %', boost: 16, ramp: [0, 30] },
+];
+
+// Mount the screen + controls into el. Redraws on every TV change.
+function mount(el) {
+  el.innerHTML = `
+    <div class="pr-head"><b>Practice TV screen</b> <span class="muted small">simulated: test pattern → 1D LUT of the mode on screen → a panel with flaws to fix</span></div>
+    <div class="row pr-ctl">
+      <label>Pattern <select id="pr-pat">${PATTERNS.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></label>
+      <label title="Brightens the preview so you can see shadow steps on a normal monitor">Preview boost <select id="pr-boost">${[1, 4, 16, 64].map(b => `<option value="${b}">${b}×</option>`).join('')}</select></label>
+      <label title="Like pressing the remote's picture-mode button">Picture mode <select id="pr-mode">${MODES.map(m => `<option value="${m}">${L.pictureModeName(m)}</option>`).join('')}</select></label>
+      <label title="2024 and later TVs refuse to tell apps the picture mode; then section 2 asks you to pick it"><input type="checkbox" id="pr-hide"> TV hides its picture mode</label>
+      <button id="pr-reset" class="small" title="Every mode back to the factory (identity) table">Reset practice TV</button>
+    </div>
+    <canvas id="pr-screen" width="1600" height="420"></canvas>
+    <p id="pr-state" class="muted small"></p>`;
+  const $ = id => el.querySelector('#' + id), cv = $('pr-screen');
+  cv.style.height = '210px'; cv.style.background = '#000';
+  $('pr-pat').onchange = () => { const p = PATTERNS.find(x => x.id === $('pr-pat').value); $('pr-boost').value = p.boost; draw(); };
+  $('pr-boost').onchange = draw;
+  $('pr-mode').onchange = () => setMode($('pr-mode').value);
+  $('pr-hide').onchange = () => setHideMode($('pr-hide').checked);
+  $('pr-reset').onclick = () => { if (confirm('Reset every picture mode of the practice TV to the factory (identity) table?')) reset(); };
+  $('pr-boost').value = 16;
+  const toSig = (y, boost) => Math.min(1, Math.pow(Math.pow(y, 2.4) * boost, 1 / 2.4));
+  function draw() {
+    const g = cv.getContext('2d'), W = cv.width, H = cv.height, p = PATTERNS.find(x => x.id === $('pr-pat').value), boost = +$('pr-boost').value;
+    const words = E.wordsFromBase64(tv.tables[tv.mode]);
+    const col = rgb => `rgb(${rgb.map(y => Math.round(255 * toSig(y, boost))).join(',')})`;
+    g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+    if (p.bars) {
+      const levels = p.bars(), bw = W / levels.length;
+      levels.forEach((l, i) => {
+        g.fillStyle = col(shade(words, l)); g.fillRect(Math.floor(i * bw), 0, Math.ceil(bw), H - 34);
+        g.fillStyle = '#888'; g.font = '20px -apple-system, sans-serif'; g.textAlign = 'center';
+        g.fillText(p.id === 'grey' ? `${Math.round(l / 2.55)}` : String(l), i * bw + bw / 2, H - 10);
+      });
+    } else {
+      const [a, b] = p.ramp;
+      for (let x = 0; x < W; x++) { g.fillStyle = col(shade(words, a + (b - a) * x / (W - 1))); g.fillRect(x, 0, 1, H - 34); }
+      g.fillStyle = '#888'; g.font = '20px -apple-system, sans-serif'; g.textAlign = 'left'; g.fillText(`${Math.round(a / 2.55)} %`, 6, H - 10);
+      g.textAlign = 'right'; g.fillText(`${Math.round(b / 2.55)} %`, W - 6, H - 10);
+    }
+    if (Date.now() < tv.bannerUntil) {   // the real banner is big and bright: that's the point of live mode
+      g.fillStyle = 'rgba(235,235,235,0.96)'; g.fillRect(W * 0.3, H * 0.25, W * 0.4, H * 0.32);
+      g.fillStyle = '#111'; g.font = 'bold 34px -apple-system, sans-serif'; g.textAlign = 'center';
+      g.fillText('Calibration start', W / 2, H * 0.43);
+      g.font = '22px -apple-system, sans-serif'; g.fillText(L.pictureModeName(tv.cal || tv.mode), W / 2, H * 0.51);
+    }
+    $('pr-mode').value = tv.mode; $('pr-hide').checked = tv.hideMode;
+    $('pr-state').textContent = `On screen: ${L.pictureModeName(tv.mode)} · calibration mode ${tv.cal ? `ON (${L.pictureModeName(tv.cal)})` : 'off'} · Color Gamut ${tv.gamut === 'native' ? 'Native' : 'Auto'}`
+      + (tv.cal && tv.cal !== tv.mode ? ` · ⚠ writes go to ${L.pictureModeName(tv.cal)}, which isn't on screen` : '')
+      + ` · preview boost ${boost}× brightens it for your monitor, it isn't on the "TV"`;
+  }
+  listeners.add(draw);
+  draw();
+  return () => listeners.delete(draw);
+}
+
+globalThis.LGPractice = { load, Socket, mount, reset, setMode, get state() { return tv; }, MODES, panel, shade };
+})();
