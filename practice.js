@@ -7,18 +7,19 @@
 //     mode, even after a picture-mode change; calibration mode survives a closed socket;
 //   - CAL_START shows a "calibration start" banner for ~5 s and switches Color Gamut to Native.
 //   The screen: an 8-bit full-range test pattern → row = code · 940/1023 (the TV scales to video range first) → the
-//   1D table → a panel model with flaws to fix (near-black posterisation, a blue cut-off, a slight tint).
+//   1D table → a panel model. Panels: a measured LG C4 (practice-c4.js, if loaded: the real panel with no corrections:
+//   blue-white, crushed shadows that go green-yellow) or a generic one with made-up flaws (posterisation, blue cut-off, tint).
 //   State persists through the store app.html passes in (lgweblut.practice.*).
 (function () {
 'use strict';
 const L = globalThis.LGLUT, E = L.edit, N = L.LUT_SIZE, MAXW = 32767;
-const K_TABLES = 'lgweblut.practice.tables', K_MODE = 'lgweblut.practice.mode', K_HIDE = 'lgweblut.practice.hideMode';
+const K_TABLES = 'lgweblut.practice.tables', K_MODE = 'lgweblut.practice.mode', K_HIDE = 'lgweblut.practice.hideMode', K_PANEL = 'lgweblut.practice.panel';
 const MODES = ['expert2', 'expert1', 'filmMaker', 'cinema', 'game'];
 const BANNER_MS = 5000, APPLY_MS = 40;
 
 let store = null;
 const listeners = new Set();
-const tv = { mode: 'expert2', tables: {}, cal: false, gamut: 'auto', hideMode: false, bannerUntil: 0 };
+const tv = { mode: 'expert2', tables: {}, cal: false, gamut: 'auto', hideMode: false, bannerUntil: 0, panel: 'generic' };
 const changed = () => { for (const fn of listeners) { try { fn(); } catch {} } };
 
 function factoryTable() { return E.wordsToBase64(E.unityWords()); }
@@ -35,14 +36,18 @@ function load(s) {
   const m = store.get(K_MODE);
   tv.mode = MODES.includes(m) ? m : 'expert2';
   tv.hideMode = store.get(K_HIDE) === '1';
+  const pn = store.get(K_PANEL);
+  tv.panel = PANELS.some(x => x.id === pn) ? pn : PANELS[0].id;
 }
 function save() {
   if (!store) return;
   store.set(K_TABLES, JSON.stringify(tv.tables));
   store.set(K_MODE, tv.mode);
   store.set(K_HIDE, tv.hideMode ? '1' : '0');
+  store.set(K_PANEL, tv.panel);
 }
 function setMode(m) { if (MODES.includes(m) && m !== tv.mode) { tv.mode = m; save(); changed(); } }
+function setPanel(id) { if (PANELS.some(x => x.id === id) && id !== tv.panel) { tv.panel = id; save(); changed(); } }
 function setHideMode(on) { tv.hideMode = !!on; save(); changed(); }
 function reset() { for (const m of MODES) tv.tables[m] = factoryTable(); tv.cal = false; tv.gamut = 'auto'; save(); changed(); }
 
@@ -119,15 +124,38 @@ function panel(v, c) {
   if (c === 0) x *= 1 - 0.02 * Math.max(0, (x - 0.6) / 0.4);
   return Math.max(0, Math.min(1, x));
 }
-// 8-bit full-range level → panel output [r, g, b] (0…1) through the table on screen.
-function shade(words, level) {
+
+// A measured panel profile (see practice-c4.js): d = table values, r[c] = native channel light at each, M · r = XYZ
+// (nits), black = XYZ at black. Shown on the page as sRGB scaled so the panel's own white (identity table) just fits.
+const XYZ_SRGB = [[3.2406, -1.5372, -0.4986], [-0.9689, 1.8758, 0.0415], [0.0557, -0.2040, 1.0570]];
+function measuredPanel(p) {
+  const interp = (ys, x) => {
+    const d = p.d, n = d.length;
+    if (x <= d[0]) return ys[0];
+    if (x >= d[n - 1]) { const s = (ys[n - 1] - ys[n - 2]) / (d[n - 1] - d[n - 2]); return ys[n - 1] + s * (x - d[n - 1]); }
+    let lo = 0, hi = n - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (d[m] <= x) lo = m; else hi = m; }
+    return ys[lo] + (ys[hi] - ys[lo]) * (x - d[lo]) / (d[hi] - d[lo]);
+  };
+  const lin = v => {
+    const r = [0, 1, 2].map(c => (c === 2 && v[2] < p.gateB) ? 0 : interp(p.r[c], Math.max(0, Math.min(1, v[c]))));
+    const xyz = [0, 1, 2].map(k => p.black[k] + p.M[k][0] * r[0] + p.M[k][1] * r[1] + p.M[k][2] * r[2]);
+    return XYZ_SRGB.map(row => row[0] * xyz[0] + row[1] * xyz[1] + row[2] * xyz[2]);
+  };
+  const white = 940 / 1023, norm = Math.max(...lin([white, white, white]));
+  return { id: p.id, name: p.name, out: v => lin(v).map(x => Math.pow(Math.max(0, Math.min(1, x / norm)), 1 / 2.4)) };
+}
+const PANELS = [
+  ...(globalThis.LGPracticePanels || []).map(measuredPanel),
+  { id: 'generic', name: 'Generic (made-up flaws)', out: v => v.map((x, c) => panel(x, c)) },
+];
+const panelNow = () => PANELS.find(x => x.id === tv.panel) || PANELS[0];
+
+// 8-bit full-range level → panel output [r, g, b] (0…1 signal) through the table on screen.
+function shade(words, level, pan = panelNow()) {
   const row = (level * 1023 / 255) * 940 / 1023, r0 = Math.floor(row), f = row - r0, r1 = Math.min(N - 1, r0 + 1);
-  const out = [0, 0, 0];
-  for (let c = 0; c < 3; c++) {
-    const v = (words[c * N + r0] * (1 - f) + words[c * N + r1] * f) / MAXW;
-    out[c] = panel(v, c);
-  }
-  return out;
+  const v = [0, 1, 2].map(c => (words[c * N + r0] * (1 - f) + words[c * N + r1] * f) / MAXW);
+  return pan.out(v);
 }
 
 const PATTERNS = [
@@ -140,10 +168,11 @@ const PATTERNS = [
 // Mount the screen + controls into el. Redraws on every TV change.
 function mount(el) {
   el.innerHTML = `
-    <div class="pr-head"><b>Practice TV screen</b> <span class="muted small">simulated: test pattern → 1D LUT of the mode on screen → a panel with flaws to fix</span></div>
+    <div class="pr-head"><b>Practice TV screen</b> <span class="muted small">simulated: test pattern → 1D LUT of the mode on screen → the panel</span></div>
     <div class="row pr-ctl">
       <label>Pattern <select id="pr-pat">${PATTERNS.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></label>
       <label title="Brightens the preview so you can see shadow steps on a normal monitor">Preview boost <select id="pr-boost">${[1, 4, 16, 64].map(b => `<option value="${b}">${b}×</option>`).join('')}</select></label>
+      <label title="The measured C4 is a real panel with no corrections: a blue-white and crushed, green-yellow shadows">Panel <select id="pr-panel">${PANELS.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></label>
       <label title="Like pressing the remote's picture-mode button">Picture mode <select id="pr-mode">${MODES.map(m => `<option value="${m}">${L.pictureModeName(m)}</option>`).join('')}</select></label>
       <label title="2024 and later TVs refuse to tell apps the picture mode; then section 2 asks you to pick it"><input type="checkbox" id="pr-hide"> TV hides its picture mode</label>
       <button id="pr-reset" class="small" title="Every mode back to the factory (identity) table">Reset practice TV</button>
@@ -155,6 +184,7 @@ function mount(el) {
   $('pr-pat').onchange = () => { const p = PATTERNS.find(x => x.id === $('pr-pat').value); $('pr-boost').value = p.boost; draw(); };
   $('pr-boost').onchange = draw;
   $('pr-mode').onchange = () => setMode($('pr-mode').value);
+  $('pr-panel').onchange = () => setPanel($('pr-panel').value);
   $('pr-hide').onchange = () => setHideMode($('pr-hide').checked);
   $('pr-reset').onclick = () => { if (confirm('Reset every picture mode of the practice TV to the factory (identity) table?')) reset(); };
   $('pr-boost').value = 16;
@@ -183,7 +213,7 @@ function mount(el) {
       g.fillText('Calibration start', W / 2, H * 0.43);
       g.font = '22px -apple-system, sans-serif'; g.fillText(L.pictureModeName(tv.cal || tv.mode), W / 2, H * 0.51);
     }
-    $('pr-mode').value = tv.mode; $('pr-hide').checked = tv.hideMode;
+    $('pr-mode').value = tv.mode; $('pr-hide').checked = tv.hideMode; $('pr-panel').value = panelNow().id;
     $('pr-state').textContent = `On screen: ${L.pictureModeName(tv.mode)} · calibration mode ${tv.cal ? `ON (${L.pictureModeName(tv.cal)})` : 'off'} · Color Gamut ${tv.gamut === 'native' ? 'Native' : 'Auto'}`
       + (tv.cal && tv.cal !== tv.mode ? ` · ⚠ writes go to ${L.pictureModeName(tv.cal)}, which isn't on screen` : '')
       + ` · preview boost ${boost}× brightens it for your monitor, it isn't on the "TV"`;
@@ -193,5 +223,5 @@ function mount(el) {
   return () => listeners.delete(draw);
 }
 
-globalThis.LGPractice = { load, Socket, mount, reset, setMode, get state() { return tv; }, MODES, panel, shade };
+globalThis.LGPractice = { load, Socket, mount, reset, setMode, setPanel, get state() { return tv; }, MODES, PANELS, panel, shade };
 })();
