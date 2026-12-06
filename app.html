@@ -6,7 +6,7 @@
   TV + mode and whenever the TV holds something this page hasn't seen) → CAL_START → 1D_DPG_DATA → CAL_END
   (always) → read-back verify. Only the TV's current picture mode is written, so the backup and the write are the
   same memory. Nothing uploads from a placeholder: the editor only holds tables loaded from a real source.
-  Live (startCalSession / calWrite / endCalSession) = backup → one CAL_START → writes, each checked against the
+  Continuous upload, "live" in code (startCalSession / calWrite / endCalSession) = backup → one CAL_START → writes, each checked against the
   screen first and read back after → CAL_END on stop, idle limit, pagehide, or on the next connect if left open.
   Runs inside index.html's sandboxed iframe (opaque origin → the TV sees Origin: null; http(s) origins get 1008
   "invalid origin"). The frame has no web storage: `store` mirrors the parent's lgweblut.* keys over postMessage.
@@ -98,8 +98,8 @@
 <section>
   <h2>1 · Connect</h2>
   <div class="try">
-    <button id="practiceBtn" class="try-btn" title="A simulated TV in this page: try everything, including uploads and live, without a TV">Try the Practice TV</button>
-    <span>New here? Start with a simulated TV in this page. Uploads and live editing work, and nothing is sent to a real TV.</span>
+    <button id="practiceBtn" class="try-btn" title="A simulated TV in this page: try everything, including uploads and continuous upload, without a TV">Try the Practice TV</button>
+    <span>New here? Start with a simulated TV in this page. Uploads and continuous upload work, and nothing is sent to a real TV.</span>
   </div>
   <div class="row" id="hostRow">
     <label>TV IP <input id="host" type="text" placeholder="192.168.1.50" autocomplete="off"></label>
@@ -294,7 +294,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=12';
+  s.src = 'editor.js?v=14';
   s.onerror = () => { ed.innerHTML = '<h2>4 · Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }
@@ -462,7 +462,7 @@ async function endLeftoverSession(host) {
   try {
     await request('externalpq/setExternalPqData', calEndBody(), 30000);
     store.remove(CAL_MARK + host);
-    log(`CAL_END sent: a live session (${m.mode || '?'}, ${m.at || '?'}) was left open by an earlier page`);
+    log(`CAL_END sent: a continuous upload session (${m.mode || '?'}, ${m.at || '?'}) was left open by an earlier page`);
     setStatus('Connected. Ended a calibration session an earlier page left open.', 'ok');
   } catch (e) { log(`CAL_END for a leftover session failed: ${e.message}`); }
 }
@@ -604,7 +604,7 @@ async function uploadRows(rows, opts = {}) {
   if (!canWrite()) { res.error = 'writing to a real TV is off (open the page with ?write=1); the Practice TV can always be written'; return res; }
   if (!ws) { res.error = 'not connected'; return res; }
   if (busy) { res.error = 'the TV is busy with another request'; return res; }
-  if (cal.open) { res.error = 'live is on (calibration session open): end it first'; return res; }
+  if (cal.open) { res.error = 'continuous upload is on (calibration session open): stop it first'; return res; }
   let body;
   try { body = upload1DBody(rows); } catch (e) { res.error = `table not valid: ${e.message}`; return res; }
   res.data = body.data;
@@ -771,7 +771,7 @@ async function startCalSession(opts = {}) {
     res.backup = backup;
     log(`backup taken (${mode}, ${backup.at})`);
     const verdict = opts.check ? await opts.check(backup) : true;
-    if (verdict !== true) { res.aborted = String(verdict || 'stopped'); log(`live stopped before CAL_START: ${res.aborted}`); return res; }
+    if (verdict !== true) { res.aborted = String(verdict || 'stopped'); log(`continuous upload stopped before CAL_START: ${res.aborted}`); return res; }
     markCal(mode); calSent = true;
     await request('externalpq/setExternalPqData', calStartBody(picMode), 30000);
     Object.assign(cal, { open: true, mode, picMode, modeSource: source, expect: bytesOf(backup.data), startedAt: Date.now(), lastActivity: Date.now(), writing: false });
@@ -780,7 +780,7 @@ async function startCalSession(opts = {}) {
     res.ok = true;
     emit('cal', calInfo());
   } catch (e) {
-    res.error = e.message; log(`live start failed: ${e.message}`);
+    res.error = e.message; log(`continuous upload start failed: ${e.message}`);
     if (calSent) {   // CAL_START went out but wasn't answered: end it (on its own CAL_END changes nothing)
       try { await request('externalpq/setExternalPqData', calEndBody(), 30000); log('CAL_END sent'); clearCalMark(); } catch (e2) { log(`CAL_END failed: ${e2.message}`); }
     }
@@ -805,15 +805,15 @@ async function calWrite(rows, opts = {}) {
   try {
     if (cal.modeSource === 'tv') {
       const now = await currentPictureMode();
-      if (now !== cal.mode) { stop = res.aborted = `the TV switched to ${modeName(now)} (live writes to ${modeName(cal.mode)})`; return res; }
+      if (now !== cal.mode) { stop = res.aborted = `the TV switched to ${modeName(now)} (continuous upload writes to ${modeName(cal.mode)})`; return res; }
     }
     const screen = bytesOf(await readData());
     if (screen !== cal.expect) {
-      stop = res.aborted = `the TV isn't showing what live last wrote: the picture mode changed, or something else changed the LUT. Nothing was written (it would have gone to ${modeName(cal.mode)})`;
+      stop = res.aborted = `the TV isn't showing what continuous upload last wrote: the picture mode changed, or something else changed the LUT. Nothing was written (it would have gone to ${modeName(cal.mode)})`;
       return res;
     }
     await request('externalpq/setExternalPqData', body, 15000);
-    log(`1D_DPG_DATA sent (${opts.label || 'live'})`);
+    log(`1D_DPG_DATA sent (${opts.label || 'continuous upload'})`);
     res.ok = true;
     const t0 = performance.now();
     while (true) {
@@ -828,7 +828,7 @@ async function calWrite(rows, opts = {}) {
     }
     if (res.verified) log(`read-back matches (${Math.round(performance.now() - t0)} ms)`);
   } catch (e) {
-    res.error = e.message; stop = `write failed: ${e.message}`; log(`live write failed: ${e.message}`);
+    res.error = e.message; stop = `write failed: ${e.message}`; log(`continuous upload write failed: ${e.message}`);
   } finally {
     cal.writing = false; cal.lastActivity = Date.now(); setBusy(false);
     if (stop) { res.endedSession = true; await endCalSession(stop); }

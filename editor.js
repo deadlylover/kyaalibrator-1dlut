@@ -8,11 +8,11 @@
 //     to test). The strip under the chart shows each 8-bit level (or 10-bit code) at the row it reads and its output
 //     step: ≤ 0 means two levels merged (posterisation). Picking a level edits the two rows it reads between,
 //     weighted by distance (raised cosine, feather ≥ 1).
-//   TV: uploads only through LGApp.uploadRows (backup first, CAL_END always, read-back verify). Live is a calibration
+//   TV: uploads only through LGApp.uploadRows (backup first, CAL_END always, read-back verify). Continuous upload (internally "live") is a calibration
 //     session (LGApp.startCalSession / calWrite / endCalSession): backup, one CAL_START (the TV's banner shows once),
 //     then each change is written ~0.15 s after the last one with no banner; every write first checks the screen
 //     still shows what live last wrote (a picture-mode change would send writes to the hidden CAL_START mode). It
-//     ends (CAL_END) on End live, the idle limit, a disconnect, another LUT loaded, or a failed check. Session autosaves to the parent's localStorage (lgweblut.editor.*) and exports to .json.
+//     ends (CAL_END) on Stop, the idle limit, a disconnect, another LUT loaded, or a failed check. Session autosaves to the parent's localStorage (lgweblut.editor.*) and exports to .json.
 (function () {
 'use strict';
 const L = globalThis.LGLUT, E = L && L.edit, App = globalThis.LGApp, host = document.getElementById('editor');
@@ -283,7 +283,7 @@ function build() {
   <h2>4 · Edit &amp; upload</h2>
   <span id="ed-src" class="pill" hidden></span>
   <span id="ed-sync" class="pill" hidden></span>
-  <span id="ed-livepill" class="pill live" hidden>LIVE</span>
+  <span id="ed-livepill" class="pill live" hidden>CONTINUOUS UPLOAD</span>
   <span class="grow"></span>
   <span id="ed-saved" class="muted small"></span>
   <button id="ed-helpbtn" class="small" title="Keyboard shortcuts (?)">Keys ?</button>
@@ -309,13 +309,13 @@ function build() {
       <button id="ed-xsession">Whole session as .json (history, save states, uploads)</button>
     </div></details>
     <span class="grow"></span>
-    <span id="ed-livehint" class="small" hidden title="Live writes every edit to the TV as you make it">see edits live →</span>
+    <span id="ed-livehint" class="small" hidden title="Continuous upload writes every edit to the Practice TV as you make it">see edits as you make them →</span>
     <button id="ed-read" title="Read the TV's 1D LUT for the picture mode on screen">Read TV</button>
     <button id="ed-upload" title="Back up the TV's LUT, then upload the current state once (U)">Upload</button>
-    <button id="ed-live" title="Enter calibration mode once (one TV banner) and write every change as you make it, until you end it">● Live</button>
-    <details class="menu" id="ed-tvmenu"><summary title="A/B flip, live idle limit, CAL_END, backups">TV ▾</summary><div class="menu-body right">
+    <button id="ed-live" title="Enter calibration mode once (one TV banner) and write every change as you make it, until you stop it">● Continuous upload</button>
+    <details class="menu" id="ed-tvmenu"><summary title="A/B flip, continuous upload idle limit, CAL_END, backups">TV ▾</summary><div class="menu-body right">
       <button id="ed-flip" title="Upload the compare state and the current state in turn, to judge them on the TV">A/B flip</button>
-      <label class="small" title="Live ends calibration mode (CAL_END) after this long with no edits, keys or clicks in the page">Live ends after <select id="ed-calidle"></select> idle</label>
+      <label class="small" title="Continuous upload ends calibration mode (CAL_END) after this long with no edits, keys or clicks in the page">Continuous upload stops after <select id="ed-calidle"></select> idle</label>
       <button id="ed-dlbackup">Download last backup (.json)</button>
       <button id="ed-calend" title="Only needed if an upload was interrupted and the TV stayed in calibration mode">Send CAL_END</button>
     </div></details>
@@ -674,7 +674,7 @@ function solo(c) { setPref('channels', c === 'w' ? [1, 1, 1] : [0, 1, 2].map(i =
 function moved(from, what) {
   S.run = null; S.flip = null; S.ver++;
   const a = rootOf(from), b = rootOf(S.hist.current);
-  if (S.live.on && a && b && a.id !== b.id) pauseLive('you moved to a different loaded LUT; arm live again to upload it');
+  if (S.live.on && a && b && a.id !== b.id) pauseLive('you moved to a different loaded LUT; start it again to upload that one');
   const h = S.hist.head, f = S.hist.get(from), nm = n => `${n.name ? `★ ${n.name} — ` : ''}${n.label}`;
   note(what === 'Undo' && f ? `Undid ${f.label}` : what === 'Redo' ? `Redid ${nm(h)}` : `${what}: ${nm(h)}`);
   saveSoon(); scheduleLive(); renderSoon();
@@ -716,9 +716,9 @@ async function saveState(name) {
 function load(words, label, meta = {}) {
   S.run = null; S.flip = null;
   S.hist.add(words, { parent: null, kind: 'load', label, meta });
-  if (S.live.on) pauseLive('a different LUT was loaded; arm live again to upload it');
+  if (S.live.on) pauseLive('a different LUT was loaded; start it again to upload that one');
   if (!S.sel) select({ lo: 0, hi: 0, anchor: 0, code: null }, { reveal: false });
-  after(null, `Loaded ${label}${App.practice && !S.live.on ? '. Press ● Go live (top right): every edit then shows on the Practice TV screen as you make it' : ''}`);
+  after(null, `Loaded ${label}${App.practice && !S.live.on ? '. Press ● Continuous upload to Practice TV (top right): every edit then shows on the simulated screen above the chart as you make it' : ''}`);
 }
 function loadRecord(rec, what) {
   let w;
@@ -823,7 +823,7 @@ function onTVRead(rec, w) {
 }
 App.on('connection', on => { if (!on) pauseLive('the TV disconnected'); renderSoon(); });
 App.on('cal', info => {
-  if (!info.open && S.live.on) { S.live.on = false; clearTimeout(S.live.timer); note(`Live ended: ${info.reason || 'calibration mode closed'}.`, info.reason === 'End live pressed' ? '' : 'bad'); }
+  if (!info.open && S.live.on) { S.live.on = false; clearTimeout(S.live.timer); note(`Continuous upload stopped: ${info.reason || 'calibration mode closed'}.`, info.reason === 'Stop pressed' ? '' : 'bad'); }
   renderSoon();
 });
 let lastTouch = 0;
@@ -895,7 +895,7 @@ async function uploadNode(id, { live = false, flip = false } = {}) {
     S.hist.record('upload', { ...ev, ok: false, aborted: res.aborted ? true : undefined, error: why });
     S.ver++; saveSoon();
     if (live) pauseLive(why);
-    note(`${live ? 'Live paused. ' : ''}${res.aborted ? 'Upload stopped before writing anything' : 'Upload failed'}: ${why}`, 'bad');
+    note(`${live ? 'Continuous upload stopped. ' : ''}${res.aborted ? 'Upload stopped before writing anything' : 'Upload failed'}: ${why}`, 'bad');
     renderSoon();
     return false;
   }
@@ -905,17 +905,17 @@ async function uploadNode(id, { live = false, flip = false } = {}) {
   S.tv = aw ? { words: aw, at: res.after.at, mode: res.after.pictureMode, unverified: false }
     : { words, at: new Date().toISOString(), mode: res.mode, unverified: true };
   S.ver++; saveSoon();
-  if (res.verified) note(`${live ? 'Live: ' : flip ? 'A/B: ' : ''}uploaded and verified → ${res.mode} · ${label}`, 'ok');
+  if (res.verified) note(`${live ? 'Continuous: ' : flip ? 'A/B: ' : ''}uploaded and verified → ${res.mode} · ${label}`, 'ok');
   else {
     if (live) pauseLive(why);
-    note(`${live ? 'Live paused. ' : ''}Uploaded, but ${why}.`, 'bad');
+    note(`${live ? 'Continuous upload stopped. ' : ''}Uploaded, but ${why}.`, 'bad');
   }
   renderSoon();
   return res.verified;
 }
 function uploadCurrent() {
   if (!S.hist.size) return;
-  if (S.live.on) { note('Live is on: changes upload by themselves.'); return; }
+  if (S.live.on) { note('Continuous upload is on: changes upload by themselves.'); return; }
   uploadNode(S.hist.current);
 }
 
@@ -965,11 +965,11 @@ async function toggleLive() {
   App.setCalIdle(S.prefs.calIdle * 60000);
   const res = await App.startCalSession({
     confirm: (mode, source) => {
-      const lines = [`Go live on ${L.pictureModeName(mode)}?`, '',
-        ...(App.practice ? ['This is the Practice TV: nothing reaches a real TV. Live is the best way to try it: edit, and watch the screen above the chart change.', ''] : []),
-        'Live keeps the TV in calibration mode and writes every change as you make it. The TV shows its "calibration start" banner once; after that each change lands in a fraction of a second with no banner.',
-        ...(App.practice ? [''] : [`Live stays in calibration mode until you press End live, or after ${S.prefs.calIdle} min with no activity. If the page closes or crashes, the next connect ends it.`, '']),
-        `Don't change the picture mode while live is on: the TV would keep writing to ${L.pictureModeName(mode)} while showing another mode. Live checks before every write and ends if the screen changed.`, ''];
+      const lines = [App.practice ? `Continuous upload to the Practice TV (${L.pictureModeName(mode)})?` : `Start continuous upload on ${L.pictureModeName(mode)}?`, '',
+        ...(App.practice ? ['Only the simulated TV in this page changes: no real TV is connected and nothing is sent anywhere. Continuous upload is the best way to try it: edit, and watch the simulated screen above the chart change.', ''] : []),
+        'Continuous upload keeps the TV in calibration mode and writes every change as you make it. The TV shows its "calibration start" banner once; after that each change lands in a fraction of a second with no banner.',
+        ...(App.practice ? [''] : [`The TV stays in calibration mode until you press Stop continuous upload, or after ${S.prefs.calIdle} min with no activity. If the page closes or crashes, the next connect ends it.`, '']),
+        `Don't change the picture mode while it is on: the TV would keep writing to ${L.pictureModeName(mode)} while showing another mode. Every write is checked first, and it stops if the screen changed.`, ''];
       if (source === 'chosen') lines.push(`⚠ This TV doesn't report its picture mode; ${mode} is the one picked in section 2. Check the TV is showing it.`, '');
       if (S.tv) {
         const d = E.diffSummary(S.tv.words, cur());
@@ -978,12 +978,12 @@ async function toggleLive() {
       const m = modeOf(S.hist.current);
       if (m && m !== mode) lines.push('', `⚠ This state was loaded from ${m}; the TV is in ${mode}.`);
       if (!App.practice) lines.push('', "The TV's current LUT is read and kept as a backup first.");
-      return askText(lines.join('\n'), { ok: '● Go live' });
+      return askText(lines.join('\n'), { ok: '● Start continuous upload' });
     },
     check: backup => {
       let bw;
       try { bw = E.wordsFromBase64(backup.data); } catch (e) { return `the backup isn't readable (${e.message})`; }
-      if (expect && !E.wordsEqual(bw, expect)) return 'the TV LUT changed since the editor last saw it (it is kept as a backup state): load it or check the current state, then start live again';
+      if (expect && !E.wordsEqual(bw, expect)) return 'the TV LUT changed since the editor last saw it (it is kept as a backup state): load it or check the current state, then start continuous upload again';
       return true;
     },
   });
@@ -992,27 +992,28 @@ async function toggleLive() {
     let backupId = S.hist.find(bw);
     if (backupId === null) {
       backupId = S.hist.add(bw, { parent: null, kind: 'tv', select: false, meta: { mode: res.backup.pictureMode, at: res.backup.at },
-        label: `TV before live · ${L.pictureModeName(res.backup.pictureMode)} · ${when(res.backup.at)}` }).id;
+        label: `TV before continuous upload · ${L.pictureModeName(res.backup.pictureMode)} · ${when(res.backup.at)}` }).id;
     }
     S.tv = { words: bw, at: res.backup.at, mode: res.backup.pictureMode, unverified: false };
     S.live.backup = backupId;
     S.ver++; saveSoon();
   }
-  if (res.cancelled) { note('Live stays off.'); renderSoon(); return; }
-  if (!res.ok) { note(`Live didn't start: ${res.aborted || res.error}`, 'bad'); renderSoon(); return; }
+  if (res.cancelled) { note('Continuous upload stays off.'); renderSoon(); return; }
+  if (!res.ok) { note(`Continuous upload didn't start: ${res.aborted || res.error}`, 'bad'); renderSoon(); return; }
   S.live.on = true; S.live.used = true; S.live.mode = res.mode; S.flip = null;
-  note(`Live: calibration mode is on for ${L.pictureModeName(res.mode)}; every change is written as you make it. End live when you're done.`, 'ok');
+  note(App.practice ? `Continuous upload to the Practice TV (${L.pictureModeName(res.mode)}): every change shows on the simulated screen as you make it. No real TV is involved.`
+    : `Continuous upload: calibration mode is on for ${L.pictureModeName(res.mode)}; every change is written as you make it. Stop it when you're done.`, 'ok');
   scheduleLive(30); renderSoon();
 }
 function pauseLive(reason) {
   if (!S.live.on) return;
   S.live.on = false; clearTimeout(S.live.timer);
-  note(reason ? `Live ended: ${reason}.` : 'Live ended (CAL_END sent).', reason ? 'bad' : '');
-  if (App.cal.open) App.endCalSession(reason || 'End live pressed');
+  note(reason ? `Continuous upload stopped: ${reason}.` : 'Continuous upload stopped (CAL_END sent).', reason ? 'bad' : '');
+  if (App.cal.open) App.endCalSession(reason || 'Stop pressed');
   renderSoon();
 }
 async function flipAB() {
-  if (S.live.on) { note('Turn live off to flip A/B.'); return; }
+  if (S.live.on) { note('Stop continuous upload to flip A/B.'); return; }
   const a = S.hist.current, c = cmpInfo();
   let b = c ? c.id : null;
   if (c && b === null) b = S.hist.add(c.words, { parent: null, kind: 'tv', label: `TV state · ${S.tv && S.tv.mode || ''}`, select: false }).id;
@@ -1438,7 +1439,7 @@ function renderSide() {
     $('ed-ulist').innerHTML = ups.length ? ups.map(e => {
       const n = S.hist.get(e.id), b = e.backup ? S.hist.get(e.backup) : null;
       const st = e.ok ? (e.verified ? '<span class="ub ok">verified</span>' : '<span class="ub warn">not verified</span>') : `<span class="ub bad">${e.aborted ? 'stopped, nothing written' : 'failed'}</span>`;
-      return `<div class="card" data-id="${e.id}" data-backup="${e.backup || ''}">${st} <b>${esc(e.mode || '?')}</b> <span class="muted">· ${esc(when(e.at))}${e.live ? ' · live' : ''}${e.flip ? ' · A/B' : ''}</span>`
+      return `<div class="card" data-id="${e.id}" data-backup="${e.backup || ''}">${st} <b>${esc(e.mode || '?')}</b> <span class="muted">· ${esc(when(e.at))}${e.live ? ' · continuous' : ''}${e.flip ? ' · A/B' : ''}</span>`
         + `<div class="small">${n ? `${n.name ? `★ ${esc(n.name)} · ` : ''}${esc(n.label)}` : '?'}</div>${e.error ? `<div class="small bad">${esc(e.error)}</div>` : ''}`
         + `<div class="row"><button data-act="go" title="Go to the state that was sent">Go to sent</button>${b ? '<button data-act="backup" title="Go to what the TV held just before">Go to backup</button><button data-act="bjson" title="Download that backup as .json">Backup .json</button>' : ''}</div></div>`;
     }).join('') : '<p class="muted small">No uploads in this session yet. Every upload reads the TV\'s LUT first and keeps it as a backup state here.</p>';
@@ -1463,6 +1464,7 @@ function renderTop() {
   const src = $('ed-src'), sync = $('ed-sync');
   src.hidden = sync.hidden = !has;
   $('ed-livepill').hidden = !S.live.on;
+  $('ed-livepill').textContent = App.practice ? 'CONTINUOUS UPLOAD · PRACTICE TV' : 'CONTINUOUS UPLOAD';
   $('ed-saved').textContent = S.saved.error ? 'autosave failed' : S.saved.at ? `autosaved ${when(S.saved.at)}` : '';
   $('ed-saved').className = S.saved.error ? 'bad small' : 'muted small';
   if (!has) { renderStart(); return; }
@@ -1523,7 +1525,9 @@ function renderBars() {
   $('ed-live').disabled = !conn || (busy && !S.live.on);
   $('ed-live').classList.toggle('live-on', S.live.on);
   $('ed-live').classList.toggle('go-live', pr && !S.live.on);
-  $('ed-live').textContent = S.live.on ? (S.live.busy ? '■ End live (writing…)' : '■ End live') : pr ? '● Go live' : '● Live';
+  $('ed-live').textContent = S.live.on ? `■ Stop continuous upload${S.live.busy ? ' (writing…)' : ''}` : pr ? '● Continuous upload to Practice TV' : '● Continuous upload';
+  $('ed-live').title = pr ? 'Write every change to the simulated Practice TV as you make it (no real TV is involved)'
+    : 'Enter calibration mode once (one TV banner) and write every change as you make it, until you stop it';
   $('ed-livehint').hidden = !(pr && conn && !S.live.on && !S.live.used);
   if (document.activeElement !== $('ed-calidle')) $('ed-calidle').value = S.prefs.calIdle;
   const ci = App.cal;
@@ -1774,7 +1778,7 @@ function wire() {
     const ev = hit.e, n = S.hist.get(ev.id);
     let t = '';
     if (ev.type === 'node') t = `${n.kind === 'load' ? 'Loaded' : n.kind === 'tv' ? 'TV state' : 'Edit'} · ${when(ev.at)}\n${n.name ? `★ ${n.name} · ` : ''}${n.label}`;
-    else if (ev.type === 'upload') t = `Upload ${ev.ok ? (ev.verified ? 'verified' : 'not verified') : ev.aborted ? 'stopped (nothing written)' : 'failed'} → ${ev.mode || '?'} · ${when(ev.at)}${ev.live ? ' · live' : ''}\n${n.name ? `★ ${n.name} · ` : ''}${n.label}${ev.error ? `\n${ev.error}` : ''}`;
+    else if (ev.type === 'upload') t = `Upload ${ev.ok ? (ev.verified ? 'verified' : 'not verified') : ev.aborted ? 'stopped (nothing written)' : 'failed'} → ${ev.mode || '?'} · ${when(ev.at)}${ev.live ? ' · continuous' : ''}\n${n.name ? `★ ${n.name} · ` : ''}${n.label}${ev.error ? `\n${ev.error}` : ''}`;
     else if (ev.type === 'read') t = `TV read (matched a known state) · ${when(ev.at)}\n${n.label}`;
     showTip(tip, esc(t) + (ev.id === S.hist.current ? '\n(current)' : '\nclick to go here'), hit.x, 0, { above: true });
   });
@@ -1938,7 +1942,7 @@ function wire() {
     switch (b.dataset.act) {
       case 'go': jumpTo(id); break;
       case 'cmp': S.cmp = id; S.cmpKey = ''; saveSoon(); note(`Comparing with ★ ${n.name}`); renderSoon(); break;
-      case 'up': if (S.live.on) note('Turn live off first (or go to the state: live uploads it).'); else uploadNode(id); break;
+      case 'up': if (S.live.on) note('Stop continuous upload first (or go to the state: continuous upload sends it).'); else uploadNode(id); break;
       case 'cube': exportCube(id); break;
       case 'json': exportJSON(id); break;
       case 'rename': App.ask({ title: 'Rename save state', input: n.name, ok: 'Rename' }).then(v => { if (v !== null && v.trim()) { S.hist.name(id, v.trim()); S.ver++; saveSoon(); renderSoon(); } }); break;
