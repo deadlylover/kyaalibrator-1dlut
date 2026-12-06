@@ -636,6 +636,7 @@
     return checkWords(w);
   }
 
+  const isLiveOk = e => e.type === 'upload' && e.live && e.ok;
   class History {
     constructor() { this.nodes = new Map(); this.events = []; this.current = null; this.nextId = 1; }
     get(id) { return this.nodes.get(id) || null; }
@@ -658,10 +659,15 @@
       return node;
     }
     // The head may be rewritten in place (a run of nudges on the same rows is one step) while nothing points at it.
+    // A continuous-upload write (a live, ok upload) doesn't pin it as long as nothing else was written or read since:
+    // the run goes on, and the next write updates that same record (see recordLive).
     canAmend(id = this.current) {
       const n = this.get(id);
-      return !!n && n.kind === 'edit' && !n.name && !this.children(id).length && !this.events.some(e => e.type !== 'node' && (e.id === id || e.backup === id));
+      if (!n || n.kind !== 'edit' || n.name || this.children(id).length) return false;
+      const last = this.lastRecord();
+      return !this.events.some(e => e.type !== 'node' && (e.backup === id || (e.id === id && !(e === last && isLiveOk(e)))));
     }
+    lastRecord() { for (let i = this.events.length - 1; i >= 0; i--) if (this.events[i].type !== 'node') return this.events[i]; return null; }
     amend(words, label) {
       if (!this.canAmend()) throw new Error('this state can no longer change');
       checkWords(words);
@@ -709,6 +715,16 @@
     }
     name(id, name) { const n = this.get(id); if (n) n.name = name ? String(name).slice(0, 80) : null; return n; }
     record(type, data = {}) { const e = { type, at: Date.now(), ...data }; this.events.push(e); return e; }
+    // A continuous-upload write: when the last record is an ok live write of the same state in the same session, it is
+    // updated in place (writes counts them) instead of adding one record per keypress.
+    recordLive(data) {
+      const last = this.lastRecord();
+      if (data.ok && last && isLiveOk(last) && last.id === data.id && last.backup === data.backup && last.mode === data.mode) {
+        Object.assign(last, data, { at: Date.now(), writes: (last.writes || 1) + 1, live: true, type: 'upload' });
+        return last;
+      }
+      return this.record('upload', { ...data, live: true });
+    }
     // A state with these words: the head first, then its ancestors, then the newest.
     find(words) {
       for (const id of this.ancestors()) if (wordsEqual(this.get(id).words, words)) return id;

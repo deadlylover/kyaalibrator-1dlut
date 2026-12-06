@@ -245,6 +245,28 @@ test('history: a run amends the head; a run back to zero drops it; uploads pin a
   assert.throws(() => h.amend(base));
 });
 
+test('history: continuous writes keep a run amendable and share one record until something else is written', () => {
+  const h = new L.History(), base = unity();
+  h.add(base, { kind: 'load' });
+  const n = h.add(E.nudge(base, { lo: 9, amount: 1 }).words, { label: '+1' });
+  h.recordLive({ id: n.id, backup: 1, mode: 'expert2', ok: true, verified: true });
+  assert.ok(h.canAmend());
+  h.amend(E.nudge(base, { lo: 9, amount: 2 }).words, '+2');
+  const e = h.recordLive({ id: n.id, backup: 1, mode: 'expert2', ok: true, verified: true });
+  assert.strictEqual(h.events.filter(x => x.type === 'upload').length, 1);
+  assert.strictEqual(e.writes, 2);
+  const m = h.add(E.nudge(h.words(), { lo: 20, amount: 1 }).words);   // another run: its own record
+  h.recordLive({ id: m.id, backup: 1, mode: 'expert2', ok: true, verified: true });
+  assert.strictEqual(h.events.filter(x => x.type === 'upload').length, 2);
+  assert.ok(h.jump(n.id) && !h.canAmend());   // n has a child now, and m was written after it
+  h.jump(m.id);
+  h.record('upload', { id: m.id, ok: true, verified: true });   // a normal upload pins it
+  assert.ok(!h.canAmend());
+  const f = h.add(E.nudge(h.words(), { lo: 30, amount: 1 }).words);
+  h.recordLive({ id: f.id, backup: 1, mode: 'expert2', ok: false, error: 'x' });   // a failed write pins it too
+  assert.ok(!h.canAmend());
+});
+
 test('history: serialize round trip with whole and diff states; compact keeps what matters', () => {
   const h = new L.History();
   let w = unity();

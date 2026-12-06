@@ -947,11 +947,11 @@ async function liveWrite(id) {
   S.uploading = null;
   const ev = { id, backup: S.live.backup, mode: res.mode, live: true };
   if (!res.ok) {
-    S.hist.record('upload', { ...ev, ok: false, aborted: res.aborted ? true : undefined, error: res.aborted || res.error });
+    S.hist.recordLive({ ...ev, ok: false, aborted: res.aborted ? true : undefined, error: res.aborted || res.error });
     S.ver++; saveSoon(); renderSoon();
     return false;   // the session has ended; the 'cal' event says why
   }
-  S.hist.record('upload', { ...ev, ok: true, verified: res.verified, error: res.verified ? undefined : res.error });
+  S.hist.recordLive({ ...ev, ok: true, verified: res.verified, error: res.verified ? undefined : res.error });
   S.tv = { words, at: new Date().toISOString(), mode: res.mode, unverified: !res.verified };
   S.ver++; saveSoon(); renderSoon();
   return res.verified;
@@ -1272,10 +1272,19 @@ function drawStrip() {
   g.restore();
 }
 
+// The latest ok continuous-upload write of each state: id → event (with .writes, how many writes it stands for).
+function liveWrites() {
+  const m = new Map();
+  for (const e of S.hist.events) if (e.type === 'upload' && e.live && e.ok) m.set(e.id, e);
+  return m;
+}
 function drawTimeline() {
   const cv = $('ed-timeline'), { g, w, h } = fitCanvas(cv), th = theme();
   g.clearRect(0, 0, w, h);
-  const ev = S.hist.events, n = ev.length, anc = S.hist.ancestors(), x0 = 70;
+  // Slots: every event except ok continuous writes, which show as a green band under the state they wrote.
+  const ev = S.hist.events, anc = S.hist.ancestors(), x0 = 70, live = liveWrites(), slots = [];
+  ev.forEach((e, i) => { if (!(e.type === 'upload' && e.live && e.ok)) slots.push(i); });
+  const n = slots.length; S.tl.n = n;
   g.fillStyle = th.muted; g.font = '11px -apple-system, BlinkMacSystemFont, sans-serif'; g.textBaseline = 'middle'; g.textAlign = 'left';
   g.fillText('Timeline', 8, h / 2);
   const gap = Math.max(7, Math.min(18, (w - x0 - 16) / Math.max(n, 1))), fit = Math.max(1, Math.floor((w - x0 - 16) / gap));
@@ -1285,11 +1294,16 @@ function drawTimeline() {
   g.strokeStyle = th.line; g.lineWidth = 1; g.beginPath(); g.moveTo(x0 - 4, y); g.lineTo(w - 8, y); g.stroke();
   if (S.tl.off > 0) { g.fillStyle = th.muted; g.fillText(`‹ ${S.tl.off}`, x0 - 30, y); }
   S.tl.layout = [];
-  for (let i = S.tl.off; i < n && i < S.tl.off + fit; i++) {
-    const e = ev[i], node = S.hist.get(e.id);
+  for (let k = S.tl.off; k < n && k < S.tl.off + fit; k++) {
+    const i = slots[k], e = ev[i], node = S.hist.get(e.id);
     if (!node) continue;
-    const x = x0 + (i - S.tl.off + 0.5) * gap;
+    const x = x0 + (k - S.tl.off + 0.5) * gap;
     g.globalAlpha = anc.has(e.id) ? 1 : 0.32;
+    if (e.type === 'node' && live.has(e.id)) {   // written by continuous upload: a band joining neighbours that were too
+      const lw = live.get(e.id);
+      g.fillStyle = lw.verified ? th.ok : th.amber;
+      g.fillRect(x - gap / 2, y + 6, gap, 3);
+    }
     if (e.type === 'node') {
       if (node.kind === 'load') { g.fillStyle = th.blue; g.fillRect(x - 4.5, y - 4.5, 9, 9); }
       else if (node.kind === 'tv') { g.fillStyle = th.purple; g.beginPath(); g.moveTo(x, y - 5.5); g.lineTo(x + 5.5, y); g.lineTo(x, y + 5.5); g.lineTo(x - 5.5, y); g.closePath(); g.fill(); }
@@ -1439,7 +1453,7 @@ function renderSide() {
     $('ed-ulist').innerHTML = ups.length ? ups.map(e => {
       const n = S.hist.get(e.id), b = e.backup ? S.hist.get(e.backup) : null;
       const st = e.ok ? (e.verified ? '<span class="ub ok">verified</span>' : '<span class="ub warn">not verified</span>') : `<span class="ub bad">${e.aborted ? 'stopped, nothing written' : 'failed'}</span>`;
-      return `<div class="card" data-id="${e.id}" data-backup="${e.backup || ''}">${st} <b>${esc(e.mode || '?')}</b> <span class="muted">· ${esc(when(e.at))}${e.live ? ' · continuous' : ''}${e.flip ? ' · A/B' : ''}</span>`
+      return `<div class="card" data-id="${e.id}" data-backup="${e.backup || ''}">${st} <b>${esc(e.mode || '?')}</b> <span class="muted">· ${esc(when(e.at))}${e.live ? ` · continuous${e.writes > 1 ? ` (${e.writes} writes)` : ''}` : ''}${e.flip ? ' · A/B' : ''}</span>`
         + `<div class="small">${n ? `${n.name ? `★ ${esc(n.name)} · ` : ''}${esc(n.label)}` : '?'}</div>${e.error ? `<div class="small bad">${esc(e.error)}</div>` : ''}`
         + `<div class="row"><button data-act="go" title="Go to the state that was sent">Go to sent</button>${b ? '<button data-act="backup" title="Go to what the TV held just before">Go to backup</button><button data-act="bjson" title="Download that backup as .json">Backup .json</button>' : ''}</div></div>`;
     }).join('') : '<p class="muted small">No uploads in this session yet. Every upload reads the TV\'s LUT first and keeps it as a backup state here.</p>';
@@ -1777,7 +1791,11 @@ function wire() {
     if (!hit) { tip.hidden = true; return; }
     const ev = hit.e, n = S.hist.get(ev.id);
     let t = '';
-    if (ev.type === 'node') t = `${n.kind === 'load' ? 'Loaded' : n.kind === 'tv' ? 'TV state' : 'Edit'} · ${when(ev.at)}\n${n.name ? `★ ${n.name} · ` : ''}${n.label}`;
+    if (ev.type === 'node') {
+      const lw = liveWrites().get(ev.id);
+      t = `${n.kind === 'load' ? 'Loaded' : n.kind === 'tv' ? 'TV state' : 'Edit'} · ${when(ev.at)}\n${n.name ? `★ ${n.name} · ` : ''}${n.label}`
+        + (lw ? `\nContinuous upload → ${lw.mode || '?'} · ${lw.verified ? 'verified' : 'not verified'} · ${when(lw.at)}${lw.writes > 1 ? ` (${lw.writes} writes)` : ''}` : '');
+    }
     else if (ev.type === 'upload') t = `Upload ${ev.ok ? (ev.verified ? 'verified' : 'not verified') : ev.aborted ? 'stopped (nothing written)' : 'failed'} → ${ev.mode || '?'} · ${when(ev.at)}${ev.live ? ' · continuous' : ''}\n${n.name ? `★ ${n.name} · ` : ''}${n.label}${ev.error ? `\n${ev.error}` : ''}`;
     else if (ev.type === 'read') t = `TV read (matched a known state) · ${when(ev.at)}\n${n.label}`;
     showTip(tip, esc(t) + (ev.id === S.hist.current ? '\n(current)' : '\nclick to go here'), hit.x, 0, { above: true });
@@ -1789,7 +1807,7 @@ function wire() {
     if (!d) return;
     e.preventDefault();
     S.tl.off += Math.sign(d) * Math.max(1, Math.round(Math.abs(d) / 20));
-    S.tl.follow = S.tl.off + 1 >= S.hist.events.length - Math.floor(($('ed-timeline').clientWidth - 86) / 7);
+    S.tl.follow = S.tl.off + 1 >= (S.tl.n || 0) - Math.floor(($('ed-timeline').clientWidth - 86) / 7);
     renderSoon();
   }, { passive: false });
 
