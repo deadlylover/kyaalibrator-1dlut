@@ -8,9 +8,11 @@
 //     to test). The strip under the chart shows each 8-bit level (or 10-bit code) at the row it reads and its output
 //     step: ≤ 0 means two levels merged (posterisation). Picking a level edits the two rows it reads between,
 //     weighted by distance (raised cosine, feather ≥ 1).
-//   TV: only through LGApp.uploadRows (backup first, CAL_END always, read-back verify). Live re-uploads ~0.4 s after
-//     the last change and pauses if the TV changed outside the editor, the picture mode changed, or another LUT was
-//     loaded. Session autosaves to the parent's localStorage (lgweblut.editor.*) and exports to .json.
+//   TV: uploads only through LGApp.uploadRows (backup first, CAL_END always, read-back verify). Live is a calibration
+//     session (LGApp.startCalSession / calWrite / endCalSession): backup, one CAL_START (the TV's banner shows once),
+//     then each change is written ~0.15 s after the last one with no banner; every write first checks the screen
+//     still shows what live last wrote (a picture-mode change would send writes to the hidden CAL_START mode). It
+//     ends (CAL_END) on End live, the idle limit, a disconnect, another LUT loaded, or a failed check. Session autosaves to the parent's localStorage (lgweblut.editor.*) and exports to .json.
 (function () {
 'use strict';
 const L = globalThis.LGLUT, E = L && L.edit, App = globalThis.LGApp, host = document.getElementById('editor');
@@ -74,7 +76,9 @@ const MAPS = {
 const DEFAULT_PREFS = {
   mode: 'delta', units: 'words', step: 'w1', feather: 0, channels: [1, 1, 1], show: [1, 1, 1], tool: 'select',
   view: { x0: -0.5, x1: 160 }, mapping: 'full', custom: { blackCode: 0, whiteCode: 1023, whiteRow: 940 }, bits: 8, tab: 'history',
+  calIdle: 5,
 };
+const CAL_IDLE = [2, 5, 10, 20, 30];   // minutes without activity before live ends calibration mode
 
 // ---------------------------------------------------------------- small helpers
 
@@ -120,7 +124,7 @@ const S = {
   stroke: null,              // a pointer gesture in progress
   hover: null, space: false,
   prefs: clone(DEFAULT_PREFS), map: null,
-  live: { on: false, busy: false, again: false, timer: 0, mode: null },
+  live: { on: false, busy: false, again: false, timer: 0, mode: null, backup: null },
   flip: null,                // { a, b, showing }
   uploading: null,
   ver: 0, an: null, anVer: -1,
@@ -298,9 +302,11 @@ function build() {
     <span class="grow"></span>
     <button id="ed-read" title="Read the TV's 1D LUT for the picture mode on screen">Read TV</button>
     <button id="ed-upload" class="primary" title="Back up the TV's LUT, then upload the current state (U)">Back up, then upload</button>
-    <button id="ed-live" title="Upload every change automatically, about half a second after you stop">● Live</button>
+    <button id="ed-live" title="Advanced: enter calibration mode once (one TV banner) and write every change as you make it, until you end it">● Live</button>
+    <label class="small muted" title="Live ends calibration mode (CAL_END) after this long with no edits, keys or clicks in the page">idle limit <select id="ed-calidle"></select></label>
     <button id="ed-flip" title="Upload the compare state and the current state in turn, to judge them on the TV">A/B flip</button>
   </div>
+  <div id="ed-calbar" class="ed-msg" hidden><span id="ed-calstate"></span> <button id="ed-calkeep" class="small" hidden>Keep going</button></div>
   <div id="ed-msg" class="ed-msg"></div>
   <div class="ed-views">
     <span class="seg" id="ed-viewbtns"></span>
@@ -450,6 +456,7 @@ function sanitizePrefs(p) {
   if (!p.custom || typeof p.custom !== 'object') p.custom = d.custom;
   p.bits = p.bits === 10 ? 10 : 8;
   if (!['history', 'states', 'uploads', 'session'].includes(p.tab)) p.tab = d.tab;
+  if (!CAL_IDLE.includes(p.calIdle)) p.calIdle = d.calIdle;
   return p;
 }
 function loadPrefs() {
@@ -780,6 +787,12 @@ function onTVRead(rec, w) {
   renderSoon();
 }
 App.on('connection', on => { if (!on) pauseLive('the TV disconnected'); renderSoon(); });
+App.on('cal', info => {
+  if (!info.open && S.live.on) { S.live.on = false; clearTimeout(S.live.timer); note(`Live ended: ${info.reason || 'calibration mode closed'}.`, info.reason === 'End live pressed' ? '' : 'bad'); }
+  renderSoon();
+});
+let lastTouch = 0;
+function touchLive() { if (S.live.on && Date.now() - lastTouch > 1000) { lastTouch = Date.now(); App.touchCal(); } }
 App.on('busy', b => { renderSoon(); if (!b && S.live.again) scheduleLive(100); });
 App.on('storage-error', e => {
   if (e && e.key === KEY_SESSION) {
@@ -871,8 +884,9 @@ function uploadCurrent() {
   uploadNode(S.hist.current);
 }
 
-function scheduleLive(delay = 400) {
+function scheduleLive(delay = 150) {
   if (!S.live.on) return;
+  touchLive();
   clearTimeout(S.live.timer);
   S.live.timer = setTimeout(liveTick, delay);
 }
@@ -882,32 +896,83 @@ async function liveTick() {
   const id = S.hist.current, w = S.hist.words(id);
   if (!w || (S.tv && !S.tv.unverified && E.wordsEqual(w, S.tv.words))) { renderSoon(); return; }
   S.live.busy = true; S.live.again = false; renderSoon();
-  try { await uploadNode(id, { live: true }); }
+  try { await liveWrite(id); }
   finally { S.live.busy = false; }
-  if (S.live.on && (S.live.again || S.hist.current !== id)) scheduleLive(120);
+  if (S.live.on && (S.live.again || S.hist.current !== id)) scheduleLive(30);
   renderSoon();
+}
+// One write inside the calibration session (no backup read, no CAL_START: those happened when live started).
+async function liveWrite(id) {
+  const node = S.hist.get(id);
+  if (!node) return false;
+  const words = node.words.slice(), rows = E.rowsFromWords(words), data = E.wordsToBase64(words);
+  if (L.upload1DBody(rows).data !== data) { pauseLive('internal check failed: the encoded table differs from the editor state; nothing was sent'); return false; }
+  S.uploading = id; renderSoon();
+  const res = await App.calWrite(rows, { label: node.name || node.label });
+  S.uploading = null;
+  const ev = { id, backup: S.live.backup, mode: res.mode, live: true };
+  if (!res.ok) {
+    S.hist.record('upload', { ...ev, ok: false, aborted: res.aborted ? true : undefined, error: res.aborted || res.error });
+    S.ver++; saveSoon(); renderSoon();
+    return false;   // the session has ended; the 'cal' event says why
+  }
+  S.hist.record('upload', { ...ev, ok: true, verified: res.verified, error: res.verified ? undefined : res.error });
+  S.tv = { words, at: new Date().toISOString(), mode: res.mode, unverified: !res.verified };
+  S.ver++; saveSoon(); renderSoon();
+  return res.verified;
 }
 async function toggleLive() {
   if (S.live.on) { pauseLive(null); return; }
   if (!S.hist.size) return;
-  const rec = await readTVNow();
-  if (!rec) return;
-  const mode = rec.pictureMode;
-  if (!L.calPictureMode(mode)) { note(`Picture mode "${L.pictureModeName(mode)}" can't be calibrated; live stays off.`, 'bad'); return; }
-  const d = E.diffSummary(S.tv.words, cur()), lines = [`Live upload to the ${L.pictureModeName(mode)} 1D LUT?`, '',
-    'Every change uploads about half a second after you stop. Each upload backs up first; live pauses if the TV changes outside the editor, the picture mode changes, or you load or jump to another LUT.', ''];
-  lines.push(d.rows ? `The current state differs from the TV in ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)}${peakText(d)}): it uploads right away.` : 'The current state matches the TV.');
-  const m = modeOf(S.hist.current);
-  if (m && m !== mode) lines.push('', `⚠ This state was loaded from ${m}; the TV is in ${mode}.`);
-  if (!confirm(lines.join('\n'))) { note('Live stays off.'); return; }
-  S.live.on = true; S.live.mode = mode; S.flip = null;
-  note(`Live: every change uploads to ${mode}.`, 'ok');
+  if (!App.connected) { note('Connect to the TV first (section 1).', 'bad'); return; }
+  if (App.busy) { note('The TV is busy; try again in a moment.'); return; }
+  const expect = S.tv ? S.tv.words : null;
+  App.setCalIdle(S.prefs.calIdle * 60000);
+  const res = await App.startCalSession({
+    confirm: (mode, source) => {
+      const lines = [`Live: keep the ${L.pictureModeName(mode)} 1D LUT in calibration mode and write every change as you make it?`, '',
+        'The TV shows its "calibration start" banner once. After that each change is written in a fraction of a second with no banner.',
+        `Live stays in calibration mode until you press End live, or after ${S.prefs.calIdle} min with no activity. If the page closes or crashes, the next connect ends it.`, '',
+        `Don't change the picture mode while live is on: the TV would keep writing to ${L.pictureModeName(mode)} while showing another mode. Live checks before every write and ends if the screen changed.`, ''];
+      if (source === 'chosen') lines.push(`⚠ This TV doesn't report its picture mode; ${mode} is the one picked in section 2. Check the TV is showing it.`, '');
+      if (S.tv) {
+        const d = E.diffSummary(S.tv.words, cur());
+        lines.push(d.rows ? `The current state differs from the TV in ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)}${peakText(d)}): it is written right away.` : 'The current state matches the TV.');
+      } else lines.push("The editor hasn't seen the TV's LUT yet; the current state is written right away.");
+      const m = modeOf(S.hist.current);
+      if (m && m !== mode) lines.push('', `⚠ This state was loaded from ${m}; the TV is in ${mode}.`);
+      lines.push('', "The TV's current LUT is read and kept as a backup first.");
+      return confirm(lines.join('\n'));
+    },
+    check: backup => {
+      let bw;
+      try { bw = E.wordsFromBase64(backup.data); } catch (e) { return `the backup isn't readable (${e.message})`; }
+      if (expect && !E.wordsEqual(bw, expect)) return 'the TV LUT changed since the editor last saw it (it is kept as a backup state): load it or check the current state, then start live again';
+      return true;
+    },
+  });
+  const bw = res.backup ? tvWords(res.backup.data) : null;
+  if (bw) {
+    let backupId = S.hist.find(bw);
+    if (backupId === null) {
+      backupId = S.hist.add(bw, { parent: null, kind: 'tv', select: false, meta: { mode: res.backup.pictureMode, at: res.backup.at },
+        label: `TV before live · ${L.pictureModeName(res.backup.pictureMode)} · ${when(res.backup.at)}` }).id;
+    }
+    S.tv = { words: bw, at: res.backup.at, mode: res.backup.pictureMode, unverified: false };
+    S.live.backup = backupId;
+    S.ver++; saveSoon();
+  }
+  if (res.cancelled) { note('Live stays off.'); renderSoon(); return; }
+  if (!res.ok) { note(`Live didn't start: ${res.aborted || res.error}`, 'bad'); renderSoon(); return; }
+  S.live.on = true; S.live.mode = res.mode; S.flip = null;
+  note(`Live: calibration mode is on for ${L.pictureModeName(res.mode)}; every change is written as you make it. End live when you're done.`, 'ok');
   scheduleLive(30); renderSoon();
 }
 function pauseLive(reason) {
   if (!S.live.on) return;
   S.live.on = false; clearTimeout(S.live.timer);
-  note(reason ? `Live paused: ${reason}.` : 'Live off.', reason ? 'bad' : '');
+  note(reason ? `Live ended: ${reason}.` : 'Live ended (CAL_END sent).', reason ? 'bad' : '');
+  if (App.cal.open) App.endCalSession(reason || 'End live pressed');
   renderSoon();
 }
 async function flipAB() {
@@ -1404,7 +1469,16 @@ function renderBars() {
   $('ed-upload').disabled = !conn || busy || S.live.on;
   $('ed-live').disabled = !conn || (busy && !S.live.on);
   $('ed-live').classList.toggle('live-on', S.live.on);
-  $('ed-live').textContent = S.live.on ? (S.live.busy ? '● Live: uploading…' : '● Live: on') : '● Live';
+  $('ed-live').textContent = S.live.on ? (S.live.busy ? '■ End live (writing…)' : '■ End live') : '● Live';
+  if (document.activeElement !== $('ed-calidle')) $('ed-calidle').value = S.prefs.calIdle;
+  const ci = App.cal;
+  $('ed-calbar').hidden = !S.live.on;
+  if (S.live.on && ci.open) {
+    const s = Math.ceil(ci.endsIn / 1000), mmss = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`, warn = ci.endsIn <= ci.warnMs;
+    $('ed-calstate').textContent = `Calibration mode on · ${L.pictureModeName(ci.mode)} · ${warn ? `ending in ${mmss} (no activity)` : `ends after ${mmss} with no activity`}`;
+    $('ed-calbar').className = `ed-msg ${warn ? 'bad' : ''}`;
+    $('ed-calkeep').hidden = !warn;
+  }
   $('ed-flip').disabled = !conn || busy || S.live.on;
   $('ed-flip').textContent = S.flip && S.flip.showing ? `A/B flip (TV shows ${S.flip.showing.toUpperCase()})` : 'A/B flip';
   $('ed-tvbar').classList.toggle('live', S.live.on);
@@ -1770,6 +1844,10 @@ function wire() {
   $('ed-read').onclick = () => readTVNow();
   $('ed-upload').onclick = uploadCurrent;
   $('ed-live').onclick = toggleLive;
+  $('ed-calidle').innerHTML = CAL_IDLE.map(m => `<option value="${m}">${m} min</option>`).join('');
+  $('ed-calidle').onchange = e => { setPref('calIdle', +e.target.value); App.setCalIdle(S.prefs.calIdle * 60000); };
+  $('ed-calkeep').onclick = () => { lastTouch = 0; touchLive(); };
+  for (const t of ['keydown', 'pointerdown', 'wheel']) document.addEventListener(t, touchLive, { passive: true, capture: true });
   $('ed-flip').onclick = flipAB;
 
   // menus
