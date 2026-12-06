@@ -20,6 +20,7 @@
 <style>
   :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6e6e73; --bg: #fff; --card: #f5f5f7; --line: #d2d2d7; --accent: #0071e3; --bad: #c4291c; --ok: #1a7f37; --try: #d9480f; }
   @media (prefers-color-scheme: dark) { :root { --fg: #f5f5f7; --muted: #a1a1a6; --bg: #111; --card: #1c1c1e; --line: #3a3a3c; --accent: #4ea1ff; --bad: #ff6b5e; --ok: #4cc764; --try: #e8590c; } }
+  [hidden] { display: none !important; }
   body { font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); max-width: 880px; margin: 24px auto; padding: 0 16px; }
   h1 { font-size: 20px; margin: 0 0 4px; }
   .sub { color: var(--muted); margin: 0 0 20px; }
@@ -52,6 +53,41 @@
   button.try-btn { background: var(--try); border-color: var(--try); color: #fff; font-weight: 600; font-size: 15px; padding: 7px 16px; border-radius: 8px; }
   button.try-btn:hover:not(:disabled) { filter: brightness(1.08); }
   #practice { margin-top: 10px; } #practice .pr-ctl { margin: 6px 0; } #practice canvas { height: 210px; }
+  /* Connected with the editor open: sections 1–3 fold into one slim bar (the editor has Read, Export and backups). */
+  body.compact { margin-top: 10px; }
+  body.compact h1 { display: inline-block; font-size: 15px; margin: 0 14px 0 0; vertical-align: middle; }
+  body.compact .sub, body.compact .top h2, body.compact .try, body.compact #certHelp, body.compact #hostRow > label,
+  body.compact #connect, body.compact #forget, body.compact #gamutStatus.muted, body.compact #readSec { display: none !important; }
+  body.compact .top { display: flex !important; flex-wrap: wrap; align-items: center; gap: 4px 16px; background: var(--card);
+    border: 1px solid var(--line); border-radius: 10px; padding: 6px 12px; margin: 8px 0 10px; }
+  body.compact .top > section { background: none; border: 0; padding: 0; margin: 0 !important; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+  body.compact #status { margin: 0; order: -1; }
+  body.compact .top > section:has(#info) { flex: 1 1 auto; } body.compact #practiceHome { flex: 1 1 100%; }
+  body.compact #hostRow { order: 2; }
+  body.compact #info, body.compact #info tbody, body.compact #info tr { display: inline-flex; gap: 4px; }
+  body.compact #info { gap: 14px; font-size: 13px; } body.compact #info th { padding: 0 2px 0 0; } body.compact #info td { padding: 0; }
+  body.compact #gamutRow, body.compact #modePick { margin: 0; } body.compact #modePick .muted { display: none; }
+  body.compact button { padding: 3px 10px; }
+  /* Pop-up menus (also used by the Practice TV controls, which live outside the editor while no LUT is loaded). */
+  details.menu { position: relative; display: inline-block; }
+  details.menu > summary { list-style: none; cursor: pointer; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); user-select: none; white-space: nowrap; }
+  details.menu > summary::-webkit-details-marker { display: none; }
+  details.menu[open] > summary { border-color: var(--accent); }
+  details.menu > .menu-body { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; min-width: 280px; background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.3); display: flex; flex-direction: column; gap: 6px; }
+  details.menu > .menu-body.right { left: auto; right: 0; }
+  details.menu > .menu-body label { margin: 0; }
+  /* In-page dialogs (the browser's own confirm/prompt are always light and can't be styled). */
+  dialog#dlg { color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px 14px;
+    width: min(560px, calc(100vw - 40px)); box-shadow: 0 18px 60px rgba(0,0,0,.45); }
+  dialog#dlg::backdrop { background: rgba(0,0,0,.5); }
+  dialog#dlg h3 { margin: 0 0 8px; font-size: 16px; }
+  dialog#dlg .dl-body p { margin: 0 0 8px; }
+  dialog#dlg .dl-body p.warn { color: var(--try); }
+  dialog#dlg .dl-body p.note { color: var(--muted); font-size: 13px; }
+  dialog#dlg input[type=text] { width: 100%; box-sizing: border-box; margin: 4px 0 8px; }
+  dialog#dlg .dl-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+  dialog#dlg button.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
 </style>
 </head>
 <body>
@@ -65,7 +101,7 @@
     <button id="practiceBtn" class="try-btn" title="A simulated TV in this page: try everything, including uploads and live, without a TV">Try the Practice TV</button>
     <span>New here? Start with a simulated TV in this page. Uploads and live editing work, and nothing is sent to a real TV.</span>
   </div>
-  <div class="row">
+  <div class="row" id="hostRow">
     <label>TV IP <input id="host" type="text" placeholder="192.168.1.50" autocomplete="off"></label>
     <button id="connect" class="primary">Connect</button>
     <button id="disconnect" disabled>Disconnect</button>
@@ -94,7 +130,7 @@
     labelled with it, and an upload writes to it. A wrong pick writes another mode's LUT, which has no backup.</span></p>
 </section>
 
-<section>
+<section id="readSec">
   <h2>3 · Read 1D LUT</h2>
   <div class="row">
     <button id="read" class="primary" disabled>Read 1D LUT</button>
@@ -116,6 +152,13 @@
   <details id="logbox"><summary>Log</summary><pre id="log"></pre></details>
 </section>
 
+<dialog id="dlg"><form method="dialog">
+  <h3 id="dlgTitle"></h3>
+  <div class="dl-body" id="dlgBody"></div>
+  <input id="dlgInput" type="text" hidden autocomplete="off">
+  <div class="dl-btns"><button value="cancel" id="dlgCancel">Cancel</button><button value="ok" id="dlgOk" class="primary">OK</button></div>
+</form></dialog>
+
 <script>
   // Show script failures on the page; otherwise a dead script just looks like an unresponsive button.
   window.addEventListener('error', e => {
@@ -127,7 +170,7 @@
 </script>
 <script src="lut.js?v=6"></script>
 <script src="practice-c4.js?v=1"></script>
-<script src="practice.js?v=2"></script>
+<script src="practice.js?v=3"></script>
 <script>
 if (!globalThis.LGLUT) throw new Error('lut.js did not load (stale cache?) — reload the page');
 const { decode1DLUT, cube1DText, upload1DBody, calStartBody, calEndBody, calPictureMode } = globalThis.LGLUT;
@@ -181,6 +224,38 @@ storeReady.then(() => { $('host').value = store.get('lgweblut.host') || '192.168
 // Caret to the end on click so a default like 192.168.1.50 only needs the last digits retyped.
 $('host').addEventListener('focus', e => { const el = e.target; setTimeout(() => el.setSelectionRange(el.value.length, el.value.length)); });
 
+// In-page dialog (follows the page's light / dark theme, unlike confirm / prompt). One at a time; later calls queue.
+//   text: lines separated by blank lines become paragraphs; a paragraph starting with ⚠ is a warning.
+//   input: a string → a text field with that default, resolves the text (or null on cancel); otherwise true / false.
+let dlgChain = Promise.resolve();
+function ask({ title = '', text = '', ok = 'OK', cancel = 'Cancel', input = null, danger = false } = {}) {
+  const run = () => new Promise(resolve => {
+    const d = $('dlg'), inp = $('dlgInput');
+    $('dlgTitle').textContent = title; $('dlgTitle').hidden = !title;
+    $('dlgBody').innerHTML = '';
+    for (const para of String(text).split(/\n\s*\n/)) {
+      if (!para.trim()) continue;
+      const p = document.createElement('p');
+      p.textContent = para.trim();
+      p.style.whiteSpace = 'pre-line';
+      if (/^⚠/.test(para.trim())) p.className = 'warn';
+      $('dlgBody').appendChild(p);
+    }
+    $('dlgOk').textContent = ok; $('dlgOk').className = danger ? 'danger' : 'primary';
+    $('dlgCancel').textContent = cancel; $('dlgCancel').hidden = cancel === null;
+    inp.hidden = input === null; inp.value = input ?? '';
+    d.returnValue = '';
+    d.onclose = () => { d.onclose = null; const yes = d.returnValue === 'ok'; resolve(input === null ? yes : yes ? inp.value : null); };
+    d.showModal();
+    if (input !== null) { inp.focus(); inp.select(); } else $('dlgOk').focus();
+  });
+  const p = dlgChain.then(run, run);
+  dlgChain = p.catch(() => {});
+  return p;
+}
+// Enter in the text field confirms.
+$('dlgInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('dlg').close('ok'); } });
+
 function log(msg) {
   const t = new Date().toLocaleTimeString();
   $('log').textContent += `[${t}] ${msg}\n`;
@@ -196,8 +271,11 @@ function setConnected(on) {
   }
   $('gamutRow').hidden = !canWrite();
   refreshButtons();
+  setCompact();
   emit('connection', on);
 }
+// Sections 1–3 fold into one slim bar while connected with the editor open.
+function setCompact() { document.body.classList.toggle('compact', !!ws && editorLoaded); }
 
 // The Practice TV's screen and controls (section 2; editor.js moves them above its chart while a LUT is loaded), and the editor, which practice opens even without ?write=1.
 let unmountPractice = null;
@@ -212,10 +290,11 @@ function loadEditor() {
   if (editorLoaded) return;
   editorLoaded = true;
   document.body.classList.add('wide');
+  setCompact();
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=11';
+  s.src = 'editor.js?v=12';
   s.onerror = () => { ed.innerHTML = '<h2>4 · Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }
@@ -541,7 +620,7 @@ async function uploadRows(rows, opts = {}) {
       res.mode = settingsMode;
       const picMode = calPictureMode(settingsMode);
       if (!picMode) throw new Error(`picture mode "${modeName(settingsMode)}" can't be calibrated; switch the TV to Filmmaker Mode, ISF Expert, Cinema or Game Optimizer`);
-      if (opts.confirm && !opts.confirm(settingsMode, modeSource)) { res.cancelled = true; return res; }
+      if (opts.confirm && !(await opts.confirm(settingsMode, modeSource))) { res.cancelled = true; return res; }
 
       // 2. Back up. No backup, no upload.
       const backup = await readTV().catch(at('backup read'));
@@ -549,7 +628,7 @@ async function uploadRows(rows, opts = {}) {
       saveBackup(backup);
       res.backup = backup;
       log(`backup taken (${settingsMode}, ${backup.at})`);
-      const verdict = opts.check ? opts.check(backup) : true;
+      const verdict = opts.check ? await opts.check(backup) : true;
       if (verdict !== true) { res.aborted = String(verdict || 'stopped'); log(`upload stopped before CAL_START: ${res.aborted}`); return res; }
 
       // 3. CAL_START → 1D_DPG_DATA → CAL_END. Outside calibration mode the TV answers a 1D write with success but
@@ -685,13 +764,13 @@ async function startCalSession(opts = {}) {
     const picMode = calPictureMode(mode);
     if (!picMode) throw new Error(`picture mode "${modeName(mode)}" can't be calibrated`);
     res.mode = mode;
-    if (opts.confirm && !opts.confirm(mode, source)) { res.cancelled = true; return res; }
+    if (opts.confirm && !(await opts.confirm(mode, source))) { res.cancelled = true; return res; }
     const backup = await readTV();
     if (backup.pictureMode !== mode) throw new Error('picture mode changed during backup; nothing written');
     saveBackup(backup);
     res.backup = backup;
     log(`backup taken (${mode}, ${backup.at})`);
-    const verdict = opts.check ? opts.check(backup) : true;
+    const verdict = opts.check ? await opts.check(backup) : true;
     if (verdict !== true) { res.aborted = String(verdict || 'stopped'); log(`live stopped before CAL_START: ${res.aborted}`); return res; }
     markCal(mode); calSent = true;
     await request('externalpq/setExternalPqData', calStartBody(picMode), 30000);
@@ -845,7 +924,8 @@ refreshButtons();
 
 // The editor (section 4) talks to the TV only through this.
 window.LGApp = {
-  WRITE_ENABLED, store, storeReady, log, download, stampOf,
+  WRITE_ENABLED, store, storeReady, log, download, stampOf, ask,
+  get practice() { return practice; },
   on(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
   get connected() { return !!ws; },
   get busy() { return busy; },

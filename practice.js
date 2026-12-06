@@ -168,17 +168,19 @@ const PATTERNS = [
 // Mount the screen + controls into el. Redraws on every TV change.
 function mount(el) {
   el.innerHTML = `
-    <div class="pr-head"><b>Practice TV screen</b> <span class="muted small">simulated: test pattern → 1D LUT of the mode on screen → the panel</span></div>
     <div class="row pr-ctl">
+      <b title="Simulated: test pattern → the 1D LUT of the mode on screen → the panel">Practice TV</b>
       <label>Pattern <select id="pr-pat">${PATTERNS.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></label>
-      <label title="Brightens the preview so you can see shadow steps on a normal monitor">Preview boost <select id="pr-boost">${[1, 4, 16, 64].map(b => `<option value="${b}">${b}×</option>`).join('')}</select></label>
-      <label title="The measured C4 is a real panel with no corrections: a blue-white and crushed, green-yellow shadows">Panel <select id="pr-panel">${PANELS.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></label>
-      <label title="Like pressing the remote's picture-mode button">Picture mode <select id="pr-mode">${MODES.map(m => `<option value="${m}">${L.pictureModeName(m)}</option>`).join('')}</select></label>
-      <label title="2024 and later TVs refuse to tell apps the picture mode; then section 2 asks you to pick it"><input type="checkbox" id="pr-hide"> TV hides its picture mode</label>
-      <button id="pr-reset" class="small" title="Every mode back to the factory (identity) table">Reset practice TV</button>
+      <label title="Brightens the preview so you can see shadow steps on a normal monitor. It isn't on the &quot;TV&quot;">Boost <select id="pr-boost">${[1, 4, 16, 64].map(b => `<option value="${b}">${b}×</option>`).join('')}</select></label>
+      <label title="Like pressing the remote's picture-mode button">Mode <select id="pr-mode">${MODES.map(m => `<option value="${m}">${L.pictureModeName(m)}</option>`).join('')}</select></label>
+      <details class="menu" id="pr-more"><summary title="Panel, picture-mode reporting, reset">⚙ TV ▾</summary><div class="menu-body">
+        <label title="The measured C4 is a real panel with no corrections: a blue-white and crushed, green-yellow shadows">Panel <select id="pr-panel">${PANELS.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></label>
+        <label title="2024 and later TVs refuse to tell apps the picture mode; then you pick it yourself"><input type="checkbox" id="pr-hide"> TV hides its picture mode (like 2024+ TVs)</label>
+        <button id="pr-reset" class="small" title="Every mode back to the factory (identity) table">Reset practice TV…</button>
+      </div></details>
+      <span id="pr-state" class="muted small"></span>
     </div>
-    <canvas id="pr-screen" width="1600" height="420"></canvas>
-    <p id="pr-state" class="muted small"></p>`;
+    <canvas id="pr-screen" width="1600" height="420"></canvas>`;
   const $ = id => el.querySelector('#' + id), cv = $('pr-screen');
   cv.style.height = '210px'; cv.style.background = '#000';
   $('pr-pat').onchange = () => { const p = PATTERNS.find(x => x.id === $('pr-pat').value); $('pr-boost').value = p.boost; draw(); };
@@ -186,7 +188,14 @@ function mount(el) {
   $('pr-mode').onchange = () => setMode($('pr-mode').value);
   $('pr-panel').onchange = () => setPanel($('pr-panel').value);
   $('pr-hide').onchange = () => setHideMode($('pr-hide').checked);
-  $('pr-reset').onclick = () => { if (confirm('Reset every picture mode of the practice TV to the factory (identity) table?')) reset(); };
+  $('pr-reset').onclick = async () => {
+    $('pr-more').open = false;
+    const ask = globalThis.LGApp && globalThis.LGApp.ask;
+    const yes = ask ? await ask({ title: 'Reset the practice TV?', text: 'Every picture mode goes back to the factory (identity) table.', ok: 'Reset', danger: true })
+      : confirm('Reset every picture mode of the practice TV to the factory (identity) table?');
+    if (yes) reset();
+  };
+  document.addEventListener('click', e => { if ($('pr-more') && !$('pr-more').contains(e.target)) $('pr-more').open = false; });
   $('pr-boost').value = 16;
   const toSig = (y, boost) => Math.min(1, Math.pow(Math.pow(y, 2.4) * boost, 1 / 2.4));
   function draw() {
@@ -214,9 +223,10 @@ function mount(el) {
       g.font = '22px -apple-system, sans-serif'; g.fillText(L.pictureModeName(tv.cal || tv.mode), W / 2, H * 0.51);
     }
     $('pr-mode').value = tv.mode; $('pr-hide').checked = tv.hideMode; $('pr-panel').value = panelNow().id;
-    $('pr-state').textContent = `On screen: ${L.pictureModeName(tv.mode)} · calibration mode ${tv.cal ? `ON (${L.pictureModeName(tv.cal)})` : 'off'} · Color Gamut ${tv.gamut === 'native' ? 'Native' : 'Auto'}`
-      + (tv.cal && tv.cal !== tv.mode ? ` · ⚠ writes go to ${L.pictureModeName(tv.cal)}, which isn't on screen` : '')
-      + ` · preview boost ${boost}× brightens it for your monitor, it isn't on the "TV"`;
+    $('pr-state').textContent = `calibration mode ${tv.cal ? `ON (${L.pictureModeName(tv.cal)})` : 'off'} · gamut ${tv.gamut === 'native' ? 'Native' : 'Auto'}`
+      + (tv.cal && tv.cal !== tv.mode ? ` · ⚠ writes go to ${L.pictureModeName(tv.cal)}, which isn't on screen` : '');
+    $('pr-state').className = tv.cal && tv.cal !== tv.mode ? 'bad small' : 'muted small';
+    $('pr-state').hidden = !tv.cal && tv.gamut !== 'native';   // nothing to say while it is in its normal state
   }
   listeners.add(draw);
   draw();

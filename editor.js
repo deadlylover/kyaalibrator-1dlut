@@ -34,8 +34,9 @@ const STEPS = [
   { id: 'w4', mode: 'words', amount: 4, label: '4 words' },
   { id: 'w8', mode: 'words', amount: 8, label: '8 words' },
   { id: 'w16', mode: 'words', amount: 16, label: '16 words' },
-  { id: 'w32', mode: 'words', amount: 32, label: '32 words ≈ 1 code' },
-  { id: 'w64', mode: 'words', amount: 64, label: '64 words' },
+  { id: 'w32', mode: 'words', amount: 32, label: '1 code (32 words)' },
+  { id: 'w64', mode: 'words', amount: 64, label: '2 codes (64 words)' },
+  { id: 'w128', mode: 'words', amount: 128, label: '4 codes (128 words)' },
   { id: 'p0.1', mode: 'percent', amount: 0.1, label: '0.1 %' },
   { id: 'p0.25', mode: 'percent', amount: 0.25, label: '0.25 %' },
   { id: 'p0.5', mode: 'percent', amount: 0.5, label: '0.5 %' },
@@ -74,9 +75,9 @@ const MAPS = {
   custom: { label: 'Custom…' },
 };
 const DEFAULT_PREFS = {
-  mode: 'delta', units: 'words', step: 'w1', feather: 0, channels: [1, 1, 1], show: [1, 1, 1], tool: 'select',
+  mode: 'delta', units: 'words', step: 'w32', feather: 8, channels: [1, 1, 1], show: [1, 1, 1], tool: 'select',
   view: { x0: -0.5, x1: 160 }, mapping: 'full', custom: { blackCode: 0, whiteCode: 1023, whiteRow: 940 }, bits: 8, tab: 'rows',
-  calIdle: 5,
+  calIdle: 5, v: 2,
 };
 const CAL_IDLE = [2, 5, 10, 20, 30];   // minutes without activity before live ends calibration mode
 
@@ -124,7 +125,7 @@ const S = {
   stroke: null,              // a pointer gesture in progress
   hover: null, space: false,
   prefs: clone(DEFAULT_PREFS), map: null,
-  live: { on: false, busy: false, again: false, timer: 0, mode: null, backup: null },
+  live: { on: false, busy: false, again: false, timer: 0, mode: null, backup: null, used: false },
   flip: null,                // { a, b, showing }
   uploading: null,
   ver: 0, an: null, anVer: -1,
@@ -175,14 +176,23 @@ const CSS = `
 #editor button.live-on { background: var(--bad); border-color: var(--bad); color: #fff; }
 #editor select, #editor input[type=number], #editor input[type=text] { font: inherit; font-size: 12px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
 #editor input[type=number] { width: 64px; }
-#editor #ed-cmp { max-width: 190px; }
+#editor #ed-cmp { max-width: 150px; }
 #editor details.menu { position: relative; display: inline-block; }
 #editor details.menu > summary { list-style: none; cursor: pointer; padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); user-select: none; }
 #editor details.menu > summary::-webkit-details-marker { display: none; }
 #editor details.menu[open] > summary { border-color: var(--accent); }
 #editor .menu-body { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; min-width: 320px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px; box-shadow: 0 8px 28px rgba(0,0,0,.22); display: flex; flex-direction: column; gap: 4px; }
 #editor .menu-body button { text-align: left; }
+#editor .menu-body.right { left: auto; right: 0; }
+#editor .menu-body label { margin: 0; }
 #editor .menu-body .hd { font-size: 11px; color: var(--muted); padding: 6px 4px 0; text-transform: uppercase; letter-spacing: .04em; }
+#editor .ed-bar { gap: 5px; }
+#editor .ed-bar > button, #editor .ed-bar summary { padding: 4px 10px; }
+#editor .ed-bar.live { background: color-mix(in srgb, var(--bad) 10%, transparent); border-radius: 8px; box-shadow: 0 0 0 1px var(--bad); padding: 3px 4px; }
+#editor button.go-live { background: var(--try); border-color: var(--try); color: #fff; font-weight: 600; padding: 5px 14px; animation: ed-pulse 2.2s ease-in-out 3; }
+#editor button.go-live:hover:not(:disabled) { filter: brightness(1.08); }
+@keyframes ed-pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--try) 60%, transparent); } 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--try) 0%, transparent); } }
+#editor #ed-livehint { color: var(--try); font-weight: 600; }
 #editor .ed-msg { min-height: 18px; margin: 2px 0 4px; font-size: 12.5px; color: var(--muted); }
 #editor .ed-msg.ok { color: var(--ok); }
 #editor .ed-msg.bad { color: var(--bad); }
@@ -284,11 +294,11 @@ function build() {
   <p class="muted small" id="ed-startnote"></p>
 </div>
 <div id="ed-main" hidden>
-  <div class="ed-bar">
+  <div class="ed-bar" id="ed-tvbar">
     <details class="menu" id="ed-loadmenu"><summary>Load ▾</summary><div class="menu-body" id="ed-loadbody"></div></details>
-    <button id="ed-undo" title="Undo (⌘Z / Ctrl+Z)">↶ Undo</button>
-    <button id="ed-redo" title="Redo (⇧⌘Z / Ctrl+Y)">↷ Redo</button>
-    <button id="ed-snap" title="Name the current state so it's easy to come back to (⌘S / Ctrl+S)">★ Save state</button>
+    <button id="ed-undo" title="Undo (⌘Z / Ctrl+Z)">↶</button>
+    <button id="ed-redo" title="Redo (⇧⌘Z / Ctrl+Y)">↷</button>
+    <button id="ed-snap" title="Save state: name the current state so it's easy to come back to (⌘S / Ctrl+S)">★ Save</button>
     <span class="sep"></span>
     <span class="seg" id="ed-tools"></span>
     <span class="sep"></span>
@@ -298,15 +308,17 @@ function build() {
       <button id="ed-xjson">Current state as .json (exact words, loads back)</button>
       <button id="ed-xsession">Whole session as .json (history, save states, uploads)</button>
     </div></details>
-  </div>
-  <div class="ed-tv" id="ed-tvbar">
-    <span id="ed-tvstate" class="small"></span>
     <span class="grow"></span>
+    <span id="ed-livehint" class="small" hidden title="Live writes every edit to the TV as you make it">see edits live →</span>
     <button id="ed-read" title="Read the TV's 1D LUT for the picture mode on screen">Read TV</button>
-    <button id="ed-upload" class="primary" title="Back up the TV's LUT, then upload the current state (U)">Back up, then upload</button>
-    <button id="ed-live" title="Advanced: enter calibration mode once (one TV banner) and write every change as you make it, until you end it">● Live</button>
-    <label class="small muted" title="Live ends calibration mode (CAL_END) after this long with no edits, keys or clicks in the page">idle limit <select id="ed-calidle"></select></label>
-    <button id="ed-flip" title="Upload the compare state and the current state in turn, to judge them on the TV">A/B flip</button>
+    <button id="ed-upload" title="Back up the TV's LUT, then upload the current state once (U)">Upload</button>
+    <button id="ed-live" title="Enter calibration mode once (one TV banner) and write every change as you make it, until you end it">● Live</button>
+    <details class="menu" id="ed-tvmenu"><summary title="A/B flip, live idle limit, CAL_END, backups">TV ▾</summary><div class="menu-body right">
+      <button id="ed-flip" title="Upload the compare state and the current state in turn, to judge them on the TV">A/B flip</button>
+      <label class="small" title="Live ends calibration mode (CAL_END) after this long with no edits, keys or clicks in the page">Live ends after <select id="ed-calidle"></select> idle</label>
+      <button id="ed-dlbackup">Download last backup (.json)</button>
+      <button id="ed-calend" title="Only needed if an upload was interrupted and the TV stayed in calibration mode">Send CAL_END</button>
+    </div></details>
   </div>
   <div id="ed-calbar" class="ed-msg" hidden><span id="ed-calstate"></span> <button id="ed-calkeep" class="small" hidden>Keep going</button></div>
   <div id="ed-msg" class="ed-msg"></div>
@@ -320,11 +332,9 @@ function build() {
         <span class="seg" id="ed-viewbtns"></span>
         <button id="ed-zoomin" class="small" title="Zoom in (=)">+</button>
         <button id="ed-zoomout" class="small" title="Zoom out (−)">−</button>
-        <button id="ed-fit" class="small" title="Zoom to the selection (F)">Fit selection</button>
+        <button id="ed-fit" class="small" title="Zoom to the selection (F, or double-click the chart). Pinch or ⌘/⌥ + wheel zooms, ⇧ + wheel or Space-drag pans">Fit</button>
         <span class="legend" id="ed-legend"></span>
         <span id="ed-viewinfo" class="muted small"></span>
-        <span class="grow"></span>
-        <span class="muted small">pinch or ⌘/⌥ + wheel: zoom · ⇧ + wheel or Space-drag: pan</span>
       </div>
       <div class="ed-chartwrap" id="ed-chartwrap">
         <canvas id="ed-chart"></canvas>
@@ -356,20 +366,23 @@ function build() {
         </tbody>
       </table>
       <div class="ed-pad" id="ed-pad">
-        <span class="grp"><button data-ch="w" data-dir="-1" title="All channels down">W−</button><button data-ch="w" data-dir="1" title="All channels up">W+</button></span>
-        <span class="grp"><button data-ch="0" data-dir="-1" class="cR">R−</button><button data-ch="0" data-dir="1" class="cR">R+</button></span>
-        <span class="grp"><button data-ch="1" data-dir="-1" class="cG">G−</button><button data-ch="1" data-dir="1" class="cG">G+</button></span>
-        <span class="grp"><button data-ch="2" data-dir="-1" class="cB">B−</button><button data-ch="2" data-dir="1" class="cB">B+</button></span>
+        <span class="grp"><button data-ch="w" data-dir="-1" title="All channels down one step (⇧-click ×10)">W−</button><button data-ch="w" data-dir="1" title="All channels up one step (⇧-click ×10)">W+</button></span>
+        <span class="grp"><button data-ch="0" data-dir="-1" class="cR" title="⇧-click ×10">R−</button><button data-ch="0" data-dir="1" class="cR" title="⇧-click ×10">R+</button></span>
+        <span class="grp"><button data-ch="1" data-dir="-1" class="cG" title="⇧-click ×10">G−</button><button data-ch="1" data-dir="1" class="cG" title="⇧-click ×10">G+</button></span>
+        <span class="grp"><button data-ch="2" data-dir="-1" class="cB" title="⇧-click ×10">B−</button><button data-ch="2" data-dir="1" class="cB" title="⇧-click ×10">B+</button></span>
       </div>
       <div class="row small">
-        <label>Step <select id="ed-step"></select></label>
-        <label>Feather <input id="ed-feather" type="number" min="0" max="64" step="1"> rows</label>
+        <label title="How far one press moves (⇧ ×10; , and . change it). 1 code = 32 words. Shadow fixes are usually hundreds of words: 1 code with ⇧ gets there in a few presses">Step <select id="ed-step"></select></label>
+        <label title="The change fades out over this many rows each side, so a nudge makes a smooth bump instead of a ledge ([ and ])">Feather <input id="ed-feather" type="number" min="0" max="64" step="1"> rows</label>
+        <span class="grow"></span>
+        <span title="Which channels ↑ ↓ move: W all, or R G B alone">keys <span class="seg ed-chips" id="ed-chips"><button data-c="0" class="cR">R</button><button data-c="1" class="cG">G</button><button data-c="2" class="cB">B</button></span></span>
       </div>
-      <div class="row small">↑ ↓ keys move <span class="seg ed-chips" id="ed-chips"><button data-c="0" class="cR">R</button><button data-c="1" class="cG">G</button><button data-c="2" class="cB">B</button></span> <span class="muted">W all · R G B one</span></div>
       <div class="row">
-        <button id="ed-line" class="small" title="Rows between the first and last selected rows become a straight line (per channel)">Line between ends</button>
-        <button id="ed-black" class="small" title="Rows 0…last selected row become a straight line from black that keeps that row's R:G:B (the shadow solve's straight table)">Line from black</button>
-        <button id="ed-revert" class="small" title="Selected rows back to the compare state, with the feather">Revert to compare</button>
+        <details class="menu" id="ed-shapemenu"><summary class="small">Shape ▾</summary><div class="menu-body">
+          <button id="ed-line" title="Rows between the first and last selected rows become a straight line (per channel)">Line between the ends of the selection</button>
+          <button id="ed-black" title="Rows 0…last selected row become a straight line from black that keeps that row's R:G:B (the shadow solve's straight table)">Line from black (keeps R:G:B)</button>
+          <button id="ed-revert" title="Selected rows back to the compare state, with the feather">Revert to compare</button>
+        </div></details>
         <button id="ed-lock" class="small" title="Locked rows never move (L)">Lock</button>
       </div>
       <p id="ed-hint" class="muted small"></p>
@@ -389,7 +402,6 @@ function build() {
         <div id="ed-slist" class="ed-list"></div>
       </div>
       <div id="ed-pane-uploads" hidden>
-        <div class="row"><button id="ed-calend" class="small" title="Only needed if an upload was interrupted and the TV stayed in calibration mode">Send CAL_END</button><button id="ed-dlbackup" class="small">Download last backup (.json)</button></div>
         <div id="ed-ulist" class="ed-list"></div>
       </div>
       <div id="ed-pane-session" hidden>
@@ -445,6 +457,12 @@ function note(text, cls = '') {
   el.className = 'ed-msg' + (cls ? ' ' + cls : '');
 }
 
+// In-page dialogs (app.html's ask: themed, unlike confirm / prompt). The first line of `text` is the title.
+function askText(text, opts = {}) {
+  const [title, ...rest] = String(text).split('\n');
+  return App.ask({ title, text: rest.join('\n'), ...opts });
+}
+
 // ---------------------------------------------------------------- mapping + prefs
 
 function mapParams() { return S.prefs.mapping === 'custom' ? S.prefs.custom : (MAPS[S.prefs.mapping] || MAPS.full); }
@@ -470,7 +488,14 @@ function sanitizePrefs(p) {
   return p;
 }
 function loadPrefs() {
-  try { const p = JSON.parse(App.store.get(KEY_PREFS) || 'null'); if (p && typeof p === 'object') S.prefs = sanitizePrefs({ ...clone(DEFAULT_PREFS), ...p }); }
+  try {
+    const p = JSON.parse(App.store.get(KEY_PREFS) || 'null');
+    if (p && typeof p === 'object') {
+      S.prefs = sanitizePrefs({ ...clone(DEFAULT_PREFS), ...p });
+      // v2: the step / feather defaults went from 1 word / 0 rows (far too slow for shadow work) to 1 code / 8 rows.
+      if (p.v !== 2) { S.prefs.step = DEFAULT_PREFS.step; S.prefs.feather = DEFAULT_PREFS.feather; S.prefs.v = 2; }
+    }
+  }
   catch { S.prefs = clone(DEFAULT_PREFS); }
   rebuildMap();
 }
@@ -671,12 +696,12 @@ function jumpTo(id, what = 'Went to') {
   if (from === id || !S.hist.jump(id)) return;
   moved(from, what);
 }
-function saveState(name) {
+async function saveState(name) {
   const n = S.hist.head;
   if (!n) return;
   const count = [...S.hist.nodes.values()].filter(x => x.name).length;
   if (name === undefined || name === null) {
-    name = prompt('Name this state:', n.name || `State ${count + 1}`);
+    name = await App.ask({ title: 'Save state', text: 'A name for the current state, so it is easy to find, compare against or upload later.', input: n.name || `State ${count + 1}`, ok: '★ Save' });
     if (name === null) return;
   }
   name = String(name).trim() || `State ${count + 1}`;
@@ -693,7 +718,7 @@ function load(words, label, meta = {}) {
   S.hist.add(words, { parent: null, kind: 'load', label, meta });
   if (S.live.on) pauseLive('a different LUT was loaded; arm live again to upload it');
   if (!S.sel) select({ lo: 0, hi: 0, anchor: 0, code: null }, { reveal: false });
-  after(null, `Loaded ${label}`);
+  after(null, `Loaded ${label}${App.practice && !S.live.on ? '. Press ● Go live (top right): every edit then shows on the Practice TV screen as you make it' : ''}`);
 }
 function loadRecord(rec, what) {
   let w;
@@ -721,8 +746,8 @@ async function loadFromTV(fresh) {
   const wasEmpty = !S.hist.size, rec = await readTVNow();
   if (rec && !wasEmpty) loadRecord(rec, 'TV read');
 }
-function loadUnity() {
-  if (!confirm('Load unity (identity)?\n\nEvery row becomes the identity value. Uploading it replaces whatever calibration the TV has (the TV\'s LUT is still backed up first). Use it only if you mean to start from identity.')) return;
+async function loadUnity() {
+  if (!(await askText('Load unity (identity)?\nEvery row becomes the identity value. Uploading it replaces whatever calibration the TV has (the TV\'s LUT is still backed up first). Use it only if you mean to start from identity.', { ok: 'Load unity' }))) return;
   load(E.unityWords(), 'Unity (identity)', { unity: true });
 }
 function storedBackups() {
@@ -735,11 +760,11 @@ function storedBackups() {
   }
   return out.sort((a, b) => String(b.at).localeCompare(String(a.at)));
 }
-function splicePreset(preset, name) {
+async function splicePreset(preset, name) {
   if (!S.hist.size) throw new Error('load the LUT to splice into first');
   const top = preset.top, blend = preset.blendRows ?? 12;
   for (let r = 0; r <= Math.min(N - 1, top + blend); r++) if (S.locks[r]) throw new Error(`row ${r} is locked; unlock rows 0–${top + blend} to splice`);
-  if (!confirm(`Splice the shadow preset "${name}" (rows 0–${top}, blended over ${blend} rows) into the current state?\n\nA shadow preset only fits the OLED Light, contrast, black level and picture mode it was solved on. Turn off any other near-black lift, or the shadows lift twice.`)) return;
+  if (!(await askText(`Splice the shadow preset "${name}"?\nRows 0–${top} come from the preset, blended over ${blend} rows into the current state.\n\n⚠ A shadow preset only fits the OLED Light, contrast, black level and picture mode it was solved on. Turn off any other near-black lift, or the shadows lift twice.`, { ok: 'Splice' }))) return;
   const rows = L.shadow.spliceShadowPreset(preset, E.rowsFromWords(cur())).map(r => r.map(v => Math.min(1, Math.max(0, v))));
   commitEdit({ words: E.wordsFromRows(rows), moved: 0, stuck: 0 }, `Splice shadow preset ${name} (rows 0–${top} + ${blend} blend)`);
 }
@@ -752,12 +777,12 @@ async function loadFile(file) {
       return;
     }
     const j = JSON.parse(text);
-    if (j && j.format === 'lgweblut-session') { importSession(j, file.name); return; }
+    if (j && j.format === 'lgweblut-session') { await importSession(j, file.name); return; }
     if (j && typeof j.data === 'string') {
       load(E.wordsFromBase64(j.data), `File ${file.name}${j.pictureMode ? ` · ${L.pictureModeName(j.pictureMode)}` : ''}`, { mode: j.pictureMode || null, file: file.name });
       return;
     }
-    if (j && Number.isInteger(j.top) && Array.isArray(j.rows)) { splicePreset(j, file.name); return; }
+    if (j && Number.isInteger(j.top) && Array.isArray(j.rows)) { await splicePreset(j, file.name); return; }
     throw new Error('not a 1D LUT (.cube, backup .json), an editor session or a shadow preset');
   } catch (e) { note(`${file.name}: ${e.message}`, 'bad'); }
 }
@@ -839,14 +864,14 @@ async function uploadNode(id, { live = false, flip = false } = {}) {
   S.uploading = id; renderSoon();
   const res = await App.uploadRows(rows, {
     label,
-    confirm: live || flip ? null : (mode, source) => confirm(confirmText(node, mode, source === 'chosen')),
-    check: backup => {
+    confirm: live || flip ? null : (mode, source) => askText(confirmText(node, mode, source === 'chosen'), { ok: 'Back up, then upload' }),
+    check: async backup => {
       let bw;
       try { bw = E.wordsFromBase64(backup.data); } catch (e) { return `the backup isn't readable (${e.message})`; }
       if (live && S.live.mode && backup.pictureMode !== S.live.mode) return `the picture mode changed to ${L.pictureModeName(backup.pictureMode)}`;
       if (expect && !E.wordsEqual(bw, expect)) {
         if (live || flip) return 'the TV LUT changed outside the editor (it is kept as a backup state)';
-        if (!confirm("The TV's LUT changed since the editor last saw it (another tool, or a picture reset?). It has been kept as a backup state.\n\nUpload anyway?")) return 'cancelled: the TV had changed';
+        if (!(await askText("The TV's LUT changed since the editor last saw it\nAnother tool, or a picture reset? What the TV held has been kept as a backup state.\n\nUpload anyway?", { ok: 'Upload anyway' }))) return 'cancelled: the TV had changed';
       }
       return true;
     },
@@ -940,9 +965,10 @@ async function toggleLive() {
   App.setCalIdle(S.prefs.calIdle * 60000);
   const res = await App.startCalSession({
     confirm: (mode, source) => {
-      const lines = [`Live: keep the ${L.pictureModeName(mode)} 1D LUT in calibration mode and write every change as you make it?`, '',
-        'The TV shows its "calibration start" banner once. After that each change is written in a fraction of a second with no banner.',
-        `Live stays in calibration mode until you press End live, or after ${S.prefs.calIdle} min with no activity. If the page closes or crashes, the next connect ends it.`, '',
+      const lines = [`Go live on ${L.pictureModeName(mode)}?`, '',
+        ...(App.practice ? ['This is the Practice TV: nothing reaches a real TV. Live is the best way to try it: edit, and watch the screen above the chart change.', ''] : []),
+        'Live keeps the TV in calibration mode and writes every change as you make it. The TV shows its "calibration start" banner once; after that each change lands in a fraction of a second with no banner.',
+        ...(App.practice ? [''] : [`Live stays in calibration mode until you press End live, or after ${S.prefs.calIdle} min with no activity. If the page closes or crashes, the next connect ends it.`, '']),
         `Don't change the picture mode while live is on: the TV would keep writing to ${L.pictureModeName(mode)} while showing another mode. Live checks before every write and ends if the screen changed.`, ''];
       if (source === 'chosen') lines.push(`⚠ This TV doesn't report its picture mode; ${mode} is the one picked in section 2. Check the TV is showing it.`, '');
       if (S.tv) {
@@ -951,8 +977,8 @@ async function toggleLive() {
       } else lines.push("The editor hasn't seen the TV's LUT yet; the current state is written right away.");
       const m = modeOf(S.hist.current);
       if (m && m !== mode) lines.push('', `⚠ This state was loaded from ${m}; the TV is in ${mode}.`);
-      lines.push('', "The TV's current LUT is read and kept as a backup first.");
-      return confirm(lines.join('\n'));
+      if (!App.practice) lines.push('', "The TV's current LUT is read and kept as a backup first.");
+      return askText(lines.join('\n'), { ok: '● Go live' });
     },
     check: backup => {
       let bw;
@@ -974,7 +1000,7 @@ async function toggleLive() {
   }
   if (res.cancelled) { note('Live stays off.'); renderSoon(); return; }
   if (!res.ok) { note(`Live didn't start: ${res.aborted || res.error}`, 'bad'); renderSoon(); return; }
-  S.live.on = true; S.live.mode = res.mode; S.flip = null;
+  S.live.on = true; S.live.used = true; S.live.mode = res.mode; S.flip = null;
   note(`Live: calibration mode is on for ${L.pictureModeName(res.mode)}; every change is written as you make it. End live when you're done.`, 'ok');
   scheduleLive(30); renderSoon();
 }
@@ -993,7 +1019,7 @@ async function flipAB() {
   if (b === null || b === a || E.wordsEqual(S.hist.words(b), S.hist.words(a))) { note('A/B needs a compare state that differs from the current one (pick one under Compare).'); return; }
   if (!S.flip || S.flip.a !== a || S.flip.b !== b) {
     const bn = S.hist.get(b);
-    if (!confirm(`A/B flip uploads B (compare: ${bn.name || bn.label}) and A (the current state) in turn, each with a backup first.\n\nStart with B?`)) return;
+    if (!(await askText(`A/B flip\nUploads B (compare: ${bn.name || bn.label}) and A (the current state) in turn, each with a backup first.\n\nStart with B?`, { ok: 'Upload B' }))) return;
     S.flip = { a, b, showing: S.tv && E.wordsEqual(S.tv.words, S.hist.words(a)) ? 'a' : null };
   }
   const next = S.flip.showing === 'b' ? 'a' : 'b';
@@ -1034,16 +1060,16 @@ function saveNow() {
   renderSoon();
 }
 function exportSession() { saveNow(); App.download(`lg-1d-session-${App.stampOf(Date.now())}.json`, JSON.stringify(sessionObj()), 'application/json'); }
-function importSession(obj, name) {
+async function importSession(obj, name) {
   const h = L.History.deserialize(obj.history);   // validate before asking
-  if (S.hist.size && !confirm(`Replace the current session (${plural(S.hist.size, 'state')}) with ${name} (${plural(h.size, 'state')})?\n\nExport the current one first if you want to keep it.`)) return;
+  if (S.hist.size && !(await askText(`Replace the current session?\nThe current one (${plural(S.hist.size, 'state')}) is replaced by ${name} (${plural(h.size, 'state')}). Export the current one first if you want to keep it.`, { ok: 'Replace', danger: true }))) return;
   applySession(obj);
   saveNow();
   note(`Imported session ${name}: ${plural(S.hist.size, 'state')}.`, 'ok');
   renderSoon();
 }
-function newSession() {
-  if (!confirm(`Start a new, empty session?\n\nThe current one (${plural(S.hist.size, 'state')}) is removed from this browser. Export it first to keep it.`)) return;
+async function newSession() {
+  if (!(await askText(`Start a new, empty session?\nThe current one (${plural(S.hist.size, 'state')}) is removed from this browser. Export it first to keep it.`, { ok: 'Start new', danger: true }))) return;
   pauseLive('new session');
   S.hist = new L.History(); S.locks = new Uint8Array(N); S.lockVer++; S.cmp = 'tv';
   S.sel = null; S.run = null; S.flip = null; S.ver++;
@@ -1052,9 +1078,9 @@ function newSession() {
   note('New session: load a LUT to start.');
   renderSoon();
 }
-function compactHistory() {
+async function compactHistory() {
   const before = S.hist.size;
-  if (!confirm('Compact the history?\n\nKeeps the current state, every save state, every uploaded or backed-up state and the states leading to them; drops other branches.')) return;
+  if (!(await askText('Compact the history?\nKeeps the current state, every save state, every uploaded or backed-up state and the states leading to them; drops other branches.', { ok: 'Compact' }))) return;
   S.hist.compact(typeof S.cmp === 'number' ? [S.cmp] : []);
   S.ver++; S.tl.follow = true; saveNow();
   note(`Compacted: ${plural(before - S.hist.size, 'state')} dropped, ${S.hist.size} kept.`);
@@ -1335,6 +1361,7 @@ function renderInspector() {
   }
   for (const b of $('ed-pad').querySelectorAll('button')) b.disabled = !has;
   for (const id of ['ed-line', 'ed-black', 'ed-revert', 'ed-lock']) $(id).disabled = !has;
+  $('ed-shapemenu').querySelector('summary').style.opacity = has ? '' : '.45';
   $('ed-revert').disabled = !has || !cmp;
   if (has) {
     let all = true; for (let r = sel.lo; r <= sel.hi; r++) if (!S.locks[r]) all = false;
@@ -1443,8 +1470,11 @@ function renderTop() {
   src.textContent = `${root.label}${head.id !== root.id ? ` → ${head.name ? `★ ${head.name}` : head.label}` : ''}`;
   src.title = `Editing: ${src.textContent}`;
   const d = S.tv ? E.diffSummary(S.tv.words, cur()) : null;
-  sync.className = 'pill' + (d ? (d.rows ? '' : ' ok') : '');
-  sync.textContent = !d ? 'TV: not seen yet' : d.rows ? `TV differs: ${plural(d.rows, 'row')}` : `TV matches${S.tv.unverified ? ' (unverified)' : ''} ✓`;
+  sync.className = 'pill' + (!App.connected ? ' bad' : d ? (d.rows ? '' : ' ok') : '');
+  sync.textContent = !App.connected ? 'TV not connected'
+    : App.busy ? (S.uploading ? (S.live.on ? 'Writing…' : 'Uploading…') : 'Talking to the TV…')
+    : !d ? 'TV: not seen yet (Read TV)' : d.rows ? `TV differs: ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)})` : `TV matches${S.tv.unverified ? ' (unverified)' : ''} ✓`;
+  sync.title = S.tv ? `What the editor last saw on the TV${S.tv.mode ? ` (${S.tv.mode})` : ''}, ${when(S.tv.at)}` : '';
 }
 function renderBars() {
   $('ed-undo').disabled = !S.hist.canUndo; $('ed-redo').disabled = !S.hist.canRedo;
@@ -1479,15 +1509,22 @@ function renderBars() {
     for (const [id, k] of [['ed-cblack', 'blackCode'], ['ed-cwhite', 'whiteCode'], ['ed-crow', 'whiteRow']]) if (document.activeElement !== $(id)) $(id).value = c[k];
   }
   const m = S.map;
-  $('ed-mapinfo').textContent = `code c → row ${m.blackCode ? `(c − ${m.blackCode}) × ` : 'c × '}${m.whiteRow}/${m.whiteCode - m.blackCode}`
-    + `${m.lastRow < N - 1 ? ` · rows ${m.lastRow + 1}–1023 headroom` : ''}${S.prefs.mapping === 'full' ? '' : ' · a guide to test, not confirmed'}`;
+  const mi = `code c → row ${m.blackCode ? `(c − ${m.blackCode}) × ` : 'c × '}${m.whiteRow}/${m.whiteCode - m.blackCode}`
+    + `${m.lastRow < N - 1 ? ` · rows ${m.lastRow + 1}–1023 headroom` : ''}`;
+  $('ed-map').title = `Which row an input level reads (only moves the guide, never the table): ${mi}`;
+  $('ed-mapinfo').textContent = S.prefs.mapping === 'full' ? '' : `${mi} · a guide to test, not confirmed`;
   // TV bar
-  const conn = App.connected, busy = App.busy;
+  const conn = App.connected, busy = App.busy, pr = App.practice;
   $('ed-read').disabled = !conn || busy;
   $('ed-upload').disabled = !conn || busy || S.live.on;
+  // On the Practice TV live is the way to use it (nothing to protect), so it is the big button; on a real TV the
+  // one-shot upload stays the default and live is there for those who want it.
+  $('ed-upload').classList.toggle('primary', !pr && !S.live.on);
   $('ed-live').disabled = !conn || (busy && !S.live.on);
   $('ed-live').classList.toggle('live-on', S.live.on);
-  $('ed-live').textContent = S.live.on ? (S.live.busy ? '■ End live (writing…)' : '■ End live') : '● Live';
+  $('ed-live').classList.toggle('go-live', pr && !S.live.on);
+  $('ed-live').textContent = S.live.on ? (S.live.busy ? '■ End live (writing…)' : '■ End live') : pr ? '● Go live' : '● Live';
+  $('ed-livehint').hidden = !(pr && conn && !S.live.on && !S.live.used);
   if (document.activeElement !== $('ed-calidle')) $('ed-calidle').value = S.prefs.calIdle;
   const ci = App.cal;
   $('ed-calbar').hidden = !S.live.on;
@@ -1500,15 +1537,6 @@ function renderBars() {
   $('ed-flip').disabled = !conn || busy || S.live.on;
   $('ed-flip').textContent = S.flip && S.flip.showing ? `A/B flip (TV shows ${S.flip.showing.toUpperCase()})` : 'A/B flip';
   $('ed-tvbar').classList.toggle('live', S.live.on);
-  let tv = !conn ? 'TV not connected (section 1).' : busy ? (S.uploading ? 'Uploading…' : 'Talking to the TV…') : '';
-  if (conn && !busy) {
-    if (!S.tv) tv = 'Connected. The editor hasn\'t seen the TV\'s LUT yet: Read TV to compare.';
-    else {
-      const d = E.diffSummary(S.tv.words, cur());
-      tv = `TV${S.tv.mode ? ` (${S.tv.mode})` : ''}: ${d.rows ? `differs from the current state in ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)})` : 'shows the current state'}${S.tv.unverified ? ', unverified' : ''} · seen ${when(S.tv.at)}`;
-    }
-  }
-  $('ed-tvstate').textContent = tv;
 }
 function backupLabel(b, hosts) {
   return `${b.first ? 'Original (first backup this browser took)' : 'Last backup'} · ${esc(b.mode || '?')}${hosts > 1 ? ` · ${esc(b.rec.host || '?')}` : ''} · ${esc(when(b.at))}`;
@@ -1826,9 +1854,10 @@ function wire() {
     const ch = S.prefs.channels.slice(); ch[+b.dataset.c] = ch[+b.dataset.c] ? 0 : 1;
     setPref('channels', ch);
   });
-  $('ed-line').onclick = () => toolLine(false);
-  $('ed-black').onclick = () => toolLine(true);
-  $('ed-revert').onclick = toolRevert;
+  const shape = fn => () => { $('ed-shapemenu').open = false; fn(); };
+  $('ed-line').onclick = shape(() => toolLine(false));
+  $('ed-black').onclick = shape(() => toolLine(true));
+  $('ed-revert').onclick = shape(toolRevert);
   $('ed-lock').onclick = toolLock;
 
   // bars
@@ -1866,7 +1895,7 @@ function wire() {
   $('ed-calidle').onchange = e => { setPref('calIdle', +e.target.value); App.setCalIdle(S.prefs.calIdle * 60000); };
   $('ed-calkeep').onclick = () => { lastTouch = 0; touchLive(); };
   for (const t of ['keydown', 'pointerdown', 'wheel']) document.addEventListener(t, touchLive, { passive: true, capture: true });
-  $('ed-flip').onclick = flipAB;
+  $('ed-flip').onclick = () => { $('ed-tvmenu').open = false; flipAB(); };
 
   // menus
   $('ed-loadmenu').addEventListener('toggle', e => { if (e.target.open) renderLoadMenu(); });
@@ -1884,7 +1913,7 @@ function wire() {
   $('ed-sessionfile').addEventListener('change', async e => {
     const f = e.target.files[0]; e.target.value = '';
     if (!f) return;
-    try { importSession(JSON.parse(await f.text()), f.name); } catch (err) { note(`${f.name}: ${err.message}`, 'bad'); }
+    try { await importSession(JSON.parse(await f.text()), f.name); } catch (err) { note(`${f.name}: ${err.message}`, 'bad'); }
   });
   $('ed-xcube').onclick = () => { $('ed-exportmenu').open = false; exportCube(); };
   $('ed-xjson').onclick = () => { $('ed-exportmenu').open = false; exportJSON(); };
@@ -1912,7 +1941,7 @@ function wire() {
       case 'up': if (S.live.on) note('Turn live off first (or go to the state: live uploads it).'); else uploadNode(id); break;
       case 'cube': exportCube(id); break;
       case 'json': exportJSON(id); break;
-      case 'rename': { const v = prompt('Rename this save state:', n.name); if (v !== null && v.trim()) { S.hist.name(id, v.trim()); S.ver++; saveSoon(); renderSoon(); } break; }
+      case 'rename': App.ask({ title: 'Rename save state', input: n.name, ok: 'Rename' }).then(v => { if (v !== null && v.trim()) { S.hist.name(id, v.trim()); S.ver++; saveSoon(); renderSoon(); } }); break;
       case 'unname': S.hist.name(id, null); S.ver++; saveSoon(); note(`Removed ★ ${n.name} (the state itself stays in the history)`); renderSoon(); break;
     }
   });
@@ -1925,11 +1954,13 @@ function wire() {
     else if (b.dataset.act === 'bjson' && backup) exportJSON(backup);
   });
   $('ed-calend').onclick = async () => {
+    $('ed-tvmenu').open = false;
     if (!App.connected) return note('Not connected.', 'bad');
     const ok = await App.sendCalEnd();
     note(ok ? 'CAL_END sent.' : 'CAL_END failed (see the log).', ok ? 'ok' : 'bad');
   };
   $('ed-dlbackup').onclick = () => {
+    $('ed-tvmenu').open = false;
     const b = App.lastBackup;
     if (!b) return note('No backup taken on this page yet. Older ones: Load ▾ lists the backups kept in this browser.');
     const { rows, ...raw } = b;
@@ -1966,7 +1997,7 @@ function startAction(what, key) {
 }
 
 function onKey(e) {
-  if ($('ed-main').hidden) return;
+  if ($('ed-main').hidden || document.querySelector('dialog[open]')) return;
   const t = e.target;
   if (t && t.closest && t.closest('input, select, textarea, [contenteditable="true"]')) return;
   if (e.key === 'Escape' && !$('ed-helpbox').hidden) { $('ed-helpbox').hidden = true; return; }
