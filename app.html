@@ -80,7 +80,7 @@
   <table id="info"><tr><td class="muted">Connect first.</td></tr></table>
   <p id="gamutRow" hidden><button id="gamutAuto" disabled title="Calibration mode switches Color Gamut to Native; this sets the current picture mode back to Auto">Color Gamut → Auto</button>
     <span id="gamutStatus" class="muted">Calibration mode (every upload) leaves Color Gamut on Native.</span></p>
-  <div id="practice" hidden></div>
+  <div id="practiceHome"><div id="practice" hidden></div></div>
   <p id="modePick" hidden><label>Picture mode on screen <select id="modeSel"></select></label>
     <span class="muted small">This TV doesn't let apps read it. Pick the mode the TV is showing: reads and backups are
     labelled with it, and an upload writes to it. A wrong pick writes another mode's LUT, which has no backup.</span></p>
@@ -190,7 +190,7 @@ function setConnected(on) {
   emit('connection', on);
 }
 
-// The Practice TV's screen and controls (section 2), and the editor, which practice opens even without ?write=1.
+// The Practice TV's screen and controls (section 2; editor.js moves them above its chart while a LUT is loaded), and the editor, which practice opens even without ?write=1.
 let unmountPractice = null;
 function showPractice(on) {
   $('practice').hidden = !on;
@@ -206,7 +206,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=8';
+  s.src = 'editor.js?v=9';
   s.onerror = () => { ed.innerHTML = '<h2>4 · Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }

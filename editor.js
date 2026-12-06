@@ -193,6 +193,7 @@ const CSS = `
 #editor #ed-chart.t-pencil, #editor #ed-chart.t-eraser { cursor: cell; }
 #editor #ed-chart.panning { cursor: grab; }
 #editor #ed-strip { height: 30px; border-top: 0; border-radius: 0 0 6px 6px; cursor: pointer; }
+#editor #ed-prslot #practice { margin: 6px 0 8px; }
 #editor .ed-tl { position: relative; margin-top: 8px; }
 #editor #ed-timeline { height: 44px; cursor: pointer; }
 #editor .tip { position: absolute; pointer-events: none; z-index: 20; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font: 11.5px/1.45 ui-monospace, Menlo, monospace; white-space: pre; box-shadow: 0 4px 16px rgba(0,0,0,.18); }
@@ -306,6 +307,7 @@ function build() {
     <label class="small muted" title="Live ends calibration mode (CAL_END) after this long with no edits, keys or clicks in the page">idle limit <select id="ed-calidle"></select></label>
     <button id="ed-flip" title="Upload the compare state and the current state in turn, to judge them on the TV">A/B flip</button>
   </div>
+  <div id="ed-prslot"></div>
   <div id="ed-calbar" class="ed-msg" hidden><span id="ed-calstate"></span> <button id="ed-calkeep" class="small" hidden>Keep going</button></div>
   <div id="ed-msg" class="ed-msg"></div>
   <div class="ed-views">
@@ -1412,9 +1414,17 @@ function renderSide() {
   }
 }
 
+// The Practice TV screen sits between the upload bar and the chart while a LUT is loaded, so the edit and its
+// effect are on one screen; with no LUT it stays in section 2 (its home in app.html).
+function placePractice(inEditor) {
+  const pr = document.getElementById('practice'), home = inEditor ? $('ed-prslot') : document.getElementById('practiceHome');
+  if (pr && home && pr.parentNode !== home) home.appendChild(pr);
+}
+
 function renderTop() {
   const has = S.hist.size > 0;
   $('ed-empty').hidden = has; $('ed-main').hidden = !has;
+  placePractice(has);
   const src = $('ed-src'), sync = $('ed-sync');
   src.hidden = sync.hidden = !has;
   $('ed-livepill').hidden = !S.live.on;
