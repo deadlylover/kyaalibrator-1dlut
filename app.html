@@ -38,7 +38,14 @@
   canvas { width: 100%; height: 320px; display: block; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
   pre#log { max-height: 220px; overflow: auto; font: 12px ui-monospace, Menlo, monospace; margin: 0; white-space: pre-wrap; }
   ol { margin: 4px 0 0; padding-left: 20px; }
-  body.wide { max-width: 1480px; }
+  body.wide { max-width: 1880px; }
+  /* Wide (editor) layout: connect, TV and read side by side, so the editor starts near the top. */
+  body.wide .top { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-items: start; margin-bottom: 14px; }
+  body.wide .top > section { margin: 0; }
+  body.wide #plot, body.wide #lutStats { display: none; }   /* the editor's chart and rows show the same */
+  @media (max-width: 1180px) { body.wide .top { display: block; } body.wide .top > section { margin-bottom: 14px; } }
+  #logbox > summary { cursor: pointer; font-weight: 600; }
+  #logbox[open] > summary { margin-bottom: 8px; }
   .small { font-size: 12px; } button.small { padding: 3px 8px; }
   .try { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 10px 12px; margin: 0 0 12px; border-radius: 8px;
     background: color-mix(in srgb, var(--try) 12%, transparent); border: 1px solid color-mix(in srgb, var(--try) 45%, transparent); }
@@ -51,6 +58,7 @@
 <h1>LG 1D LUT tool</h1>
 <p class="sub" id="sub">Pairs with the TV and reads the active picture mode's 1D LUT. Nothing is written to the TV.</p>
 
+<div class="top">
 <section>
   <h2>1 · Connect</h2>
   <div class="try">
@@ -97,6 +105,7 @@
   <canvas id="plot" width="1600" height="640" hidden></canvas>
   <table id="lutStats" hidden></table>
 </section>
+</div>
 
 <section id="editor" hidden>
   <h2>4 · Edit &amp; upload</h2>
@@ -104,8 +113,7 @@
 </section>
 
 <section>
-  <h2>Log</h2>
-  <pre id="log"></pre>
+  <details id="logbox"><summary>Log</summary><pre id="log"></pre></details>
 </section>
 
 <script>
@@ -206,7 +214,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=9';
+  s.src = 'editor.js?v=11';
   s.onerror = () => { ed.innerHTML = '<h2>4 · Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }

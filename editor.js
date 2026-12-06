@@ -75,7 +75,7 @@ const MAPS = {
 };
 const DEFAULT_PREFS = {
   mode: 'delta', units: 'words', step: 'w1', feather: 0, channels: [1, 1, 1], show: [1, 1, 1], tool: 'select',
-  view: { x0: -0.5, x1: 160 }, mapping: 'full', custom: { blackCode: 0, whiteCode: 1023, whiteRow: 940 }, bits: 8, tab: 'history',
+  view: { x0: -0.5, x1: 160 }, mapping: 'full', custom: { blackCode: 0, whiteCode: 1023, whiteRow: 940 }, bits: 8, tab: 'rows',
   calIdle: 5,
 };
 const CAL_IDLE = [2, 5, 10, 20, 30];   // minutes without activity before live ends calibration mode
@@ -194,12 +194,15 @@ const CSS = `
 #editor #ed-chart.panning { cursor: grab; }
 #editor #ed-strip { height: 30px; border-top: 0; border-radius: 0 0 6px 6px; cursor: pointer; }
 #editor #ed-prslot #practice { margin: 6px 0 8px; }
+#editor #ed-prslot #pr-screen { height: 150px !important; }   /* shorter here, so the chart fits under it */
 #editor .ed-tl { position: relative; margin-top: 8px; }
 #editor #ed-timeline { height: 44px; cursor: pointer; }
 #editor .tip { position: absolute; pointer-events: none; z-index: 20; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font: 11.5px/1.45 ui-monospace, Menlo, monospace; white-space: pre; box-shadow: 0 4px 16px rgba(0,0,0,.18); }
-#editor .ed-grid { display: grid; grid-template-columns: minmax(300px, .95fr) minmax(470px, 1.3fr) minmax(300px, 1fr); gap: 12px; margin-top: 10px; align-items: start; }
-@media (max-width: 1200px) { #editor .ed-grid { grid-template-columns: 1fr 1fr; } #editor .ed-side { grid-column: 1 / -1; } }
-@media (max-width: 800px) { #editor .ed-grid { grid-template-columns: 1fr; } }
+#editor .ed-work { display: grid; grid-template-columns: minmax(0, 1fr) 584px; gap: 12px; align-items: start; margin-top: 4px; }
+#editor .ed-left { min-width: 0; }
+#editor .ed-right { position: sticky; top: 8px; display: flex; flex-direction: column; gap: 10px; max-height: calc(100vh - 16px); overflow: auto; min-width: 0; }
+#editor .ed-side .ed-tablewrap { margin-top: 6px; }
+@media (max-width: 1180px) { #editor .ed-work { grid-template-columns: 1fr; } #editor .ed-right { position: static; max-height: none; } }
 #editor .ed-panel { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; min-width: 0; }
 #editor .ed-panel h3 { font-size: 13px; margin: 0 0 2px; }
 #editor .ed-panel .row { margin: 6px 0; }
@@ -289,9 +292,7 @@ function build() {
     <span class="sep"></span>
     <span class="seg" id="ed-tools"></span>
     <span class="sep"></span>
-    <span class="seg" id="ed-modes"></span>
     <label class="small">Compare <select id="ed-cmp"></select></label>
-    <label class="small" title="How values are shown and typed: LG words 0–32767 (what the TV stores, exact), 10-bit code values 0–1023, or percent 0–100">Units <select id="ed-units"></select></label>
     <details class="menu" id="ed-exportmenu"><summary>Export ▾</summary><div class="menu-body">
       <button id="ed-xcube">Current state as .cube</button>
       <button id="ed-xjson">Current state as .json (exact words, loads back)</button>
@@ -307,35 +308,41 @@ function build() {
     <label class="small muted" title="Live ends calibration mode (CAL_END) after this long with no edits, keys or clicks in the page">idle limit <select id="ed-calidle"></select></label>
     <button id="ed-flip" title="Upload the compare state and the current state in turn, to judge them on the TV">A/B flip</button>
   </div>
-  <div id="ed-prslot"></div>
   <div id="ed-calbar" class="ed-msg" hidden><span id="ed-calstate"></span> <button id="ed-calkeep" class="small" hidden>Keep going</button></div>
   <div id="ed-msg" class="ed-msg"></div>
-  <div class="ed-views">
-    <span class="seg" id="ed-viewbtns"></span>
-    <button id="ed-zoomin" class="small" title="Zoom in (=)">+</button>
-    <button id="ed-zoomout" class="small" title="Zoom out (−)">−</button>
-    <button id="ed-fit" class="small" title="Zoom to the selection (F)">Fit selection</button>
-    <span class="legend" id="ed-legend"></span>
-    <span id="ed-viewinfo" class="muted small"></span>
-    <span class="grow"></span>
-    <span class="muted small">pinch or ⌘/⌥ + wheel: zoom · ⇧ + wheel or Space-drag: pan</span>
-  </div>
-  <div class="ed-chartwrap" id="ed-chartwrap">
-    <canvas id="ed-chart"></canvas>
-    <canvas id="ed-strip"></canvas>
-    <div id="ed-tip" class="tip" hidden></div>
-  </div>
-  <div class="ed-guide">
-    <label class="small">Input <select id="ed-map"></select></label>
-    <span id="ed-custom" class="small" hidden>black code <input id="ed-cblack" type="number" min="0" max="1022"> white code <input id="ed-cwhite" type="number" min="1" max="1023"> → row <input id="ed-crow" type="number" min="1" max="1023"></span>
-    <span id="ed-mapinfo" class="muted small"></span>
-    <span class="sep"></span>
-    <span class="seg" id="ed-bits"><button data-bits="8" class="small">8-bit levels</button><button data-bits="10" class="small">10-bit codes</button></span>
-    <label class="small">Find <input id="ed-find" type="number" min="0" max="1023" placeholder="level"></label>
-    <span id="ed-findinfo" class="muted small"></span>
-  </div>
-  <div class="ed-tl"><canvas id="ed-timeline"></canvas><div id="ed-tltip" class="tip" hidden></div></div>
-  <div class="ed-grid">
+  <div class="ed-work">
+    <div class="ed-left">
+      <div id="ed-prslot"></div>
+      <div class="ed-views">
+        <span class="small muted">Y</span><span class="seg" id="ed-modes"></span>
+        <span class="small muted">in</span><span class="seg" id="ed-units" title="How values are shown and typed (chart, inspector, rows): LG words 0–32767 (what the TV stores, exact), 10-bit code values 0–1023, or percent of full scale"></span>
+        <span class="sep"></span>
+        <span class="seg" id="ed-viewbtns"></span>
+        <button id="ed-zoomin" class="small" title="Zoom in (=)">+</button>
+        <button id="ed-zoomout" class="small" title="Zoom out (−)">−</button>
+        <button id="ed-fit" class="small" title="Zoom to the selection (F)">Fit selection</button>
+        <span class="legend" id="ed-legend"></span>
+        <span id="ed-viewinfo" class="muted small"></span>
+        <span class="grow"></span>
+        <span class="muted small">pinch or ⌘/⌥ + wheel: zoom · ⇧ + wheel or Space-drag: pan</span>
+      </div>
+      <div class="ed-chartwrap" id="ed-chartwrap">
+        <canvas id="ed-chart"></canvas>
+        <canvas id="ed-strip"></canvas>
+        <div id="ed-tip" class="tip" hidden></div>
+      </div>
+      <div class="ed-guide">
+        <label class="small">Input <select id="ed-map"></select></label>
+        <span id="ed-custom" class="small" hidden>black code <input id="ed-cblack" type="number" min="0" max="1022"> white code <input id="ed-cwhite" type="number" min="1" max="1023"> → row <input id="ed-crow" type="number" min="1" max="1023"></span>
+        <span id="ed-mapinfo" class="muted small"></span>
+        <span class="sep"></span>
+        <span class="seg" id="ed-bits"><button data-bits="8" class="small">8-bit levels</button><button data-bits="10" class="small">10-bit codes</button></span>
+        <label class="small">Find <input id="ed-find" type="number" min="0" max="1023" placeholder="level"></label>
+        <span id="ed-findinfo" class="muted small"></span>
+      </div>
+      <div class="ed-tl"><canvas id="ed-timeline"></canvas><div id="ed-tltip" class="tip" hidden></div></div>
+    </div>
+    <div class="ed-right">
     <div class="ed-panel" id="ed-insp">
       <h3 id="ed-seltitle">No rows selected</h3>
       <div id="ed-selreads" class="small muted"></div>
@@ -367,16 +374,16 @@ function build() {
       </div>
       <p id="ed-hint" class="muted small"></p>
     </div>
-    <div class="ed-panel">
-      <div class="row" style="margin-top:0"><h3>Rows</h3><span id="ed-tdelta" class="muted small"></span><span class="grow"></span><span id="ed-flagsum" class="small flagsum"></span></div>
+    <div class="ed-panel ed-side">
+      <span class="seg" id="ed-tabs"><button data-tab="rows" class="small">Rows</button><button data-tab="history" class="small">History</button><button data-tab="states" class="small">Save states</button><button data-tab="uploads" class="small">Uploads</button><button data-tab="session" class="small">Session</button></span>
+      <div id="ed-pane-rows">
+      <div class="row" style="margin-top:0"><span id="ed-tdelta" class="muted small"></span><span class="grow"></span><span id="ed-flagsum" class="small flagsum"></span></div>
       <div class="ed-tablewrap"><div>
         <div class="vt-head" id="ed-thead"></div>
         <div class="vt" id="ed-table"><div class="vt-spacer" id="ed-tspacer"><div id="ed-trows"></div><input id="ed-cellinput" type="text" hidden></div></div>
       </div></div>
-    </div>
-    <div class="ed-panel ed-side">
-      <span class="seg" id="ed-tabs"><button data-tab="history" class="small">History</button><button data-tab="states" class="small">Save states</button><button data-tab="uploads" class="small">Uploads</button><button data-tab="session" class="small">Session</button></span>
-      <div id="ed-pane-history"><div id="ed-hlist" class="ed-list"></div></div>
+      </div>
+      <div id="ed-pane-history" hidden><div id="ed-hlist" class="ed-list"></div></div>
       <div id="ed-pane-states" hidden>
         <div class="row"><input id="ed-snapname" type="text" placeholder="Name for the current state" style="flex:1"><button id="ed-snap2" class="small">★ Save state</button></div>
         <div id="ed-slist" class="ed-list"></div>
@@ -392,6 +399,7 @@ function build() {
         <p class="muted small">The session (every state, save state, upload and lock) autosaves in this browser and comes back after a reload. Export it to keep it somewhere safe or move it to another browser.</p>
       </div>
     </div>
+    </div>
   </div>
 </div>
 <div id="ed-helpbox" class="ed-help" hidden></div>
@@ -399,9 +407,9 @@ function build() {
 <input type="file" id="ed-sessionfile" accept=".json" hidden>`;
 
   $('ed-tools').innerHTML = TOOLS.map(t => `<button data-tool="${t.id}" title="${esc(t.title)}">${t.label}</button>`).join('');
-  $('ed-modes').innerHTML = MODES.map(m => `<button data-mode="${m.id}" title="${esc(m.title)}">${m.label}</button>`).join('');
+  $('ed-modes').innerHTML = MODES.map(m => `<button data-mode="${m.id}" class="small" title="${esc(m.title)}">${m.label}</button>`).join('');
   $('ed-viewbtns').innerHTML = VIEWS.map((v, i) => `<button data-view="${i}" class="small" title="Rows ${Math.max(0, Math.ceil(v.x0))}–${Math.floor(v.x1)} (${v.key})">${v.label}</button>`).join('');
-  $('ed-units').innerHTML = Object.entries(UNITS).map(([k, u]) => `<option value="${k}">${u.label}</option>`).join('');
+  $('ed-units').innerHTML = Object.entries(UNITS).map(([k, u]) => `<button data-units="${k}" class="small">${u.label}</button>`).join('');
   $('ed-map').innerHTML = Object.entries(MAPS).map(([k, m]) => `<option value="${k}">${m.label}</option>`).join('');
   $('ed-step').innerHTML = `<optgroup label="LG words (1/32767)">${STEPS.filter(s => s.mode === 'words').map(s => `<option value="${s.id}">${s.label}</option>`).join('')}</optgroup>`
     + `<optgroup label="Percent of the row's value">${STEPS.filter(s => s.mode === 'percent').map(s => `<option value="${s.id}">${s.label}</option>`).join('')}</optgroup>`;
@@ -1382,7 +1390,7 @@ function historyItem(node, anc, ups) {
 function renderSide() {
   const tab = S.prefs.tab;
   for (const b of $('ed-tabs').querySelectorAll('button')) b.classList.toggle('on', b.dataset.tab === tab);
-  for (const t of ['history', 'states', 'uploads', 'session']) $(`ed-pane-${t}`).hidden = t !== tab;
+  for (const t of ['rows', 'history', 'states', 'uploads', 'session']) $(`ed-pane-${t}`).hidden = t !== tab;
   const key = [tab, S.ver, S.hist.events.length, S.hist.current, S.cmp, S.saved.at, S.saved.error, S.prefs.units].join('|');
   if (key === S.sideKey) return;
   S.sideKey = key;
@@ -1446,7 +1454,7 @@ function renderBars() {
   for (const b of $('ed-legend').querySelectorAll('input')) b.checked = !!S.prefs.show[+b.dataset.show];
   const chart = $('ed-chart');
   chart.className = `t-${S.prefs.tool}${S.space ? ' panning' : ''}`;
-  if (document.activeElement !== $('ed-units')) $('ed-units').value = S.prefs.units;
+  for (const b of $('ed-units').children) b.classList.toggle('on', b.dataset.units === S.prefs.units);
   // compare options
   const named = [...S.hist.nodes.values()].filter(n => n.name);
   const extra = typeof S.cmp === 'number' && S.hist.get(S.cmp) && !S.hist.get(S.cmp).name ? [S.hist.get(S.cmp)] : [];
@@ -1828,7 +1836,7 @@ function wire() {
   $('ed-snap').onclick = () => saveState();
   $('ed-tools').addEventListener('click', e => { const b = e.target.closest('button[data-tool]'); if (b) setPref('tool', b.dataset.tool); });
   $('ed-modes').addEventListener('click', e => { const b = e.target.closest('button[data-mode]'); if (b) setPref('mode', b.dataset.mode); });
-  $('ed-units').addEventListener('change', e => setPref('units', e.target.value));
+  $('ed-units').addEventListener('click', e => { const b = e.target.closest('button[data-units]'); if (b) setPref('units', b.dataset.units); });
   $('ed-cmp').addEventListener('change', e => { const v = e.target.value; S.cmp = v === 'tv' || v === 'start' ? v : Number(v); S.cmpKey = ''; saveSoon(); renderSoon(); });
   $('ed-viewbtns').addEventListener('click', e => { const b = e.target.closest('button[data-view]'); if (b) { const p = VIEWS[+b.dataset.view]; setView(p.x0, p.x1); } });
   $('ed-zoomin').onclick = () => zoom(0.6);
