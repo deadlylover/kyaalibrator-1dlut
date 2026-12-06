@@ -518,6 +518,34 @@ async function uploadRows(rows, opts = {}) {
   } finally { setBusy(false); }
 }
 
+// Luna calls aren't open to SSAP clients directly: a createAlert whose actions carry the luna:// URI runs it, then
+// the alert is closed (the alert is blank and only flashes).
+async function lunaRequest(uri, params) {
+  const luna = `luna://${uri}`;
+  const r = await request('system.notifications/createAlert', {
+    message: ' ', buttons: [{ label: '', onClick: luna, params }],
+    onclose: { uri: luna, params }, onfail: { uri: luna, params },
+  });
+  const id = r.alertId ?? r.alertID;
+  if (id == null) throw new Error('createAlert gave no alertId');
+  await request('system.notifications/closeAlert', { alertId: String(id) });
+}
+
+// Calibration mode leaves Color Gamut on Native (wide). This puts the current picture mode back on Auto.
+// Resolves a message for the user; never throws.
+async function setColorGamutAuto() {
+  if (!ws) return { ok: false, text: 'not connected' };
+  try {
+    await lunaRequest('com.webos.settingsservice/setSystemSettings', { category: 'picture', settings: { colorGamut: 'auto' } });
+  } catch (e) { log(`Color Gamut → Auto failed: ${e.message}`); return { ok: false, text: `Color Gamut → Auto failed: ${e.message}` }; }
+  await new Promise(r => setTimeout(r, 400));
+  let reported = null;
+  try { reported = (await request('settings/getSystemSettings', { category: 'picture', keys: ['colorGamut'] })).settings?.colorGamut ?? null; } catch {}
+  const text = reported === 'auto' ? 'Color Gamut set to Auto.' : reported ? `Asked for Auto; the TV reports ${reported}.` : 'Asked for Auto (the TV did not confirm it; check the picture menu).';
+  log(text);
+  return { ok: reported === 'auto' || reported === null, text };
+}
+
 async function sendCalEnd() {
   try { await request('externalpq/setExternalPqData', calEndBody(), 30000); log('CAL_END sent'); return true; }
   catch (e) { log(`CAL_END failed: ${e.message}`); return false; }
@@ -593,7 +621,7 @@ window.LGApp = {
   get lastRead() { return lastRead; },
   get lastBackup() { return lastBackup; },
   host: () => $('host').value.trim(),
-  read: read1D, currentPictureMode, uploadRows, sendCalEnd,
+  read: read1D, currentPictureMode, uploadRows, sendCalEnd, setColorGamutAuto,
 };
 if (WRITE_ENABLED) {
   const ed = $('editor');

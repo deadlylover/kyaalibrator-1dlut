@@ -30,7 +30,7 @@ The editor works on the TV's own values: 0–32767 per row and channel ("words",
 - **History** works like a painting program: undo / redo, and nothing is lost (an edit after an undo starts a branch). A run of nudges on the same rows is one step. **★ Save state** names a state so it's easy to find, compare against or upload later.
 - **Timeline:** dots are edits, blue squares loaded LUTs, purple diamonds LUTs that came from the TV, filled circles uploads (green verified, amber not verified, red failed), a hollow red ring an upload stopped before it wrote anything, a purple ring a TV read, a gold star a save state. The ringed mark is where you are; faded marks are on another branch. Click a mark to go there.
 - **Live** re-uploads about half a second after the last change (each upload still reads the backup first). It pauses when the TV's LUT changed outside the editor, the picture mode changed, another LUT was loaded, an upload failed, or the TV disconnected.
-- **Session:** every state, save state, upload and lock autosaves in this browser and comes back after a reload. Export it as `.json` to keep it or move it. **Send CAL_END** is there in case an interrupted upload left the TV in calibration mode. **Keys ?** lists the shortcuts.
+- **Session:** every state, save state, upload and lock autosaves in this browser and comes back after a reload. Export it as `.json` to keep it or move it. **Send CAL_END** is there in case an interrupted upload left the TV in calibration mode. Calibration mode also switches Color Gamut to Native; **Color Gamut → Auto** puts it back (through a blank alert that flashes on the TV). **Keys ?** lists the shortcuts.
 
 ## How it works
 
