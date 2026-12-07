@@ -51,17 +51,34 @@ const VIEWS = [
   { label: 'All', x0: -0.5, x1: N - 0.5, key: '4' },
   { label: 'Top', x0: 860, x1: N - 0.5, key: '5' },
 ];
+// label: the chart's axis title; name + desc: the ⚙ Chart menu.
 const MODES = [
-  { id: 'delta', label: 'Δ identity', title: 'Each channel minus the identity table: edits show as bumps (M cycles)' },
-  { id: 'value', label: 'Value', title: 'The table value itself (M cycles)' },
-  { id: 'step', label: 'Step', title: 'Rise from the row below. ≤ 0 is flat (crush, posterisation); identity is ~32 words (M cycles)' },
-  { id: 'ref', label: 'Δ compare', title: 'Each channel minus the compare state (M cycles)' },
+  { id: 'delta', label: 'Δ identity', name: 'Change from identity', desc: 'Each channel minus a table that changes nothing. Your edits show as bumps; 0 is the straight line.' },
+  { id: 'value', label: 'Value', name: 'Output value', desc: 'The table itself: what goes to the panel at each row. The dashed grey line is identity.' },
+  { id: 'step', label: 'Step', name: 'Step from the row below', desc: 'How much each row rises over the one below; the dashed line is the step of an untouched table. Uneven steps are often on purpose: they even out the panel.' },
+  { id: 'ref', label: 'Δ compare', name: 'Change from compare', desc: 'Each channel minus the compare state: exactly what differs from it.' },
 ];
+// Inline icons (16 × 16, currentColor).
+const svg = (body, fill = false) => `<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" ${fill ? 'fill="currentColor" stroke="none"' : 'fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"'}>${body}</svg>`;
+const ICON = {
+  select: svg('<path d="M3.5 2v10.6l2.9-2.7 1.9 4.2 2-.9-1.9-4.1h4z"/>', true),
+  adjust: svg('<path d="M8 2v12M4.8 5.2 8 2l3.2 3.2M4.8 10.8 8 14l3.2-3.2"/>'),
+  pencil: svg('<path d="M10.8 2.6l2.6 2.6-7.9 7.9-3.3.7.7-3.3z"/><path d="M9.3 4.1l2.6 2.6"/>'),
+  eraser: svg('<path d="M6.2 13.5h7.3"/><path d="M2.9 9.6 8.8 3.7a1.4 1.4 0 0 1 2 0l2.5 2.5a1.4 1.4 0 0 1 0 2l-5.3 5.3H6.2L2.9 10.7a.8.8 0 0 1 0-1.1z"/><path d="M5.8 6.7l4.5 4.5"/>'),
+  gear: (() => {   // eight square teeth around a hole
+    let d = '';
+    for (let j = 0; j < 32; j++) {
+      const r = j % 4 === 1 || j % 4 === 2 ? 7.4 : 5.5, a = j / 32 * 2 * Math.PI, b = (j + 1) / 32 * 2 * Math.PI;
+      d += `${j ? 'L' : 'M'}${(8 + r * Math.cos(a)).toFixed(2)} ${(8 + r * Math.sin(a)).toFixed(2)}L${(8 + r * Math.cos(b)).toFixed(2)} ${(8 + r * Math.sin(b)).toFixed(2)}`;
+    }
+    return svg(`<path fill-rule="evenodd" d="${d}ZM10.3 8a2.3 2.3 0 1 0-4.6 0a2.3 2.3 0 1 0 4.6 0Z"/>`, true);
+  })(),
+};
 const TOOLS = [
-  { id: 'select', label: 'Select', key: 'V', title: 'Click or drag to select rows; ⇧-click extends (V)' },
-  { id: 'adjust', label: 'Drag', key: 'D', title: 'Drag up / down to raise / lower the selection, ⇧ for fine (D)' },
-  { id: 'pencil', label: 'Pencil', key: 'P', title: 'Draw the curve: with several channels active their average follows the pointer and each keeps its offset (white balance); with one channel it follows exactly. The feather softens the ends (P)' },
-  { id: 'eraser', label: 'Eraser', key: 'E', title: 'Brush rows back to the compare state (E)' },
+  { id: 'select', label: 'Select', key: 'V', title: 'Pick rows: click the chart, or drag across it. ⇧-click extends (V)' },
+  { id: 'adjust', label: 'Raise / lower', key: 'D', title: 'Drag up or down on the chart to raise or lower the picked rows, ⇧ for fine (D)' },
+  { id: 'pencil', label: 'Draw', key: 'P', title: 'Drag across the chart to draw a new curve (P)' },
+  { id: 'eraser', label: 'Restore', key: 'E', title: 'Brush across the chart to put rows back as they are in the compare state (E)' },
 ];
 const UNITS = {
   words: { label: 'words', k: 1, dp: 0 },
@@ -77,6 +94,7 @@ const MAPS = {
 const DEFAULT_PREFS = {
   mode: 'delta', units: 'words', step: 'w32', feather: 8, channels: [1, 1, 1], show: [1, 1, 1], tool: 'select',
   view: { x0: -0.5, x1: 160 }, mapping: 'full', custom: { blackCode: 0, whiteCode: 1023, whiteRow: 940 }, bits: 8, tab: 'rows',
+  tview: 'rows', tdelta: 'id',     // Table tab: one line per row or per input level; Δ columns from identity or compare
   calIdle: 5, v: 2,
 };
 const CAL_IDLE = [2, 5, 10, 20, 30];   // minutes without activity before live ends calibration mode
@@ -132,7 +150,8 @@ const S = {
   saved: { at: null, size: 0, error: null, timer: 0, prefsTimer: 0 },
   tl: { off: 0, follow: true, layout: [] },
   geo: { w: 1, h: 1, y0: 0, y1: 1 },
-  sideKey: '', cmpKey: '',
+  sideKey: '', cmpKey: '', theadKey: '', tbarKey: '', hintKey: '',
+  lv: null, tScroll: false,   // Table tab: level cache; scroll to the selection on the next render
   ready: false, pendingRead: null,   // the autosaved session is restored once the parent's storage arrives
 };
 globalThis.LGEditor = { get state() { return S; } };   // for poking at it from the console
@@ -164,7 +183,7 @@ const CSS = `
 #editor .pill.ok { color: var(--ok); border-color: currentColor; }
 #editor .pill.bad { color: var(--bad); border-color: currentColor; }
 #editor .pill.live { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 600; }
-#editor .ed-bar, #editor .ed-tv, #editor .ed-views, #editor .ed-guide { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+#editor .ed-bar, #editor .ed-tv, #editor .ed-views { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
 #editor .ed-tv { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
 #editor .ed-tv.live { border-color: var(--bad); box-shadow: inset 0 0 0 1px var(--bad); }
 #editor .sep { width: 1px; align-self: stretch; background: var(--line); margin: 2px; }
@@ -183,13 +202,30 @@ const CSS = `
 #editor details.menu[open] > summary { border-color: var(--accent); }
 #editor .menu-body { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; min-width: 320px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px; box-shadow: 0 8px 28px rgba(0,0,0,.22); display: flex; flex-direction: column; gap: 4px; }
 #editor .menu-body button { text-align: left; }
-#editor .menu-body.shape { width: 360px; gap: 6px; }
-#editor .menu-body.shape button { display: flex; flex-direction: column; gap: 2px; padding: 7px 10px; }
-#editor .menu-body.shape .d { font-size: 11.5px; color: var(--muted); line-height: 1.35; white-space: normal; }
-#editor .menu-body.shape .foot { padding: 2px 4px 0; }
+#editor .menu-body.rich { width: 360px; gap: 6px; }
+#editor .menu-body.rich > button, #editor .menu-body.rich .opts > button { display: flex; flex-direction: column; gap: 2px; padding: 7px 10px; width: 100%; }
+#editor .menu-body.rich .d { font-size: 11.5px; color: var(--muted); line-height: 1.35; white-space: normal; font-weight: 400; }
+#editor .menu-body.rich p { margin: 0 4px; }
+#editor .menu-body.wide { width: 660px; max-width: calc(100vw - 40px); flex-direction: row; gap: 14px; }
+#editor .menu-body.wide > .col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+#editor .menu-body .foot { padding: 2px 4px 0; }
+#editor .menu-body .opts { display: flex; flex-direction: column; gap: 4px; }
+#editor .menu-body .opts > button.on { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--bg)); }
+#editor .menu-body .line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 4px; }
 #editor .menu-body.right { left: auto; right: 0; }
 #editor .menu-body label { margin: 0; }
 #editor .menu-body .hd { font-size: 11px; color: var(--muted); padding: 6px 4px 0; text-transform: uppercase; letter-spacing: .04em; }
+#editor .menu-body .hd:first-child { padding-top: 2px; }
+#editor .menu-body button.danger b { color: var(--bad); }
+#editor #ed-sessmenu > summary { padding: 3px 10px; font-size: 12.5px; }
+#editor #ed-sessmenu > summary.ok { color: var(--ok); }
+#editor #ed-sessmenu > summary.bad { color: var(--bad); border-color: var(--bad); }
+#editor .ed-charthead { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0 6px; }
+#editor .seg.tools > button { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; }
+#editor .seg.tools > button svg { flex: none; }
+#editor #ed-chartmenu > summary { display: inline-flex; align-items: center; gap: 6px; }
+#editor .ed-toolhint { font-size: 12.5px; line-height: 1.4; margin: 0 0 6px; padding: 5px 10px; border-radius: 6px; border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+#editor .ed-toolhint b.cW { color: var(--fg); }
 #editor .ed-bar { gap: 5px; }
 #editor .ed-bar > button, #editor .ed-bar summary { padding: 4px 10px; }
 #editor .ed-bar.live { background: color-mix(in srgb, var(--bad) 10%, transparent); border-radius: 8px; box-shadow: 0 0 0 1px var(--bad); padding: 3px 4px; }
@@ -262,23 +298,39 @@ const CSS = `
 #editor .ed-stepper .u { flex: 1; color: var(--muted); font-size: 12px; }
 #editor .ed-foot { align-items: center; margin-top: 8px !important; }
 #editor .ed-foot #ed-hint { text-align: right; }
-#editor .vt-head, #editor .vt-row { display: grid; grid-template-columns: 16px 34px 66px 34px repeat(3, 50px) repeat(3, 46px) 42px; column-gap: 3px; align-items: center; font: 11.5px ui-monospace, Menlo, monospace; font-variant-numeric: tabular-nums; }
+/* Table tab: a virtual list. Every row: lock, row, codes, 8-bit, R G B, ΔR ΔG ΔB, step. By level: level, %, row, R G B, Δ, step. */
+#editor .vt-grp, #editor .vt-head, #editor .vt-row { display: grid; grid-template-columns: 18px 34px 66px 34px repeat(3, 50px) repeat(3, 46px) 44px; column-gap: 3px; align-items: center; font: 11.5px ui-monospace, Menlo, monospace; font-variant-numeric: tabular-nums; }
+#editor .lv .vt-grp, #editor .lv .vt-head, #editor .lv .vt-row { grid-template-columns: 40px 46px 52px repeat(3, 50px) repeat(3, 46px) 48px; }
+#editor .vt-grp { color: var(--muted); padding: 4px 6px 0 4px; font: 11px -apple-system, BlinkMacSystemFont, sans-serif; }
+#editor .vt-grp span { text-align: center; border-bottom: 1px solid var(--line); margin: 0 2px; padding-bottom: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#editor .vt-grp span:empty { border: 0; }
 #editor .vt-head { color: var(--muted); padding: 2px 6px 3px 4px; border-bottom: 1px solid var(--line); }
 #editor .vt-head span, #editor .vt-row span { text-align: right; overflow: hidden; white-space: nowrap; }
+#editor .vt-head span[title] { cursor: help; }
 #editor .ed-tablewrap { overflow-x: auto; }
 #editor .ed-tablewrap > div { min-width: 520px; }
-#editor .vt { height: 440px; overflow-y: auto; position: relative; }
+#editor .vt { height: 400px; overflow-y: auto; position: relative; }
 #editor .vt-spacer { position: relative; }
-#editor .vt-row { position: absolute; left: 0; right: 0; height: 20px; padding: 0 4px; border-radius: 4px; }
+#editor .vt-row { position: absolute; left: 0; right: 0; height: 20px; padding: 0 4px; border-radius: 4px; cursor: pointer; }
 #editor .vt-row:hover { background: var(--card); }
-#editor .vt-row span.lk { text-align: center; cursor: pointer; color: #c77700; }
-#editor .vt-row.sel { background: rgba(0,113,227,.15); }
+#editor .vt-row span.lk { text-align: center; color: #c77700; }
+#editor .vt-row:hover span.lk:empty::after { content: '🔒'; opacity: .3; }
+#editor .vt-row.touch { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+#editor .vt-row.sel { background: color-mix(in srgb, var(--accent) 22%, transparent); box-shadow: inset 3px 0 0 var(--accent); }
 #editor .vt-row.hr { color: var(--muted); }
 #editor .vt-row .m { color: var(--muted); }
-#editor .vt-row .v { cursor: text; }
-#editor .f1 { color: var(--bad); font-weight: 600; } #editor .f2 { color: #c98a00; } #editor .f3 { color: #e0641a; }
+#editor .vt-row .v { cursor: text; border-radius: 3px; }
+#editor .vt-row .v:hover { box-shadow: inset 0 0 0 1px var(--line); }
+#editor .f1 { color: var(--muted); } #editor .f2 { color: #4a8fd8; } #editor .f3 { color: #a06cc8; }
 #editor #ed-cellinput { position: absolute; height: 20px; box-sizing: border-box; padding: 0 3px; font: 11.5px ui-monospace, Menlo, monospace; text-align: right; z-index: 5; border-radius: 3px; }
-#editor .flagsum button { padding: 0 6px; font-size: 11.5px; }
+#editor .ed-tbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 4px; }
+#editor .ed-flags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 4px 0 2px; font-size: 12px; }
+#editor .ed-flags button { padding: 1px 8px; font-size: 12px; border-radius: 999px; }
+#editor .ed-flags button::before { content: '●'; margin-right: 4px; font-size: 10px; vertical-align: 1px; }
+#editor .ed-flags button.f1::before { color: var(--muted); } #editor .ed-flags button.f2::before { color: #4a8fd8; } #editor .ed-flags button.f3::before { color: #a06cc8; }
+#editor .ed-flags button.f1, #editor .ed-flags button.f2, #editor .ed-flags button.f3 { color: var(--fg); font-weight: 400; }
+#editor .ed-flags button:disabled::before { color: var(--muted) !important; }
+#editor .ed-tfoot { margin-top: 6px; line-height: 1.4; }
 #editor .ed-list { max-height: 440px; overflow: auto; margin-top: 6px; }
 #editor .hi { display: grid; grid-template-columns: 14px 1fr auto; gap: 6px; align-items: center; padding: 3px 6px; border-radius: 5px; cursor: pointer; font-size: 12px; }
 #editor .hi:hover { background: var(--card); }
@@ -301,6 +353,9 @@ const CSS = `
 #editor .card .row button { padding: 1px 7px; font-size: 11.5px; }
 #editor .ed-help { position: fixed; z-index: 100; right: 24px; bottom: 24px; width: 560px; max-width: calc(100vw - 48px); max-height: 80vh; overflow: auto; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; box-shadow: 0 12px 40px rgba(0,0,0,.3); font-size: 12.5px; }
 #editor .ed-help td { padding: 2px 12px 2px 0; vertical-align: top; }
+#editor .ed-help ol { margin: 0 0 8px; padding-left: 20px; }
+#editor .ed-help li { margin: 4px 0; line-height: 1.45; }
+#editor #ed-find { width: 70px; }
 #editor kbd { font: 11px ui-monospace, Menlo, monospace; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; background: var(--bg); }
 #editor .ed-empty .row { margin: 10px 0; }
 #editor .legend label { margin: 0 2px 0 0; gap: 3px; font-size: 12px; font-weight: 600; }
@@ -317,8 +372,17 @@ function build() {
   <span id="ed-sync" class="pill" hidden></span>
   <span id="ed-livepill" class="pill live" hidden>CONTINUOUS UPLOAD</span>
   <span class="grow"></span>
-  <span id="ed-saved" class="muted small"></span>
-  <button id="ed-helpbtn" class="small" title="Keyboard shortcuts (?)">Keys ?</button>
+  <details class="menu" id="ed-sessmenu"><summary id="ed-saved" title="Your work saves itself in this browser. Export, import or start over here">Session ▾</summary><div class="menu-body right rich">
+    <div class="hd">Your work in this browser</div>
+    <p class="d">Every state, save state, upload and lock is saved here as you go, and comes back after a reload.</p>
+    <p id="ed-sessinfo" class="small"></p>
+    <button id="ed-sx"><b>Export session</b><span class="d">Download all of it as one .json: keep a copy somewhere safe, or move it to another browser.</span></button>
+    <button id="ed-si"><b>Import session…</b><span class="d">Open a session .json. It replaces the current session (asks first).</span></button>
+    <div class="hd">Tidy up</div>
+    <button id="ed-compact"><b>Compact history</b><span class="d">Drop states nothing points at. Keeps the current state, save states, uploads, backups and the steps that led to them.</span></button>
+    <button id="ed-new" class="danger"><b>Start a new session…</b><span class="d">Clears this browser's session so you start empty. Export first to keep it.</span></button>
+  </div></details>
+  <button id="ed-helpbtn" class="small" title="How to use the editor, and the keyboard shortcuts (?)">? Help</button>
 </div>
 <div id="ed-empty" class="ed-empty">
   <p><b>Load a LUT to start.</b> The editor only works on a table from a real source (a TV read, a file or a backup), never a made-up one.</p>
@@ -327,19 +391,16 @@ function build() {
 </div>
 <div id="ed-main" hidden>
   <div class="ed-bar" id="ed-tvbar">
-    <details class="menu" id="ed-loadmenu"><summary>Load ▾</summary><div class="menu-body" id="ed-loadbody"></div></details>
-    <button id="ed-undo" title="Undo (⌘Z / Ctrl+Z)">↶</button>
-    <button id="ed-redo" title="Redo (⇧⌘Z / Ctrl+Y)">↷</button>
-    <button id="ed-snap" title="Save state: name the current state so it's easy to come back to (⌘S / Ctrl+S)">★ Save</button>
-    <span class="sep"></span>
-    <span class="seg" id="ed-tools"></span>
-    <span class="sep"></span>
-    <label class="small">Compare <select id="ed-cmp"></select></label>
-    <details class="menu" id="ed-exportmenu"><summary>Export ▾</summary><div class="menu-body">
+    <details class="menu" id="ed-loadmenu"><summary title="Open a LUT to edit: read the TV, a file, or a backup">Open ▾</summary><div class="menu-body" id="ed-loadbody"></div></details>
+    <details class="menu" id="ed-exportmenu"><summary title="Download the current state">Export ▾</summary><div class="menu-body">
       <button id="ed-xcube">Current state as .cube</button>
       <button id="ed-xjson">Current state as .json (exact words, loads back)</button>
       <button id="ed-xsession">Whole session as .json (history, save states, uploads)</button>
     </div></details>
+    <span class="sep"></span>
+    <button id="ed-undo" title="Undo (⌘Z / Ctrl+Z)">↶ Undo</button>
+    <button id="ed-redo" title="Redo (⇧⌘Z / Ctrl+Y)">↷ Redo</button>
+    <button id="ed-snap" title="Save state: give the current state a name so it's easy to come back to, compare against or upload later (⌘S / Ctrl+S)">★ Save state</button>
     <span class="grow"></span>
     <span id="ed-livehint" class="small" hidden title="Continuous upload writes every edit to the Practice TV as you make it">see edits as you make them →</span>
     <button id="ed-read" title="Read the TV's 1D LUT for the picture mode on screen">Read TV</button>
@@ -357,29 +418,42 @@ function build() {
   <div class="ed-work">
     <div class="ed-left">
       <div id="ed-prslot"></div>
-      <div class="ed-views">
-        <span class="small muted">Y</span><span class="seg" id="ed-modes"></span>
-        <span class="small muted">in</span><span class="seg" id="ed-units" title="How values are shown and typed (chart, inspector, rows): LG words 0–32767 (what the TV stores, exact), 10-bit code values 0–1023, or percent of full scale"></span>
-        <span class="sep"></span>
-        <span class="seg" id="ed-viewbtns"></span>
-        <button id="ed-zoomin" class="small" title="Zoom in (=)">+</button>
-        <button id="ed-zoomout" class="small" title="Zoom out (−)">−</button>
-        <button id="ed-fit" class="small" title="Zoom to the selection (F, or double-click the chart). Pinch or ⌘/⌥ + wheel zooms, ⇧ + wheel or Space-drag pans">Fit</button>
-        <span class="legend" id="ed-legend"></span>
-        <span id="ed-viewinfo" class="muted small"></span>
+      <div class="ed-charthead">
+        <span class="seg tools" id="ed-tools"></span>
+        <span class="grow"></span>
+        <label class="small" title="The dashed lines on the chart. Restore and Shape ▾ → Undo my edits here go back to it">Compare with <select id="ed-cmp"></select></label>
+        <details class="menu" id="ed-chartmenu"><summary title="Chart settings: what it shows, units, curves, input signal">${ICON.gear}Chart ▾</summary><div class="menu-body right rich wide"><div class="col">
+          <div class="hd">The chart shows (M)</div>
+          <div class="opts" id="ed-modes"></div>
+          </div><div class="col">
+          <div class="hd">Numbers in</div>
+          <div class="line"><span class="seg" id="ed-units"></span></div>
+          <p class="d">Used everywhere: chart, panel, table, typing. LG words (0–32767) are what the TV stores, exactly; one 10-bit code is 32 words.</p>
+          <div class="hd">Curves</div>
+          <div class="line legend" id="ed-legend"></div>
+          <div class="hd">Strip under the chart</div>
+          <div class="line"><span class="seg" id="ed-bits"><button data-bits="8" class="small">8-bit levels</button><button data-bits="10" class="small">10-bit codes</button></span></div>
+          <p class="d">8-bit is what most test patterns and video use; 10-bit is every code the TV can receive.</p>
+          <div class="hd">Input signal</div>
+          <div class="line"><select id="ed-map"></select></div>
+          <div class="line small" id="ed-custom" hidden>black code <input id="ed-cblack" type="number" min="0" max="1022"> white code <input id="ed-cwhite" type="number" min="1" max="1023"> → row <input id="ed-crow" type="number" min="1" max="1023"></div>
+          <p class="d" id="ed-mapinfo"></p>
+        </div></div></details>
       </div>
+      <div id="ed-toolhint" class="ed-toolhint"></div>
       <div class="ed-chartwrap" id="ed-chartwrap">
         <canvas id="ed-chart"></canvas>
         <canvas id="ed-strip"></canvas>
         <div id="ed-tip" class="tip" hidden></div>
       </div>
-      <div class="ed-guide">
-        <label class="small">Input <select id="ed-map"></select></label>
-        <span id="ed-custom" class="small" hidden>black code <input id="ed-cblack" type="number" min="0" max="1022"> white code <input id="ed-cwhite" type="number" min="1" max="1023"> → row <input id="ed-crow" type="number" min="1" max="1023"></span>
-        <span id="ed-mapinfo" class="muted small"></span>
-        <span class="sep"></span>
-        <span class="seg" id="ed-bits"><button data-bits="8" class="small">8-bit levels</button><button data-bits="10" class="small">10-bit codes</button></span>
-        <label class="small">Find <input id="ed-find" type="number" min="0" max="1023" placeholder="level"></label>
+      <div class="ed-views">
+        <span class="small muted">Zoom</span><span class="seg" id="ed-viewbtns"></span>
+        <button id="ed-zoomout" class="small" title="Zoom out (−)">−</button>
+        <button id="ed-zoomin" class="small" title="Zoom in (=)">+</button>
+        <button id="ed-fit" class="small" title="Zoom to the selection (F, or double-click the chart). Pinch or ⌘/⌥ + wheel zooms, ⇧ + wheel or Space-drag pans">Fit</button>
+        <span id="ed-viewinfo" class="muted small"></span>
+        <span class="grow"></span>
+        <label class="small" title="Type an input level and press Enter to pick it">Go to <input id="ed-find" type="number" min="0" max="1023" placeholder="level"></label>
         <span id="ed-findinfo" class="muted small"></span>
       </div>
       <div class="ed-tl"><canvas id="ed-timeline"></canvas><div id="ed-tltip" class="tip" hidden></div></div>
@@ -416,7 +490,7 @@ function build() {
         </div>
       </div>
       <div class="row ed-foot">
-        <details class="menu" id="ed-shapemenu"><summary class="small" title="Straighten, ramp from black, undo edits on the selected rows">Shape ▾</summary><div class="menu-body shape">
+        <details class="menu" id="ed-shapemenu"><summary class="small" title="Straighten, ramp from black, undo edits on the selected rows">Shape ▾</summary><div class="menu-body rich">
           <button id="ed-line"><b>Straighten the selection</b><span class="d">The first and last selected rows stay put; every row between them goes onto a straight line. Irons out bumps and wiggles. Select at least 3 rows.</span></button>
           <button id="ed-black"><b>Straight ramp up from black</b><span class="d">Rows 0 up to the last selected row become a clean straight ramp from black to that row, keeping its colour balance (R:G:B). A fresh start for the shadows.</span></button>
           <button id="ed-revert"><b>Undo my edits here</b><span class="d" id="ed-revert-d">The selected rows go back to the compare state, fading out over the feather. Other rows are not touched.</span></button>
@@ -428,13 +502,21 @@ function build() {
       </div>
     </div>
     <div class="ed-panel ed-side">
-      <span class="seg" id="ed-tabs"><button data-tab="rows" class="small">Rows</button><button data-tab="history" class="small">History</button><button data-tab="states" class="small">Save states</button><button data-tab="uploads" class="small">Uploads</button><button data-tab="session" class="small">Session</button></span>
+      <span class="seg" id="ed-tabs"><button data-tab="rows" class="small">Table</button><button data-tab="history" class="small">History</button><button data-tab="states" class="small">Save states</button><button data-tab="uploads" class="small">Uploads</button></span>
       <div id="ed-pane-rows">
-      <div class="row" style="margin-top:0"><span id="ed-tdelta" class="muted small"></span><span class="grow"></span><span id="ed-flagsum" class="small flagsum"></span></div>
-      <div class="ed-tablewrap"><div>
+      <div class="ed-tbar">
+        <span class="seg" id="ed-tview"><button data-tview="rows" class="small" title="All 1024 rows of the TV's table, exactly as they upload. Double-click a value to type it">Every row</button><button data-tview="levels" class="small" title="One line per input level: the steps a test pattern shows. Click one to pick it, as in the strip under the chart">By level</button></span>
+        <span class="grow"></span>
+        <span class="small muted">Change from</span>
+        <span class="seg" id="ed-tdelta"><button data-tdelta="id" class="small" title="Identity: a table that changes nothing (a straight line). A TV's own table already differs from it a little">identity</button><button data-tdelta="cmp" class="small" title="The compare state (Compare with, above the chart): exactly what you changed from it">compare</button></span>
+      </div>
+      <div class="ed-flags" id="ed-flagsum"></div>
+      <div class="ed-tablewrap"><div id="ed-tgrid">
+        <div class="vt-grp" id="ed-tgrp"></div>
         <div class="vt-head" id="ed-thead"></div>
         <div class="vt" id="ed-table"><div class="vt-spacer" id="ed-tspacer"><div id="ed-trows"></div><input id="ed-cellinput" type="text" hidden></div></div>
       </div></div>
+      <div class="ed-tfoot small muted" id="ed-tfoot"></div>
       </div>
       <div id="ed-pane-history" hidden><div id="ed-hlist" class="ed-list"></div></div>
       <div id="ed-pane-states" hidden>
@@ -444,12 +526,6 @@ function build() {
       <div id="ed-pane-uploads" hidden>
         <div id="ed-ulist" class="ed-list"></div>
       </div>
-      <div id="ed-pane-session" hidden>
-        <p id="ed-sessinfo" class="small"></p>
-        <div class="row"><button id="ed-sx" class="small">Export session</button><button id="ed-si" class="small">Import session…</button></div>
-        <div class="row"><button id="ed-compact" class="small" title="Drop states nothing points at (no save state, upload, or the current state's ancestry)">Compact history</button><button id="ed-new" class="small">New session…</button></div>
-        <p class="muted small">The session (every state, save state, upload and lock) autosaves in this browser and comes back after a reload. Export it to keep it somewhere safe or move it to another browser.</p>
-      </div>
     </div>
     </div>
   </div>
@@ -458,34 +534,43 @@ function build() {
 <input type="file" id="ed-file" accept=".cube,.json" hidden>
 <input type="file" id="ed-sessionfile" accept=".json" hidden>`;
 
-  $('ed-tools').innerHTML = TOOLS.map(t => `<button data-tool="${t.id}" title="${esc(t.title)}">${t.label}</button>`).join('');
-  $('ed-modes').innerHTML = MODES.map(m => `<button data-mode="${m.id}" class="small" title="${esc(m.title)}">${m.label}</button>`).join('');
+  $('ed-tools').innerHTML = TOOLS.map(t => `<button data-tool="${t.id}" title="${esc(t.title)}">${ICON[t.id]}${t.label}</button>`).join('');
+  $('ed-modes').innerHTML = MODES.map(m => `<button data-mode="${m.id}"><b>${m.name}</b><span class="d">${esc(m.desc)}</span></button>`).join('');
   $('ed-viewbtns').innerHTML = VIEWS.map((v, i) => `<button data-view="${i}" class="small" title="Rows ${Math.max(0, Math.ceil(v.x0))}–${Math.floor(v.x1)} (${v.key})">${v.label}</button>`).join('');
-  $('ed-units').innerHTML = Object.entries(UNITS).map(([k, u]) => `<button data-units="${k}" class="small">${u.label}</button>`).join('');
+  $('ed-units').innerHTML = Object.entries(UNITS).map(([k, u]) => `<button data-units="${k}" class="small">${k === 'words' ? 'LG words' : k === 'code' ? '10-bit codes' : '% of full'}</button>`).join('');
   $('ed-map').innerHTML = Object.entries(MAPS).map(([k, m]) => `<option value="${k}">${m.label}</option>`).join('');
   $('ed-step').innerHTML = `<optgroup label="LG words (1/32767)">${STEPS.filter(s => s.mode === 'words').map(s => `<option value="${s.id}">${s.label}</option>`).join('')}</optgroup>`
     + `<optgroup label="Percent of the row's value">${STEPS.filter(s => s.mode === 'percent').map(s => `<option value="${s.id}">${s.label}</option>`).join('')}</optgroup>`;
-  $('ed-legend').innerHTML = CH.map((c, i) => `<label style="color:${CH_COL[i]}"><input type="checkbox" data-show="${i}">${c}</label>`).join('');
-  $('ed-thead').innerHTML = '<span title="Locked">🔒</span><span>row</span><span title="10-bit input codes that read this row">codes</span><span title="8-bit levels that read this row">8-bit</span><span class="cR">R</span><span class="cG">G</span><span class="cB">B</span><span class="cR">ΔR</span><span class="cG">ΔG</span><span class="cB">ΔB</span><span title="Smallest rise from the row below (all channels)">step</span>';
-  $('ed-helpbox').innerHTML = `<div class="row" style="margin:0 0 6px"><b>Keyboard</b><span class="grow"></span><button id="ed-helpclose" class="small">Close</button></div>
+  $('ed-legend').innerHTML = CH.map((c, i) => `<label style="color:${CH_COL[i]}"><input type="checkbox" data-show="${i}">${['Red', 'Green', 'Blue'][i]}</label>`).join('');
+  $('ed-helpbox').innerHTML = `<div class="row" style="margin:0 0 6px"><b>Getting started</b><span class="grow"></span><button id="ed-helpclose" class="small">Close</button></div>
+<ol>
+<li><b>See changes as you make them.</b> Press <b>● Continuous upload</b> (top right): every edit is written to the TV straight away. Or edit first and press <b>Upload</b> when you're done.</li>
+<li><b>Show a test pattern</b> on the TV, such as near-black steps. (The Practice TV shows one above the chart.)</li>
+<li><b>Pick a step that looks wrong on the TV:</b> click its number in the strip under the chart, or a row in the <b>Table</b>. Go by the screen, not the numbers: a good table often has uneven steps, because it evens out the panel.</li>
+<li><b>Fix it</b> with the <b>+ / −</b> buttons on the right. <b>White</b> moves all three channels (brightness); <b>Red</b>, <b>Green</b> and <b>Blue</b> change the tint. <b>Step</b> is how far one press goes; <b>Feather</b> blends the change into the rows around it.</li>
+<li><b>Keep what you like.</b> <b>★ Save state</b> names a version. <b>Undo</b> goes back step by step, and nothing is ever lost: History and the timeline under the chart keep every step.</li>
+<li><b>Finish.</b> Stop continuous upload. Every upload backs up what the TV had first: <b>Open ▾</b> and the <b>Uploads</b> tab take you back to it.</li>
+</ol>
+<p class="muted">Your work saves itself in this browser (<b>Session ▾</b>, top right). Advanced: draw on the chart with the tools above it; <b>⚙ Chart</b> changes what the chart shows and the input signal.</p>
+<div class="row" style="margin:12px 0 6px"><b>Keyboard</b></div>
 <table>
-<tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Nudge the selection by the step (<kbd>⇧</kbd> ×10) on the active channels</td></tr>
-<tr><td><kbd>W</kbd> <kbd>R</kbd> <kbd>G</kbd> <kbd>B</kbd></td><td>Active channels: all, or just one</td></tr>
+<tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Raise / lower the selection by the step (<kbd>⇧</kbd> ×10) on the active channels</td></tr>
+<tr><td><kbd>W</kbd> <kbd>R</kbd> <kbd>G</kbd> <kbd>B</kbd></td><td>Active channels: all (white), or just one</td></tr>
 <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Move the selection a row (<kbd>⇧</kbd> extends)</td></tr>
 <tr><td><kbd>⌥</kbd> <kbd>←</kbd> <kbd>→</kbd></td><td>Previous / next 8-bit level (or 10-bit code): edits the two rows it reads, weighted</td></tr>
 <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>Feather −/+ (rows the change fades over)</td></tr>
 <tr><td><kbd>,</kbd> <kbd>.</kbd></td><td>Smaller / larger step</td></tr>
-<tr><td><kbd>V</kbd> <kbd>D</kbd> <kbd>P</kbd> <kbd>E</kbd></td><td>Tools: select, drag, pencil, eraser</td></tr>
+<tr><td><kbd>V</kbd> <kbd>D</kbd> <kbd>P</kbd> <kbd>E</kbd></td><td>Chart tools: select, raise / lower, draw, restore</td></tr>
 <tr><td><kbd>L</kbd></td><td>Lock / unlock the selected rows</td></tr>
 <tr><td><kbd>⌘Z</kbd> <kbd>⇧⌘Z</kbd></td><td>Undo / redo (Ctrl+Z / Ctrl+Y). Nothing is lost: undo then edit starts a branch, still on the timeline</td></tr>
 <tr><td><kbd>⌘S</kbd></td><td>Save state (name the current state)</td></tr>
-<tr><td><kbd>M</kbd></td><td>Chart: Δ identity → value → step → Δ compare</td></tr>
-<tr><td><kbd>1</kbd>…<kbd>5</kbd> <kbd>F</kbd> <kbd>=</kbd> <kbd>−</kbd></td><td>Views: black, shadows, low, all, top · fit selection · zoom</td></tr>
+<tr><td><kbd>M</kbd></td><td>What the chart shows: change from identity → value → step → change from compare</td></tr>
+<tr><td><kbd>1</kbd>…<kbd>5</kbd> <kbd>F</kbd> <kbd>=</kbd> <kbd>−</kbd></td><td>Zoom: black, shadows, low, all, top · fit the selection · in / out</td></tr>
 <tr><td><kbd>Home</kbd> <kbd>End</kbd></td><td>Row 0 / the last row an input reaches</td></tr>
 <tr><td><kbd>U</kbd></td><td>Back up, then upload (asks first)</td></tr>
 <tr><td><kbd>Esc</kbd></td><td>Clear the selection, close this</td></tr>
 </table>
-<p class="muted">Mouse: click / drag rows in the chart or the table; click a level in the strip; double-click a table value to type it. Space-drag or ⇧-wheel pans, pinch or ⌘/⌥-wheel zooms.</p>`;
+<p class="muted">Mouse: click or drag across rows in the chart, click a level in the strip or the table, double-click a value in Table → Every row to type it. Space-drag or ⇧-wheel pans, pinch or ⌘/⌥-wheel zooms.</p>`;
 }
 
 // ---------------------------------------------------------------- messages
@@ -523,7 +608,9 @@ function sanitizePrefs(p) {
   if (!MAPS[p.mapping]) p.mapping = d.mapping;
   if (!p.custom || typeof p.custom !== 'object') p.custom = d.custom;
   p.bits = p.bits === 10 ? 10 : 8;
-  if (!['history', 'states', 'uploads', 'session'].includes(p.tab)) p.tab = d.tab;
+  if (!['history', 'states', 'uploads'].includes(p.tab)) p.tab = d.tab;   // 'session' moved to the title bar
+  if (p.tview !== 'levels') p.tview = 'rows';
+  if (p.tdelta !== 'cmp') p.tdelta = 'id';
   if (!CAL_IDLE.includes(p.calIdle)) p.calIdle = d.calIdle;
   return p;
 }
@@ -570,7 +657,7 @@ function fitSel() { if (S.sel) { const pad = Math.max(3, (S.sel.hi - S.sel.lo) *
 function select(sel, { reveal = true, scroll = true } = {}) {
   S.sel = sel;
   if (sel && reveal) revealSel();
-  if (sel && scroll) scrollTableTo(sel.lo, sel.hi);
+  if (sel && scroll) scrollTableToSel();
   renderSoon();
 }
 function selRows(a, b, anchor = a) {
@@ -858,7 +945,7 @@ function onTVRead(rec, w) {
   else S.hist.add(w, { parent: null, kind: 'tv', label, meta: { mode: rec.pictureMode || null, at: rec.at }, select: false });
   S.ver++; saveSoon();
   const d = E.diffSummary(w, cur());
-  note(d.rows ? `TV read: it differs from the current state in ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)}). Load ▾ → Last TV read to edit what's on the TV.` : 'TV read: it matches the current state.', d.rows ? '' : 'ok');
+  note(d.rows ? `TV read: it differs from the current state in ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)}). Open ▾ → Last TV read to edit what's on the TV.` : 'TV read: it matches the current state.', d.rows ? '' : 'ok');
   renderSoon();
 }
 App.on('connection', on => { if (!on) pauseLive('the TV disconnected'); renderSoon(); });
@@ -872,7 +959,7 @@ App.on('busy', b => { renderSoon(); if (!b && S.live.again) scheduleLive(100); }
 App.on('storage-error', e => {
   if (e && e.key === KEY_SESSION) {
     S.saved.error = e.message;
-    note('Autosave failed: this browser\'s storage is full. Export the session (Session tab), then compact the history.', 'bad');
+    note('Autosave failed: this browser\'s storage is full. Export the session (Session ▾, top right), then compact the history.', 'bad');
     renderSoon();
   }
 });
@@ -1138,6 +1225,7 @@ function theme() {
     fg: v('--fg'), muted: v('--muted'), bg: v('--bg'), line: v('--line'), accent: v('--accent'), bad: v('--bad'), ok: v('--ok'),
     sel: dark ? '78,161,255' : '0,113,227', lock: dark ? 'rgba(255,170,60,.18)' : 'rgba(255,150,0,.15)',
     head: dark ? 'rgba(255,255,255,.045)' : 'rgba(0,0,0,.04)', amber: '#d99a00', orange: '#e8661a', purple: '#9b59b6', blue: '#3b7dd8', gold: '#e2b400',
+    same: dark ? 'rgba(170,175,185,.75)' : 'rgba(110,115,125,.7)', small: '#4a8fd8', big: '#a06cc8',
   };
 }
 function fitCanvas(cv) {
@@ -1249,7 +1337,7 @@ function drawChart() {
   for (let r = r0; r <= r1; r++) {
     const f = a.flags[r];
     if (!f) continue;
-    g.fillStyle = f === E.FLAG.FLAT ? th.bad : f === E.FLAG.COMPRESSED ? th.amber : th.orange;
+    g.fillStyle = f === E.FLAG.FLAT ? th.same : f === E.FLAG.COMPRESSED ? th.small : th.big;
     const x = xOf(r, w);
     g.fillRect(x - Math.max(1, Math.min(3, pw / (r1 - r0 + 1) / 2)), PAD.t, Math.max(2, Math.min(6, pw / (r1 - r0 + 1))), 4);
   }
@@ -1300,8 +1388,9 @@ function drawStrip() {
   cells.forEach((l, i) => {
     const s = steps[i], x = px(l), ideal = l ? (m.rowOfCode(codeOfLevel(l, bits)) - m.rowOfCode(codeOfLevel(l - 1, bits))) * CW : 0;
     const ratio = l && s.step !== null && ideal > 0 ? s.step / ideal : null;
-    g.fillStyle = l === 0 ? 'rgba(128,128,128,.35)' : ratio === null ? 'rgba(128,128,128,.2)' : ratio <= 0 ? 'rgba(220,50,40,.8)'
-      : ratio < 0.5 ? 'rgba(224,160,0,.6)' : ratio > 2 ? 'rgba(232,102,26,.55)' : 'rgba(47,168,79,.28)';
+    // Neutral colours on purpose: an uneven step is often what the panel needs, not a mistake.
+    g.fillStyle = l === 0 || ratio === null ? 'rgba(128,128,128,.16)' : ratio <= 0 ? 'rgba(128,134,148,.6)'
+      : ratio < 0.5 ? 'rgba(74,143,216,.5)' : ratio > 2 ? 'rgba(160,108,200,.55)' : 'rgba(128,128,128,.16)';
     const x0 = x - cellW / 2 + 0.5, cw = Math.max(1, cellW - 1);
     g.fillRect(x0, 3, cw, h - 6);
     const picked = S.sel && S.sel.code && S.sel.code.bits === bits && S.sel.code.level === l;
@@ -1432,40 +1521,134 @@ function renderInspector() {
   const chs = S.prefs.channels, allOn = chs.every(Boolean);
   for (const col of $('ed-pad').querySelectorAll('.ed-col')) col.classList.toggle('on', col.dataset.col === 'w' ? allOn : !allOn && !!chs[+col.dataset.col]);
   $('ed-hint').textContent = has
-    ? '● marks what ↑ ↓ and dragging move · ⇧ ×10 · ? all keys'
+    ? '● marks what ↑ ↓ and the chart tools move · ⇧ ×10 · ? Help'
     : 'Click a row in the chart or the table, or a level in the strip. ⌥ ← → steps through 8-bit levels.';
 }
 
-function scrollTableTo(lo, hi) {
-  const box = $('ed-table');
-  if (!box) return;
-  const top = lo * ROW_H, bottom = (hi + 1) * ROW_H, h = box.clientHeight || 400;
+// ---------------------------------------------------------------- Table tab
+
+// Every input level (8-bit or 10-bit, as the strip): the row it reads, its output, its rise from the level below and
+// a flag like the rows' (same ≤ 0, under half, over twice the identity rise; the strip's colours).
+function levelTable() {
+  const bits = S.prefs.bits, key = `${S.ver}|${bits}`;
+  if (S.lv && S.lv.key === key) return S.lv;
+  const list = E.levelSteps(cur(), S.map, { bits, from: 0, to: bits === 8 ? 255 : 1023 });
+  const counts = { flat: 0, compressed: 0, stretched: 0 };
+  list.forEach((x, i) => {
+    x.flag = E.FLAG.NONE; x.ratio = null;
+    const ideal = i ? (x.row - list[i - 1].row) * CW : 0;
+    if (x.step === null || !(ideal > 0)) return;   // level 0, or below black with this mapping
+    x.ratio = x.step / ideal;
+    x.flag = x.ratio <= 0 ? E.FLAG.FLAT : x.ratio < 0.5 ? E.FLAG.COMPRESSED : x.ratio > 2 ? E.FLAG.STRETCHED : E.FLAG.NONE;
+    if (x.flag === E.FLAG.FLAT) counts.flat++; else if (x.flag === E.FLAG.COMPRESSED) counts.compressed++; else if (x.flag === E.FLAG.STRETCHED) counts.stretched++;
+  });
+  S.lv = { key, bits, list, counts };
+  return S.lv;
+}
+// What the table's Δ columns subtract: the compare state if picked (and there is one), else identity.
+function tableRef() {
+  const cmp = S.prefs.tdelta === 'cmp' ? cmpInfo() : null;
+  return cmp ? { words: cmp.words, label: cmp.label } : { words: null, label: 'identity' };
+}
+const isZero = s => /^[+−]?0(\.0+)?$/.test(s);
+function deltaCell(d, c) { const s = fmtD(d); return isZero(s) ? '<span class="m">·</span>' : `<span class="c${CH[c]}">${s}</span>`; }
+// The lines of the current view (levels or rows) that the selection covers, for scrolling.
+function selLines() {
+  const sel = S.sel;
+  if (!sel) return null;
+  if (S.prefs.tview !== 'levels') return [sel.lo, sel.hi];
+  const { list, bits } = levelTable();
+  if (sel.code && sel.code.bits === bits) return [sel.code.level, sel.code.level];
+  let a = list.findIndex(x => x.row > sel.lo - 1), b = a;
+  if (a < 0) return [list.length - 1, list.length - 1];
+  while (b + 1 < list.length && list[b + 1].row < sel.hi + 1) b++;
+  return [a, b];
+}
+function scrollTableToSel() {
+  const box = $('ed-table'), lines = selLines();
+  if (!box || !lines) return;
+  const top = lines[0] * ROW_H, bottom = (lines[1] + 1) * ROW_H, h = box.clientHeight || 400;
   if (top < box.scrollTop || bottom > box.scrollTop + h) box.scrollTop = Math.max(0, top - h / 3);
 }
+function renderTableHead(lv, ref) {
+  const unit = S.prefs.units === 'words' ? 'LG words' : S.prefs.units === 'code' ? '10-bit' : '%', bits = S.prefs.bits;
+  const key = [lv, unit, ref.label, bits].join('|');
+  if (key === S.theadKey) return;
+  S.theadKey = key;
+  $('ed-tgrid').classList.toggle('lv', lv);
+  const span = (a, b, t = '', title = '') => `<span style="grid-column:${a}/${b}"${title ? ` title="${esc(title)}"` : ''}>${esc(t)}</span>`;
+  const rgb = '<span class="cR">R</span><span class="cG">G</span><span class="cB">B</span>';
+  const delta = `change from ${ref.label}`;
+  const stepTitle = lv
+    ? 'Rise from the level below (the smallest channel), next to an untouched table. Grey: the same output as the level below. Blue: under half the untouched step. Purple: over twice. These aren\'t mistakes: a table often needs uneven steps to even out the panel. Judge by the screen'
+    : 'Rise from the row below (the smallest channel), next to an untouched table. Grey: no rise. Blue: under half the untouched step. Purple: over twice. These aren\'t mistakes: a table often needs uneven steps to even out the panel. Judge by the screen';
+  if (lv) {
+    $('ed-tgrp').innerHTML = span(1, 3, 'input') + span(3, 4) + span(4, 7, `output · ${unit}`, 'What the TV sends to the panel for this level (between two rows it blends both)') + span(7, 10, delta) + span(10, 11);
+    $('ed-thead').innerHTML = `<span title="${bits}-bit input level">${bits}-bit</span><span title="Input level as a percentage of white">%</span><span title="The row this level reads. Between two rows it reads both, weighted by distance">row</span>${rgb}${rgb}<span title="${esc(stepTitle)}">step</span>`;
+  } else {
+    $('ed-tgrp').innerHTML = span(1, 3) + span(3, 5, 'read by', 'Input levels that read this row') + span(5, 8, `value · ${unit}`, 'The table value: exactly what uploads') + span(8, 11, delta) + span(11, 12);
+    $('ed-thead').innerHTML = `<span title="Locked rows never move: click a row's lock cell (or press L)">🔒</span><span>row</span><span title="10-bit input codes that read this row">10-bit</span><span title="8-bit levels that read this row">8-bit</span>${rgb}${rgb}<span title="${esc(stepTitle)}">step</span>`;
+  }
+}
+function renderTableBars(lv) {
+  const c = lv ? levelTable().counts : an().counts;
+  let locked = 0; for (let r = 0; r < N; r++) if (S.locks[r]) locked++;
+  const key = [lv, c.flat, c.compressed, c.stretched, lv ? S.prefs.bits : an().counts.edited, locked].join('|');
+  if (key === S.tbarKey) return;
+  S.tbarKey = key;
+  const what = lv ? 'level' : 'row', btn = (f, n, word, title) => `<button data-jump="${f}" class="f${f}" ${n ? '' : 'disabled'} title="${esc(title)}">${word} · ${n}${n ? ' ›' : ''}</button>`;
+  const why = 'Not a mistake in itself: a table often needs uneven steps to even out the panel (to step over a level it posterises, for example). Judge by the screen';
+  $('ed-flagsum').innerHTML = `<span class="muted" title="${esc(`Where this table's steps differ from an untouched table's. ${why}`)}">Find ${what}s whose step is</span>`
+    + btn(1, c.flat, 'same as below', `${lv ? 'Levels with the same output as the level below' : 'Rows no higher than the row below'}. ${why}. Click for the next one`)
+    + btn(2, c.compressed, 'under half', `Under half an untouched table's step. ${why}. Click for the next one`)
+    + btn(3, c.stretched, 'over twice', `Over twice an untouched table's step. ${why}. Click for the next one`);
+  $('ed-tfoot').innerHTML = lv
+    ? 'Click a level to pick it, as in the strip under the chart · ⇧-click picks everything in between · 8-bit or 10-bit: ⚙ Chart'
+    : `Click a row to pick it · ⇧-click a range · double-click a value to type it · click the 🔒 cell to lock a row<br>${plural(an().counts.edited, 'row')} differ from identity${locked ? ` · 🔒 ${locked} locked` : ''}`;
+}
 function renderTable() {
-  const box = $('ed-table'), words = cur(), a = an(), cmp = cmpInfo(), ref = cmp && cmp.words, m = S.map;
-  $('ed-tspacer').style.height = `${N * ROW_H}px`;
-  const vsCmp = S.prefs.mode === 'ref' && ref;
-  $('ed-tdelta').textContent = vsCmp ? `Δ = minus compare (${cmp.label})` : 'Δ = minus identity';
-  const top = box.scrollTop, h = box.clientHeight || 440;
-  const first = Math.max(0, Math.floor(top / ROW_H) - 4), last = Math.min(N - 1, Math.ceil((top + h) / ROW_H) + 4);
+  if (S.prefs.tab !== 'rows') return;
+  const lv = S.prefs.tview === 'levels', box = $('ed-table'), words = cur(), m = S.map, ref = tableRef();
+  for (const b of $('ed-tview').children) b.classList.toggle('on', b.dataset.tview === S.prefs.tview);
+  for (const b of $('ed-tdelta').children) {
+    b.classList.toggle('on', b.dataset.tdelta === (ref.words ? 'cmp' : 'id'));
+    if (b.dataset.tdelta === 'cmp') b.disabled = !cmpInfo();
+  }
+  renderTableHead(lv, ref);
+  renderTableBars(lv);
+  const lt = lv ? levelTable() : null, count = lv ? lt.list.length : N;
+  $('ed-tspacer').style.height = `${count * ROW_H}px`;
+  if (S.tScroll) { S.tScroll = false; scrollTableToSel(); }
+  const top = box.scrollTop, h = box.clientHeight || 400;
+  const first = Math.max(0, Math.floor(top / ROW_H) - 4), last = Math.min(count - 1, Math.ceil((top + h) / ROW_H) + 4);
   let html = '';
-  for (let r = first; r <= last; r++) {
-    const sel = S.sel && r >= S.sel.lo && r <= S.sel.hi, f = a.flags[r];
-    const codes = m.codesForRow(r).map(c => c.code), lv = m.levelsForRow(r).map(l => l.level);
-    const codeTxt = r > m.lastRow ? 'headroom' : codes.length ? (codes.length > 3 ? `${codes[0]}–${codes[codes.length - 1]}` : codes.join('·')) : '—';
-    let cells = '';
-    for (let c = 0; c < 3; c++) cells += `<span class="v" data-c="${c}">${fmtW(words[c * N + r])}</span>`;
-    for (let c = 0; c < 3; c++) {
-      const d = words[c * N + r] - (vsCmp ? ref[c * N + r] : E.identityWord(r));
-      cells += `<span${d ? ` class="c${CH[c]}"` : ' class="m"'}>${d ? fmtD(d) : '·'}</span>`;
+  if (lv) {
+    const bits = lt.bits, max = bits === 8 ? 255 : 1023, sel = S.sel;
+    for (let i = first; i <= last; i++) {
+      const x = lt.list[i], picked = sel && sel.code && sel.code.bits === bits && sel.code.level === i;
+      const touch = sel && !picked && x.row > sel.lo - 1 && x.row < sel.hi + 1;
+      const pct = (x.code - m.blackCode) / (m.whiteCode - m.blackCode) * 100;
+      let cells = '';
+      for (let c = 0; c < 3; c++) cells += `<span>${fmtW(x.drive[c])}</span>`;
+      for (let c = 0; c < 3; c++) cells += deltaCell(x.drive[c] - (ref.words ? E.wordAt(ref.words, c, x.row) : x.row * MAXW / 1023), c);
+      const st = x.step === null ? '' : `<span class="f${x.flag}"${x.ratio === null ? '' : ` title="${Math.round(x.ratio * 100)} % of an untouched table's step${x.flag === E.FLAG.FLAT ? ': the same output as the level below' : ''}"`}>${fmtD(x.step)}</span>`;
+      html += `<div class="vt-row${picked ? ' sel' : touch ? ' touch' : ''}" data-l="${i}" style="top:${i * ROW_H}px">`
+        + `<span>${i}</span><span class="m">${pct < -1e-9 ? '—' : pct.toFixed(bits === 8 || i === max ? 1 : 2)}</span><span class="m">${x.row.toFixed(x.row % 1 ? 2 : 0)}</span>${cells}${st}</div>`;
     }
-    html += `<div class="vt-row${sel ? ' sel' : ''}${r > m.lastRow ? ' hr' : ''}" data-r="${r}" style="top:${r * ROW_H}px"><span class="lk" title="${S.locks[r] ? 'Locked: click to unlock' : 'Click to lock'}">${S.locks[r] ? '🔒' : ''}</span><span>${r}</span><span class="m">${codeTxt}</span><span class="m">${lv.join('·')}</span>${cells}<span class="f${f}">${r ? signed(a.minStep[r]) : ''}</span></div>`;
+  } else {
+    const a = an();
+    for (let r = first; r <= last; r++) {
+      const sel = S.sel && r >= S.sel.lo && r <= S.sel.hi, f = a.flags[r];
+      const codes = m.codesForRow(r).map(c => c.code), lvs = m.levelsForRow(r).map(l => l.level);
+      const codeTxt = r > m.lastRow ? 'headroom' : codes.length ? (codes.length > 3 ? `${codes[0]}–${codes[codes.length - 1]}` : codes.join('·')) : '—';
+      let cells = '';
+      for (let c = 0; c < 3; c++) cells += `<span class="v" data-c="${c}" title="Double-click to type">${fmtW(words[c * N + r])}</span>`;
+      for (let c = 0; c < 3; c++) cells += deltaCell(words[c * N + r] - (ref.words ? ref.words[c * N + r] : E.identityWord(r)), c);
+      html += `<div class="vt-row${sel ? ' sel' : ''}${r > m.lastRow ? ' hr' : ''}" data-r="${r}" style="top:${r * ROW_H}px">`
+        + `<span class="lk" title="${S.locks[r] ? 'Locked: click to unlock' : 'Click to lock: locked rows never move'}">${S.locks[r] ? '🔒' : ''}</span><span>${r}</span><span class="m">${codeTxt}</span><span class="m">${lvs.join('·')}</span>${cells}<span class="f${f}">${r ? signed(a.minStep[r]) : ''}</span></div>`;
+    }
   }
   $('ed-trows').innerHTML = html;
-  const c = a.counts;
-  let locked = 0; for (let r = 0; r < N; r++) if (S.locks[r]) locked++;
-  $('ed-flagsum').innerHTML = `<button data-jump="1" class="f1" title="Next flat or falling step (crush / clip)">flat ${c.flat}</button> <button data-jump="2" class="f2" title="Next compressed step (under half identity)">comp. ${c.compressed}</button> <button data-jump="3" class="f3" title="Next stretched step (over twice identity)">str. ${c.stretched}</button> <span class="muted">· ≠ identity ${c.edited}${locked ? ` · 🔒 ${locked}` : ''}</span>`;
 }
 
 function historyItem(node, anc, ups) {
@@ -1478,8 +1661,8 @@ function historyItem(node, anc, ups) {
 function renderSide() {
   const tab = S.prefs.tab;
   for (const b of $('ed-tabs').querySelectorAll('button')) b.classList.toggle('on', b.dataset.tab === tab);
-  for (const t of ['rows', 'history', 'states', 'uploads', 'session']) $(`ed-pane-${t}`).hidden = t !== tab;
-  const key = [tab, S.ver, S.hist.events.length, S.hist.current, S.cmp, S.saved.at, S.saved.error, S.prefs.units].join('|');
+  for (const t of ['rows', 'history', 'states', 'uploads']) $(`ed-pane-${t}`).hidden = t !== tab;
+  const key = [tab, S.ver, S.hist.events.length, S.hist.current, S.cmp, S.prefs.units].join('|');
   if (key === S.sideKey) return;
   S.sideKey = key;
   if (tab === 'history') {
@@ -1503,11 +1686,19 @@ function renderSide() {
         + `<div class="small">${n ? `${n.name ? `★ ${esc(n.name)} · ` : ''}${esc(n.label)}` : '?'}</div>${e.error ? `<div class="small bad">${esc(e.error)}</div>` : ''}`
         + `<div class="row"><button data-act="go" title="Go to the state that was sent">Go to sent</button>${b ? '<button data-act="backup" title="Go to what the TV held just before">Go to backup</button><button data-act="bjson" title="Download that backup as .json">Backup .json</button>' : ''}</div></div>`;
     }).join('') : '<p class="muted small">No uploads in this session yet. Every upload reads the TV\'s LUT first and keeps it as a backup state here.</p>';
-  } else {
-    const ups = S.hist.events.filter(e => e.type === 'upload').length, named = [...S.hist.nodes.values()].filter(n => n.name).length;
-    $('ed-sessinfo').innerHTML = `${plural(S.hist.size, 'state')} · ${plural(named, 'save state')} · ${plural(ups, 'upload')}<br>`
-      + (S.saved.error ? `<span class="bad">Autosave failed: ${esc(S.saved.error)}</span>` : S.saved.at ? `Autosaved ${esc(when(S.saved.at))} (${Math.ceil(S.saved.size / 1024)} KB)` : 'Not autosaved yet');
   }
+}
+// Session ▾ in the title bar: the autosave status is the button, the menu has the details and export / import.
+function renderSession() {
+  const sum = $('ed-saved'), at = S.saved.at, today = at && new Date(at).toDateString() === new Date().toDateString();
+  const short = at ? (today ? new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : when(at)) : '';
+  sum.innerHTML = S.saved.error ? '⚠ Autosave failed ▾' : at ? `<span class="ok">✓</span> Saved ${esc(short)} ▾` : 'Session ▾';
+  sum.className = S.saved.error ? 'bad' : '';
+  if (!$('ed-sessmenu').open) return;
+  const ups = S.hist.events.filter(e => e.type === 'upload').length, named = [...S.hist.nodes.values()].filter(n => n.name).length;
+  $('ed-sessinfo').innerHTML = (S.hist.size ? `${plural(S.hist.size, 'state')} · ${plural(named, 'save state')} · ${plural(ups, 'upload')}<br>` : 'Empty: load a LUT to start.<br>')
+    + (S.saved.error ? `<span class="bad">Autosave failed: ${esc(S.saved.error)}. Export the session, then compact the history.</span>` : at ? `Autosaved ${esc(when(at))} (${Math.ceil(S.saved.size / 1024)} KB)` : 'Not autosaved yet');
+  $('ed-sx').disabled = $('ed-compact').disabled = $('ed-new').disabled = !S.hist.size;
 }
 
 // The Practice TV screen sits between the upload bar and the chart while a LUT is loaded, so the edit and its
@@ -1525,8 +1716,7 @@ function renderTop() {
   src.hidden = sync.hidden = !has;
   $('ed-livepill').hidden = !S.live.on;
   $('ed-livepill').textContent = App.practice ? 'CONTINUOUS UPLOAD · PRACTICE TV' : 'CONTINUOUS UPLOAD';
-  $('ed-saved').textContent = S.saved.error ? 'autosave failed' : S.saved.at ? `autosaved ${when(S.saved.at)}` : '';
-  $('ed-saved').className = S.saved.error ? 'bad small' : 'muted small';
+  renderSession();
   if (!has) { renderStart(); return; }
   const root = rootOf(S.hist.current), head = S.hist.head;
   src.textContent = `${root.label}${head.id !== root.id ? ` → ${head.name ? `★ ${head.name}` : head.label}` : ''}`;
@@ -1537,6 +1727,29 @@ function renderTop() {
     : App.busy ? (S.uploading ? (S.live.on ? 'Writing…' : 'Uploading…') : 'Talking to the TV…')
     : !d ? 'TV: not seen yet (Read TV)' : d.rows ? `TV differs: ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)})` : `TV matches${S.tv.unverified ? ' (unverified)' : ''} ✓`;
   sync.title = S.tv ? `What the editor last saw on the TV${S.tv.mode ? ` (${S.tv.mode})` : ''}, ${when(S.tv.at)}` : '';
+}
+// The line under the chart's tools: what the active tool does, on which channels, with which feather.
+function chText(ch) {
+  if (ch.every(Boolean)) return '<b class="cW">White</b> (all three channels)';
+  return ch.map((on, c) => (on ? `<b class="c${CH[c]}">${['Red', 'Green', 'Blue'][c]}</b>` : null)).filter(Boolean).join(' + ') || 'no channel';
+}
+function renderToolHint() {
+  const t = S.prefs.tool, f = S.prefs.feather, ch = S.prefs.channels, cmp = cmpInfo(), mode = chartMode();
+  const key = [t, f, ch, cmp && cmp.label, mode].join('|');
+  if (key === S.hintKey) return;
+  S.hintKey = key;
+  const chs = chText(ch), all = ch.every(Boolean), fade = f ? `over ${plural(f, 'row')} each side` : 'with hard edges (feather 0)';
+  const where = ' Pick the channel with the White / Red / Green / Blue buttons on the right; Feather is there too.';
+  let h;
+  if (t === 'adjust') h = `<b>Raise / lower:</b> drag up or down on the chart to move the picked rows (hold ⇧ for fine steps). Moves ${chs}, fading out ${fade}.${where}`;
+  else if (t === 'pencil') {
+    h = `<b>Draw:</b> drag across the chart to draw a new curve. Draws ${chs}${all ? ', which move together and keep their colour balance' : ''}, fading into the rows around it ${fade}.${where}`;
+    if (mode === 'step') h += ' <span class="bad">The chart shows steps: switch it under ⚙ Chart to draw.</span>';
+  } else if (t === 'eraser') {
+    h = cmp ? `<b>Restore:</b> brush across the chart to put rows back as they are in <b>${esc(cmp.label)}</b> (the dashed lines). Restores ${chs}, fading ${fade}.${where}`
+      : '<b>Restore:</b> there is nothing to restore to yet.';
+  } else h = '<b>Select:</b> click a row on the chart, or drag across several (⇧-click extends). Then raise or lower it with the <b>+ / −</b> buttons on the right, or ↑ ↓. Click a level in the strip under the chart to pick what a test pattern shows.';
+  $('ed-toolhint').innerHTML = h;
 }
 function renderBars() {
   $('ed-undo').disabled = !S.hist.canUndo; $('ed-redo').disabled = !S.hist.canRedo;
@@ -1574,7 +1787,8 @@ function renderBars() {
   const mi = `code c → row ${m.blackCode ? `(c − ${m.blackCode}) × ` : 'c × '}${m.whiteRow}/${m.whiteCode - m.blackCode}`
     + `${m.lastRow < N - 1 ? ` · rows ${m.lastRow + 1}–1023 headroom` : ''}`;
   $('ed-map').title = `Which row an input level reads (only moves the guide, never the table): ${mi}`;
-  $('ed-mapinfo').textContent = S.prefs.mapping === 'full' ? '' : `${mi} · a guide to test, not confirmed`;
+  $('ed-mapinfo').textContent = `What your source sends to the TV decides which row each level reads. This only moves the guide (strip, levels, table), never the table itself. ${mi}${S.prefs.mapping === 'full' ? '.' : '. A guess to test, not confirmed.'}`;
+  renderToolHint();
   // TV bar
   const conn = App.connected, busy = App.busy, pr = App.practice;
   $('ed-read').disabled = !conn || busy;
@@ -1633,20 +1847,20 @@ function renderLoadMenu() {
 }
 function renderGuideFind() {
   const v = $('ed-find').value, bits = S.prefs.bits, m = S.map;
-  $('ed-find').placeholder = bits === 8 ? '8-bit level' : '10-bit code';
+  $('ed-find').placeholder = bits === 8 ? '8-bit' : '10-bit';
   $('ed-find').max = bits === 8 ? 255 : 1023;
-  if (v === '') { $('ed-findinfo').textContent = 'type a level, Enter selects it'; return; }
+  if (v === '') { $('ed-findinfo').textContent = ''; return; }
   const l = Math.round(Number(v)), max = bits === 8 ? 255 : 1023;
   if (!Number.isFinite(l) || l < 0 || l > max) { $('ed-findinfo').textContent = `0…${max}`; return; }
   const code = codeOfLevel(l, bits), rows = m.rowsForCode(code);
-  $('ed-findinfo').textContent = `${bits === 8 ? `8-bit ${l} → code ${code}` : `code ${code}`} → row ${m.rowOfCode(code).toFixed(2)}: ${rows.map(x => `row ${x.row} ${Math.round(x.weight * 100)} %`).join(' + ')}`;
+  $('ed-findinfo').textContent = `${bits === 8 ? `→ code ${code} ` : ''}→ row ${m.rowOfCode(code).toFixed(2)} · Enter picks it`;
 }
 function render() {
   renderTop();
   if (!S.hist.size) return;
   renderBars();
   drawChart(); drawStrip(); drawTimeline();
-  renderInspector(); renderTable(); renderSide();
+  renderInspector(); renderSide(); renderTable();   // side first: it shows the Table pane, which renderTable measures
 }
 
 // ---------------------------------------------------------------- tooltips
@@ -1661,7 +1875,7 @@ function chartTip(p) {
   const r = p.r, words = cur(), cmp = cmpInfo(), ref = cmp && cmp.words, a = an(), m = S.map;
   const codes = m.codesForRow(r).map(c => `${c.code} (${Math.round(c.weight * 100)} %)`).join(' · ');
   const lv = m.levelsForRow(r).map(l => l.level).join(', ');
-  const fl = ['', 'flat / falling step', 'compressed step', 'stretched step'][a.flags[r]];
+  const fl = ['', 'no rise over the row below', 'step under half', 'step over twice'][a.flags[r]];
   let t = `row ${r}${r > m.lastRow ? ' · headroom' : ` · code ${codes || '—'}`}${lv ? ` · 8-bit ${lv}` : ''}${S.locks[r] ? ' · 🔒' : ''}${fl ? ` · ${fl}` : ''}\n`;
   for (let c = 0; c < 3; c++) {
     const v = words[c * N + r];
@@ -1747,7 +1961,7 @@ function onChartDown(e) {
     S.stroke = { kind: 'adjust', py: p.py, base: cur(), node: null, yr, amount: 0 };
     return;
   }
-  if (tool === 'pencil' && chartMode() === 'step') { note('The pencil draws values: switch the chart to Δ identity, Value or Δ compare.'); return; }
+  if (tool === 'pencil' && chartMode() === 'step') { note('Draw sets values: switch the chart (⚙ Chart) to Change from identity, Output value or Change from compare.'); return; }
   if (tool === 'eraser' && !cmpInfo()) { note('Nothing to erase back to yet.'); return; }
   S.stroke = { kind: tool, base: cur(), node: null, yr, pts: new Map(), last: null };
   strokeAdd(p); applyStroke();
@@ -1821,7 +2035,7 @@ function wire() {
     const ideal = l ? (row - S.map.rowOfCode(codeOfLevel(l - 1))) * CW : 0;
     showTip($('ed-tip'), `${bits === 8 ? `8-bit ${l} → code ${code}` : `code ${code}`} → row ${row.toFixed(2)}\n`
       + `output R ${fmtW(d[0], 1)}  G ${fmtW(d[1], 1)}  B ${fmtW(d[2], 1)}\n`
-      + (s.step === null ? '' : `step from ${l - 1}: ${fmtD(s.step, 1)} (${ideal ? Math.round(s.step / ideal * 100) : 0} % of identity)${s.step <= 0 ? ' · merged: these two levels look the same' : ''}`), px, py);
+      + (s.step === null ? '' : `step from ${l - 1}: ${fmtD(s.step, 1)} (${ideal ? Math.round(s.step / ideal * 100) : 0} % of identity)${s.step <= 0 ? ` · the same output as ${l - 1}` : ''}`), px, py);
   });
   strip.addEventListener('pointerleave', () => { $('ed-tip').hidden = true; });
 
@@ -1863,6 +2077,14 @@ function wire() {
   $('ed-trows').addEventListener('click', e => {
     const rowEl = e.target.closest('.vt-row');
     if (!rowEl) return;
+    if (rowEl.dataset.l !== undefined) {   // By level: pick the level (as in the strip); ⇧ picks the rows in between
+      const l = +rowEl.dataset.l, bits = S.prefs.bits, code = codeOfLevel(l, bits);
+      if (!e.shiftKey || !S.sel) { selCode(code, bits, l); return; }
+      const rows = S.map.rowsForCode(code), lo = rows[0].row, hi = rows[rows.length - 1].row;
+      const anchor = S.sel.code ? (lo >= S.sel.lo ? S.sel.lo : S.sel.hi) : S.sel.anchor;
+      selRows(anchor, lo >= anchor ? hi : lo, anchor);
+      return;
+    }
     const r = +rowEl.dataset.r;
     if (e.target.closest('.lk')) {
       S.locks[r] = S.locks[r] ? 0 : 1; S.lockVer++; S.run = null; saveSoon();
@@ -1894,8 +2116,16 @@ function wire() {
   $('ed-flagsum').addEventListener('click', e => {
     const b = e.target.closest('button[data-jump]');
     if (!b) return;
-    const f = +b.dataset.jump, a = an(), start = S.sel ? S.sel.hi + 1 : 0;
-    for (let i = 0; i < N; i++) { const r = (start + i) % N; if (a.flags[r] === f) { selRows(r, r, r); return; } }
+    const f = +b.dataset.jump;
+    if (S.prefs.tview === 'levels') {   // the next level with that flag after the selection
+      const { list, bits } = levelTable(), sel = S.sel, n = list.length;
+      let start = 0;
+      if (sel) start = sel.code && sel.code.bits === bits ? sel.code.level + 1 : Math.max(0, list.findIndex(x => x.row > sel.hi));
+      for (let i = 0; i < n; i++) { const l = (start + i) % n; if (list[l].flag === f) { selCode(codeOfLevel(l, bits), bits, l); return; } }
+    } else {
+      const a = an(), start = S.sel ? S.sel.hi + 1 : 0;
+      for (let i = 0; i < N; i++) { const r = (start + i) % N; if (a.flags[r] === f) { selRows(r, r, r); return; } }
+    }
     note('None of those.');
   });
 
@@ -1986,7 +2216,9 @@ function wire() {
   $('ed-xsession').onclick = () => { $('ed-exportmenu').open = false; exportSession(); };
 
   // side
-  $('ed-tabs').addEventListener('click', e => { const b = e.target.closest('button[data-tab]'); if (b) setPref('tab', b.dataset.tab); });
+  $('ed-tabs').addEventListener('click', e => { const b = e.target.closest('button[data-tab]'); if (b) { S.tScroll = true; setPref('tab', b.dataset.tab); } });
+  $('ed-tview').addEventListener('click', e => { const b = e.target.closest('button[data-tview]'); if (b) { S.tScroll = true; setPref('tview', b.dataset.tview); } });
+  $('ed-tdelta').addEventListener('click', e => { const b = e.target.closest('button[data-tdelta]'); if (b && !b.disabled) setPref('tdelta', b.dataset.tdelta); });
   $('ed-hlist').addEventListener('click', e => {
     const item = e.target.closest('.hi');
     if (!item) return;
@@ -2028,14 +2260,16 @@ function wire() {
   $('ed-dlbackup').onclick = () => {
     $('ed-tvmenu').open = false;
     const b = App.lastBackup;
-    if (!b) return note('No backup taken on this page yet. Older ones: Load ▾ lists the backups kept in this browser.');
+    if (!b) return note('No backup taken on this page yet. Older ones: Open ▾ lists the backups kept in this browser.');
     const { rows, ...raw } = b;
     App.download(`lg-1d-backup-${b.pictureMode}-${App.stampOf(b.at)}.json`, JSON.stringify(raw, null, 2), 'application/json');
   };
-  $('ed-sx').onclick = exportSession;
-  $('ed-si').onclick = () => $('ed-sessionfile').click();
-  $('ed-compact').onclick = compactHistory;
-  $('ed-new').onclick = newSession;
+  const sess = fn => () => { $('ed-sessmenu').open = false; fn(); };
+  $('ed-sessmenu').addEventListener('toggle', () => renderSession());
+  $('ed-sx').onclick = sess(exportSession);
+  $('ed-si').onclick = sess(() => $('ed-sessionfile').click());
+  $('ed-compact').onclick = sess(compactHistory);
+  $('ed-new').onclick = sess(newSession);
   $('ed-helpbtn').onclick = () => { $('ed-helpbox').hidden = !$('ed-helpbox').hidden; };
   $('ed-helpbox').addEventListener('click', e => { if (e.target.id === 'ed-helpclose') $('ed-helpbox').hidden = true; });
 
