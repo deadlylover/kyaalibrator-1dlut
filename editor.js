@@ -183,6 +183,10 @@ const CSS = `
 #editor details.menu[open] > summary { border-color: var(--accent); }
 #editor .menu-body { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; min-width: 320px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px; box-shadow: 0 8px 28px rgba(0,0,0,.22); display: flex; flex-direction: column; gap: 4px; }
 #editor .menu-body button { text-align: left; }
+#editor .menu-body.shape { width: 360px; gap: 6px; }
+#editor .menu-body.shape button { display: flex; flex-direction: column; gap: 2px; padding: 7px 10px; }
+#editor .menu-body.shape .d { font-size: 11.5px; color: var(--muted); line-height: 1.35; white-space: normal; }
+#editor .menu-body.shape .foot { padding: 2px 4px 0; }
 #editor .menu-body.right { left: auto; right: 0; }
 #editor .menu-body label { margin: 0; }
 #editor .menu-body .hd { font-size: 11px; color: var(--muted); padding: 6px 4px 0; text-transform: uppercase; letter-spacing: .04em; }
@@ -224,12 +228,40 @@ const CSS = `
 #editor table.ed-vals td { text-align: right; padding: 1px 4px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 #editor table.ed-vals input { width: 100%; min-width: 0; box-sizing: border-box; text-align: right; font-variant-numeric: tabular-nums; }
 #editor .cR { color: #e0443e; } #editor .cG { color: #2fa84f; } #editor .cB { color: #3b7dd8; }
-#editor .ed-pad { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
-#editor .ed-pad .grp { display: inline-flex; }
-#editor .ed-pad .grp button { padding: 4px 0; width: 42px; font-weight: 600; }
-#editor .ed-pad .grp button:first-child { border-radius: 6px 0 0 6px; border-right: 0; }
-#editor .ed-pad .grp button:last-child { border-radius: 0 6px 6px 0; }
-#editor .ed-chips > button { padding: 2px 9px; font-weight: 600; }
+#editor .ed-titlerow { display: flex; align-items: center; gap: 10px; }
+#editor .ed-titlerow h3 { flex: 1; min-width: 0; }
+#editor .ed-movebtns { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; flex: none; }
+#editor .ed-movebtns button { border: 0; border-radius: 0; width: 44px; height: 34px; padding: 0 0 3px; font-size: 24px; line-height: 1; }
+#editor .ed-movebtns button + button { border-left: 1px solid var(--line); }
+#editor .ed-movebtns button:hover:not(:disabled) { background: var(--card); }
+#editor .ed-panel h3.ed-seltitle { font-size: 24px; font-weight: 700; line-height: 1.15; margin: 0 0 4px; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+#editor .ed-seltitle .n { font-size: 14px; font-weight: 500; color: var(--muted); margin-left: 6px; letter-spacing: 0; }
+#editor .ed-seltitle .none { font-size: 16px; font-weight: 500; color: var(--muted); }
+#editor #ed-selreads { font-size: 13px; }
+#editor .ed-pad { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 10px 0 4px; }
+#editor .ed-col { display: flex; flex-direction: column; gap: 4px; padding: 4px; border-radius: 9px; border: 1px solid transparent; --c: var(--fg); --t: rgba(128,128,128,.10); }
+#editor .ed-col.cR { --c: #e0443e; --t: rgba(224,68,62,.12); }
+#editor .ed-col.cG { --c: #2fa84f; --t: rgba(47,168,79,.12); }
+#editor .ed-col.cB { --c: #3b7dd8; --t: rgba(59,125,216,.13); }
+#editor .ed-col.on { border-color: var(--c); }
+#editor .ed-colh { font-size: 12px; font-weight: 600; color: var(--c); text-align: center; }
+#editor .ed-col.on .ed-colh::after { content: ' ●'; font-size: 9px; vertical-align: 2px; }
+#editor .ed-col button { height: 38px; padding: 0; font-size: 22px; font-weight: 500; line-height: 1; color: var(--c); background: var(--t); border-color: transparent; border-radius: 7px; }
+#editor .ed-col button:hover:not(:disabled) { border-color: var(--c); }
+#editor .ed-col button:active:not(:disabled) { filter: brightness(1.25); }
+#editor .ed-knobs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 10px 0 6px; }
+#editor .ed-knob { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+#editor .ed-knob > label { font-size: 12px; font-weight: 600; margin: 0; }
+#editor .ed-knob > small { color: var(--muted); font-size: 11px; }
+#editor .ed-knob select { font: inherit; font-size: 14px; height: 34px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--fg); width: 100%; }
+#editor .ed-stepper { display: flex; align-items: center; height: 34px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); overflow: hidden; }
+#editor .ed-stepper button { border: 0; border-radius: 0; width: 36px; height: 100%; padding: 0; font-size: 18px; background: transparent; }
+#editor .ed-stepper button:hover { background: var(--card); }
+#editor .ed-stepper input { flex: 1; min-width: 0; width: 40px; border: 0; background: transparent; color: var(--fg); font: inherit; font-size: 14px; text-align: right; padding: 0 4px 0 0; -moz-appearance: textfield; }
+#editor .ed-stepper input::-webkit-inner-spin-button, #editor .ed-stepper input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+#editor .ed-stepper .u { flex: 1; color: var(--muted); font-size: 12px; }
+#editor .ed-foot { align-items: center; margin-top: 8px !important; }
+#editor .ed-foot #ed-hint { text-align: right; }
 #editor .vt-head, #editor .vt-row { display: grid; grid-template-columns: 16px 34px 66px 34px repeat(3, 50px) repeat(3, 46px) 42px; column-gap: 3px; align-items: center; font: 11.5px ui-monospace, Menlo, monospace; font-variant-numeric: tabular-nums; }
 #editor .vt-head { color: var(--muted); padding: 2px 6px 3px 4px; border-bottom: 1px solid var(--line); }
 #editor .vt-head span, #editor .vt-row span { text-align: right; overflow: hidden; white-space: nowrap; }
@@ -354,7 +386,8 @@ function build() {
     </div>
     <div class="ed-right">
     <div class="ed-panel" id="ed-insp">
-      <h3 id="ed-seltitle">No rows selected</h3>
+      <div class="ed-titlerow"><h3 id="ed-seltitle" class="ed-seltitle">No rows selected</h3>
+        <span class="ed-movebtns" id="ed-movebtns"><button data-move="-1" title="Previous row (←). ⇧ extends the selection, ⌥ steps by level">‹</button><button data-move="1" title="Next row (→). ⇧ extends the selection, ⌥ steps by level">›</button></span></div>
       <div id="ed-selreads" class="small muted"></div>
       <table class="ed-vals">
         <thead><tr><th></th><th class="cR">R</th><th class="cG">G</th><th class="cB">B</th></tr></thead>
@@ -366,26 +399,33 @@ function build() {
         </tbody>
       </table>
       <div class="ed-pad" id="ed-pad">
-        <span class="grp"><button data-ch="w" data-dir="-1" title="All channels down one step (⇧-click ×10)">W−</button><button data-ch="w" data-dir="1" title="All channels up one step (⇧-click ×10)">W+</button></span>
-        <span class="grp"><button data-ch="0" data-dir="-1" class="cR" title="⇧-click ×10">R−</button><button data-ch="0" data-dir="1" class="cR" title="⇧-click ×10">R+</button></span>
-        <span class="grp"><button data-ch="1" data-dir="-1" class="cG" title="⇧-click ×10">G−</button><button data-ch="1" data-dir="1" class="cG" title="⇧-click ×10">G+</button></span>
-        <span class="grp"><button data-ch="2" data-dir="-1" class="cB" title="⇧-click ×10">B−</button><button data-ch="2" data-dir="1" class="cB" title="⇧-click ×10">B+</button></span>
+        ${[['w', 'White', 'all three channels'], [0, 'Red', 'red only'], [1, 'Green', 'green only'], [2, 'Blue', 'blue only']].map(([c, name, what]) => `<div class="ed-col c${c === 'w' ? 'W' : CH[c]}" data-col="${c}">
+          <span class="ed-colh">${name}</span>
+          <button data-ch="${c}" data-dir="1" title="Brighter: ${what} up one step (⇧-click ×10)">+</button>
+          <button data-ch="${c}" data-dir="-1" title="Darker: ${what} down one step (⇧-click ×10)">−</button>
+        </div>`).join('')}
       </div>
-      <div class="row small">
-        <label title="How far one press moves (⇧ ×10; , and . change it). 1 code = 32 words. Shadow fixes are usually hundreds of words: 1 code with ⇧ gets there in a few presses">Step <select id="ed-step"></select></label>
-        <label title="The change fades out over this many rows each side, so a nudge makes a smooth bump instead of a ledge ([ and ])">Feather <input id="ed-feather" type="number" min="0" max="64" step="1"> rows</label>
-        <span class="grow"></span>
-        <span title="Which channels ↑ ↓ move: W all, or R G B alone">keys <span class="seg ed-chips" id="ed-chips"><button data-c="0" class="cR">R</button><button data-c="1" class="cG">G</button><button data-c="2" class="cB">B</button></span></span>
+      <div class="ed-knobs">
+        <div class="ed-knob" title="How far one press moves (⇧ ×10; , and . change it). 1 code = 32 words. Shadow fixes are usually hundreds of words: 1 code with ⇧ gets there in a few presses">
+          <label for="ed-step">Step</label><select id="ed-step"></select><small>how far one press moves</small>
+        </div>
+        <div class="ed-knob" title="The change fades out over this many rows each side, so a nudge makes a smooth bump instead of a ledge ([ and ])">
+          <label for="ed-feather">Feather</label>
+          <span class="ed-stepper"><button id="ed-fm" aria-label="Less feather">−</button><input id="ed-feather" type="number" min="0" max="64" step="1"><span class="u">rows</span><button id="ed-fp" aria-label="More feather">+</button></span>
+          <small>fades the change into the rows around it</small>
+        </div>
       </div>
-      <div class="row">
-        <details class="menu" id="ed-shapemenu"><summary class="small">Shape ▾</summary><div class="menu-body">
-          <button id="ed-line" title="Rows between the first and last selected rows become a straight line (per channel)">Line between the ends of the selection</button>
-          <button id="ed-black" title="Rows 0…last selected row become a straight line from black that keeps that row's R:G:B (the shadow solve's straight table)">Line from black (keeps R:G:B)</button>
-          <button id="ed-revert" title="Selected rows back to the compare state, with the feather">Revert to compare</button>
+      <div class="row ed-foot">
+        <details class="menu" id="ed-shapemenu"><summary class="small" title="Straighten, ramp from black, undo edits on the selected rows">Shape ▾</summary><div class="menu-body shape">
+          <button id="ed-line"><b>Straighten the selection</b><span class="d">The first and last selected rows stay put; every row between them goes onto a straight line. Irons out bumps and wiggles. Select at least 3 rows.</span></button>
+          <button id="ed-black"><b>Straight ramp up from black</b><span class="d">Rows 0 up to the last selected row become a clean straight ramp from black to that row, keeping its colour balance (R:G:B). A fresh start for the shadows.</span></button>
+          <button id="ed-revert"><b>Undo my edits here</b><span class="d" id="ed-revert-d">The selected rows go back to the compare state, fading out over the feather. Other rows are not touched.</span></button>
+          <div class="d foot">Straighten and Ramp change the ● channels only. Everything can be undone with ⌘Z.</div>
         </div></details>
         <button id="ed-lock" class="small" title="Locked rows never move (L)">Lock</button>
+        <span class="grow"></span>
+        <span id="ed-hint" class="muted small"></span>
       </div>
-      <p id="ed-hint" class="muted small"></p>
     </div>
     <div class="ed-panel ed-side">
       <span class="seg" id="ed-tabs"><button data-tab="rows" class="small">Rows</button><button data-tab="history" class="small">History</button><button data-tab="states" class="small">Save states</button><button data-tab="uploads" class="small">Uploads</button><button data-tab="session" class="small">Session</button></span>
@@ -1334,7 +1374,9 @@ function rangeText(vals, f) {
 function renderInspector() {
   const sel = S.sel, words = cur(), cmp = cmpInfo(), ref = cmp && cmp.words, m = S.map;
   const has = !!sel;
-  $('ed-seltitle').textContent = has ? (sel.code ? where(sel) : rowsText(sel.lo, sel.hi) + (sel.hi > sel.lo ? ` (${sel.hi - sel.lo + 1} rows)` : '')) : 'No rows selected';
+  $('ed-seltitle').innerHTML = has
+    ? esc(sel.code ? where(sel) : rowsText(sel.lo, sel.hi)) + (!sel.code && sel.hi > sel.lo ? ` <span class="n">${sel.hi - sel.lo + 1} rows</span>` : '')
+    : '<span class="none">No rows selected</span>';
   let reads = '';
   if (has && sel.code) {
     reads = `reads ${m.rowsForCode(sel.code.code).map(x => `row ${x.row} (${Math.round(x.weight * 100)} %)`).join(' + ')}; a nudge here moves both, weighted by distance (feather ≥ 1)`;
@@ -1378,15 +1420,19 @@ function renderInspector() {
   for (const id of ['ed-line', 'ed-black', 'ed-revert', 'ed-lock']) $(id).disabled = !has;
   $('ed-shapemenu').querySelector('summary').style.opacity = has ? '' : '.45';
   $('ed-revert').disabled = !has || !cmp;
+  $('ed-revert-d').textContent = cmp
+    ? `The selected rows go back to how they are in ${cmp.label} (the Δ compare line), fading out over the feather. Other rows are not touched.`
+    : 'Nothing to go back to yet.';
   if (has) {
     let all = true; for (let r = sel.lo; r <= sel.hi; r++) if (!S.locks[r]) all = false;
     $('ed-lock').textContent = all ? 'Unlock' : 'Lock';
   }
   if (document.activeElement !== $('ed-step')) $('ed-step').value = S.prefs.step;
   if (document.activeElement !== $('ed-feather')) $('ed-feather').value = S.prefs.feather;
-  for (const b of $('ed-chips').querySelectorAll('button')) b.classList.toggle('on', !!S.prefs.channels[+b.dataset.c]);
+  const chs = S.prefs.channels, allOn = chs.every(Boolean);
+  for (const col of $('ed-pad').querySelectorAll('.ed-col')) col.classList.toggle('on', col.dataset.col === 'w' ? allOn : !allOn && !!chs[+col.dataset.col]);
   $('ed-hint').textContent = has
-    ? '↑ ↓ nudge (⇧ ×10) · ← → move (⇧ extend, ⌥ by level) · [ ] feather · L lock · ⌘Z undo · ? keys'
+    ? '● marks what ↑ ↓ and dragging move · ⇧ ×10 · ? all keys'
     : 'Click a row in the chart or the table, or a level in the strip. ⌥ ← → steps through 8-bit levels.';
 }
 
@@ -1866,16 +1912,14 @@ function wire() {
     const b = e.target.closest('button[data-dir]');
     if (!b) return;
     const ch = b.dataset.ch === 'w' ? [1, 1, 1] : [0, 1, 2].map(i => (i === +b.dataset.ch ? 1 : 0));
+    setPref('channels', ch);   // the arrow keys and drag follow the last column used
     nudge(+b.dataset.dir, { channels: ch, mult: e.shiftKey ? 10 : 1 });
   });
   $('ed-step').addEventListener('change', e => { setPref('step', e.target.value); S.run = null; });
   $('ed-feather').addEventListener('change', e => setFeather(Number(e.target.value)));
-  $('ed-chips').addEventListener('click', e => {
-    const b = e.target.closest('button[data-c]');
-    if (!b) return;
-    const ch = S.prefs.channels.slice(); ch[+b.dataset.c] = ch[+b.dataset.c] ? 0 : 1;
-    setPref('channels', ch);
-  });
+  $('ed-movebtns').addEventListener('click', e => { const b = e.target.closest('button[data-move]'); if (b) moveSel(+b.dataset.move, e); });
+  $('ed-fm').onclick = () => setFeather(S.prefs.feather - 1);
+  $('ed-fp').onclick = () => setFeather(S.prefs.feather + 1);
   const shape = fn => () => { $('ed-shapemenu').open = false; fn(); };
   $('ed-line').onclick = shape(() => toolLine(false));
   $('ed-black').onclick = shape(() => toolLine(true));
