@@ -73,6 +73,7 @@ const ICON = {
     }
     return svg(`<path fill-rule="evenodd" d="${d}ZM10.3 8a2.3 2.3 0 1 0-4.6 0a2.3 2.3 0 1 0 4.6 0Z"/>`, true);
   })(),
+  session: svg('<path d="M8 1.8 14.2 5 8 8.2 1.8 5z"/><path d="M1.8 8 8 11.2 14.2 8"/><path d="M1.8 11 8 14.2 14.2 11"/>').replace(/width="15" height="15"/, 'width="20" height="20"'),
 };
 const TOOLS = [
   { id: 'select', label: 'Select', key: 'V', title: 'Pick rows: click the chart, or drag across it. ⇧-click extends (V)' },
@@ -135,6 +136,7 @@ function peakText(d) {
 
 const S = {
   hist: new L.History(),
+  nav: { hover: null, drag: null, w: 0, top: 0, bot: 0 },
   locks: new Uint8Array(N), lockVer: 0,
   sel: null,                 // { lo, hi, anchor, code: null | { code, bits, level, x } }
   cmp: 'tv',                 // compare with: 'tv' | 'start' | a history id
@@ -150,7 +152,7 @@ const S = {
   saved: { at: null, size: 0, error: null, timer: 0, prefsTimer: 0 },
   tl: { off: 0, follow: true, layout: [] },
   geo: { w: 1, h: 1, y0: 0, y1: 1 },
-  sideKey: '', cmpKey: '', theadKey: '', tbarKey: '', hintKey: '',
+  sideKey: '', cmpKey: '', theadKey: '', tbarKey: '', hintKey: '', prKey: '',
   lv: null, tScroll: false,   // Table tab: level cache; scroll to the selection on the next render
   ready: false, pendingRead: null,   // the autosaved session is restored once the parent's storage arrives
 };
@@ -217,9 +219,16 @@ const CSS = `
 #editor .menu-body .hd { font-size: 11px; color: var(--muted); padding: 6px 4px 0; text-transform: uppercase; letter-spacing: .04em; }
 #editor .menu-body .hd:first-child { padding-top: 2px; }
 #editor .menu-body button.danger b { color: var(--bad); }
-#editor #ed-sessmenu > summary { padding: 3px 10px; font-size: 12.5px; }
-#editor #ed-sessmenu > summary.ok { color: var(--ok); }
-#editor #ed-sessmenu > summary.bad { color: var(--bad); border-color: var(--bad); }
+#editor #ed-sessmenu > summary { display: inline-flex; align-items: center; gap: 9px; padding: 4px 12px 4px 9px; border-radius: 8px; background: var(--card); border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+#editor #ed-sessmenu > summary:hover { border-color: var(--accent); }
+#editor #ed-sessmenu .si { display: inline-flex; color: var(--accent); }
+#editor #ed-sessmenu .sl { display: flex; flex-direction: column; line-height: 1.2; text-align: left; }
+#editor #ed-sessmenu .sl b { font-size: 13.5px; }
+#editor #ed-sessmenu .ss { font-size: 11.5px; color: var(--muted); }
+#editor #ed-sessmenu .ss .ok { color: var(--ok); }
+#editor #ed-sessmenu .caret { color: var(--muted); font-size: 11px; }
+#editor #ed-sessmenu > summary.bad { border-color: var(--bad); } #editor #ed-sessmenu > summary.bad .ss, #editor #ed-sessmenu > summary.bad .si { color: var(--bad); }
+#editor #ed-sessmenu .menu-body { width: 380px; }
 #editor .ed-charthead { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0 6px; }
 #editor .seg.tools > button { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; }
 #editor .seg.tools > button svg { flex: none; }
@@ -242,9 +251,16 @@ const CSS = `
 #editor #ed-chart.t-adjust { cursor: ns-resize; }
 #editor #ed-chart.t-pencil, #editor #ed-chart.t-eraser { cursor: cell; }
 #editor #ed-chart.panning { cursor: grab; }
-#editor #ed-strip { height: 30px; border-top: 0; border-radius: 0 0 6px 6px; cursor: pointer; }
+#editor #ed-strip { height: 30px; border-top: 0; border-radius: 0; cursor: pointer; }
+#editor #ed-nav { height: 56px; border-top: 0; border-radius: 0 0 6px 6px; cursor: crosshair; touch-action: none; }
+#editor .ed-nb { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0 0; }
+#editor .ed-nb .seg > button { min-width: 64px; font-variant-numeric: tabular-nums; }
+#editor .ed-views .zoomlvl { min-width: 54px; font-variant-numeric: tabular-nums; }
+#editor .ed-views .seg > button.ic { min-width: 28px; }
 #editor #ed-prslot #practice { margin: 6px 0 8px; }
 #editor #ed-prslot #pr-screen { height: 150px !important; }   /* shorter here, so the chart fits under it */
+#editor .ed-prnote { margin: -4px 0 6px; color: var(--muted); }
+#editor .ed-prnote.warn { color: var(--try); }
 #editor .ed-tl { position: relative; margin-top: 8px; }
 #editor #ed-timeline { height: 44px; cursor: pointer; }
 #editor .tip { position: absolute; pointer-events: none; z-index: 20; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font: 11.5px/1.45 ui-monospace, Menlo, monospace; white-space: pre; box-shadow: 0 4px 16px rgba(0,0,0,.18); }
@@ -368,11 +384,7 @@ function build() {
   host.innerHTML = `
 <div class="ed-head">
   <h2>4 · Edit &amp; upload</h2>
-  <span id="ed-src" class="pill" hidden></span>
-  <span id="ed-sync" class="pill" hidden></span>
-  <span id="ed-livepill" class="pill live" hidden>CONTINUOUS UPLOAD</span>
-  <span class="grow"></span>
-  <details class="menu" id="ed-sessmenu"><summary id="ed-saved" title="Your work saves itself in this browser. Export, import or start over here">Session ▾</summary><div class="menu-body right rich">
+  <details class="menu" id="ed-sessmenu"><summary id="ed-saved" title="Your session: every edit, save state and upload, saved in this browser as you go. Export, import or start over here"><span class="si">${ICON.session}</span><span class="sl"><b>Session</b><span class="ss" id="ed-sessstat">not saved yet</span></span><span class="caret">▾</span></summary><div class="menu-body rich">
     <div class="hd">Your work in this browser</div>
     <p class="d">Every state, save state, upload and lock is saved here as you go, and comes back after a reload.</p>
     <p id="ed-sessinfo" class="small"></p>
@@ -382,6 +394,10 @@ function build() {
     <button id="ed-compact"><b>Compact history</b><span class="d">Drop states nothing points at. Keeps the current state, save states, uploads, backups and the steps that led to them.</span></button>
     <button id="ed-new" class="danger"><b>Start a new session…</b><span class="d">Clears this browser's session so you start empty. Export first to keep it.</span></button>
   </div></details>
+  <span id="ed-src" class="pill" hidden></span>
+  <span id="ed-sync" class="pill" hidden></span>
+  <span id="ed-livepill" class="pill live" hidden>CONTINUOUS UPLOAD</span>
+  <span class="grow"></span>
   <button id="ed-helpbtn" class="small" title="How to use the editor, and the keyboard shortcuts (?)">? Help</button>
 </div>
 <div id="ed-empty" class="ed-empty">
@@ -402,9 +418,10 @@ function build() {
     <button id="ed-redo" title="Redo (⇧⌘Z / Ctrl+Y)">↷ Redo</button>
     <button id="ed-snap" title="Save state: give the current state a name so it's easy to come back to, compare against or upload later (⌘S / Ctrl+S)">★ Save state</button>
     <span class="grow"></span>
-    <span id="ed-livehint" class="small" hidden title="Continuous upload writes every edit to the Practice TV as you make it">see edits as you make them →</span>
     <button id="ed-read" title="Read the TV's 1D LUT for the picture mode on screen">Read TV</button>
     <button id="ed-upload" title="Back up the TV's LUT, then upload the current state once (U)">Upload</button>
+    <span class="sep"></span>
+    <span id="ed-livehint" class="small" hidden title="Continuous upload writes every edit to the Practice TV as you make it">see edits as you make them →</span>
     <button id="ed-live" title="Enter calibration mode once (one TV banner) and write every change as you make it, until you stop it">● Continuous upload</button>
     <details class="menu" id="ed-tvmenu"><summary title="A/B flip, continuous upload idle limit, CAL_END, backups">TV ▾</summary><div class="menu-body right">
       <button id="ed-flip" title="Upload the compare state and the current state in turn, to judge them on the TV">A/B flip</button>
@@ -418,6 +435,7 @@ function build() {
   <div class="ed-work">
     <div class="ed-left">
       <div id="ed-prslot"></div>
+      <div id="ed-prnote" class="ed-prnote small" hidden></div>
       <div class="ed-charthead">
         <span class="seg tools" id="ed-tools"></span>
         <span class="grow"></span>
@@ -444,13 +462,25 @@ function build() {
       <div class="ed-chartwrap" id="ed-chartwrap">
         <canvas id="ed-chart"></canvas>
         <canvas id="ed-strip"></canvas>
+        <canvas id="ed-nav" title=""></canvas>
         <div id="ed-tip" class="tip" hidden></div>
       </div>
+      <div class="ed-nb">
+        <span class="small muted" title="Show 8-bit levels 0 to N: the near-black steps most test pattern bars use. Follows the input signal set in ⚙ Chart">Near black · 8-bit</span>
+        <span class="seg" id="ed-nbbtns"></span>
+        <span id="ed-nbinfo" class="muted small"></span>
+      </div>
       <div class="ed-views">
-        <span class="small muted">Zoom</span><span class="seg" id="ed-viewbtns"></span>
-        <button id="ed-zoomout" class="small" title="Zoom out (−)">−</button>
-        <button id="ed-zoomin" class="small" title="Zoom in (=)">+</button>
-        <button id="ed-fit" class="small" title="Zoom to the selection (F, or double-click the chart). Pinch or ⌘/⌥ + wheel zooms, ⇧ + wheel or Space-drag pans">Fit</button>
+        <span class="seg" id="ed-zoomseg">
+          <button id="ed-panl" class="small ic" title="Scroll left by half a screen">◀</button>
+          <button id="ed-zoomout" class="small ic" title="Zoom out (−)">−</button>
+          <button id="ed-zoomlvl" class="small zoomlvl" title="Zoom level. Click to show all rows (0)">1×</button>
+          <button id="ed-zoomin" class="small ic" title="Zoom in (=)">+</button>
+          <button id="ed-panr" class="small ic" title="Scroll right by half a screen">▶</button>
+        </span>
+        <button id="ed-all" class="small" title="Show all 1024 rows (0, or double-click the overview)">⤢ Fit all</button>
+        <button id="ed-fit" class="small" title="Zoom to the selection (F, or double-click the chart). Pinch or ⌘/⌥ + wheel zooms, ⇧ + wheel or Space-drag pans">Fit selection</button>
+        <span class="small muted">Jump to</span><span class="seg" id="ed-viewbtns"></span>
         <span id="ed-viewinfo" class="muted small"></span>
         <span class="grow"></span>
         <label class="small" title="Type an input level and press Enter to pick it">Go to <input id="ed-find" type="number" min="0" max="1023" placeholder="level"></label>
@@ -536,7 +566,8 @@ function build() {
 
   $('ed-tools').innerHTML = TOOLS.map(t => `<button data-tool="${t.id}" title="${esc(t.title)}">${ICON[t.id]}${t.label}</button>`).join('');
   $('ed-modes').innerHTML = MODES.map(m => `<button data-mode="${m.id}"><b>${m.name}</b><span class="d">${esc(m.desc)}</span></button>`).join('');
-  $('ed-viewbtns').innerHTML = VIEWS.map((v, i) => `<button data-view="${i}" class="small" title="Rows ${Math.max(0, Math.ceil(v.x0))}–${Math.floor(v.x1)} (${v.key})">${v.label}</button>`).join('');
+  $('ed-nbbtns').innerHTML = NEAR_BLACK.map(n => `<button data-nb="${n}" class="small">0–${n}</button>`).join('');
+  $('ed-viewbtns').innerHTML = VIEWS.map((v, i) => v.label === 'All' ? '' : `<button data-view="${i}" class="small" title="Rows ${Math.max(0, Math.ceil(v.x0))}–${Math.floor(v.x1)} (${v.key})">${v.label}</button>`).join('');
   $('ed-units').innerHTML = Object.entries(UNITS).map(([k, u]) => `<button data-units="${k}" class="small">${k === 'words' ? 'LG words' : k === 'code' ? '10-bit codes' : '% of full'}</button>`).join('');
   $('ed-map').innerHTML = Object.entries(MAPS).map(([k, m]) => `<option value="${k}">${m.label}</option>`).join('');
   $('ed-step').innerHTML = `<optgroup label="LG words (1/32767)">${STEPS.filter(s => s.mode === 'words').map(s => `<option value="${s.id}">${s.label}</option>`).join('')}</optgroup>`
@@ -546,12 +577,12 @@ function build() {
 <ol>
 <li><b>See changes as you make them.</b> Press <b>● Continuous upload</b> (top right): every edit is written to the TV straight away. Or edit first and press <b>Upload</b> when you're done.</li>
 <li><b>Show a test pattern</b> on the TV, such as near-black steps. (The Practice TV shows one above the chart.)</li>
-<li><b>Pick a step that looks wrong on the TV:</b> click its number in the strip under the chart, or a row in the <b>Table</b>. Go by the screen, not the numbers: a good table often has uneven steps, because it evens out the panel.</li>
+<li><b>Pick a step that looks wrong on the TV:</b> click its number in the strip under the chart (on the Practice TV, click the step on its screen), or a row in the <b>Table</b>. Go by the screen, not the numbers: a good table often has uneven steps, because it evens out the panel.</li>
 <li><b>Fix it</b> with the <b>+ / −</b> buttons on the right. <b>White</b> moves all three channels (brightness); <b>Red</b>, <b>Green</b> and <b>Blue</b> change the tint. <b>Step</b> is how far one press goes; <b>Feather</b> blends the change into the rows around it.</li>
 <li><b>Keep what you like.</b> <b>★ Save state</b> names a version. <b>Undo</b> goes back step by step, and nothing is ever lost: History and the timeline under the chart keep every step.</li>
 <li><b>Finish.</b> Stop continuous upload. Every upload backs up what the TV had first: <b>Open ▾</b> and the <b>Uploads</b> tab take you back to it.</li>
 </ol>
-<p class="muted">Your work saves itself in this browser (<b>Session ▾</b>, top right). Advanced: draw on the chart with the tools above it; <b>⚙ Chart</b> changes what the chart shows and the input signal.</p>
+<p class="muted">Your work saves itself in this browser: <b>Session</b>, next to the title, shows when it last saved and has export, import and start over. Advanced: draw on the chart with the tools above it; <b>⚙ Chart</b> changes what the chart shows and the input signal.</p>
 <div class="row" style="margin:12px 0 6px"><b>Keyboard</b></div>
 <table>
 <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Raise / lower the selection by the step (<kbd>⇧</kbd> ×10) on the active channels</td></tr>
@@ -565,12 +596,12 @@ function build() {
 <tr><td><kbd>⌘Z</kbd> <kbd>⇧⌘Z</kbd></td><td>Undo / redo (Ctrl+Z / Ctrl+Y). Nothing is lost: undo then edit starts a branch, still on the timeline</td></tr>
 <tr><td><kbd>⌘S</kbd></td><td>Save state (name the current state)</td></tr>
 <tr><td><kbd>M</kbd></td><td>What the chart shows: change from identity → value → step → change from compare</td></tr>
-<tr><td><kbd>1</kbd>…<kbd>5</kbd> <kbd>F</kbd> <kbd>=</kbd> <kbd>−</kbd></td><td>Zoom: black, shadows, low, all, top · fit the selection · in / out</td></tr>
+<tr><td><kbd>1</kbd>…<kbd>5</kbd> <kbd>F</kbd> <kbd>0</kbd> <kbd>=</kbd> <kbd>−</kbd></td><td>Zoom: black, shadows, low, all, top · fit the selection · fit all · in / out</td></tr>
 <tr><td><kbd>Home</kbd> <kbd>End</kbd></td><td>Row 0 / the last row an input reaches</td></tr>
 <tr><td><kbd>U</kbd></td><td>Back up, then upload (asks first)</td></tr>
 <tr><td><kbd>Esc</kbd></td><td>Clear the selection, close this</td></tr>
 </table>
-<p class="muted">Mouse: click or drag across rows in the chart, click a level in the strip or the table, double-click a value in Table → Every row to type it. Space-drag or ⇧-wheel pans, pinch or ⌘/⌥-wheel zooms.</p>`;
+<p class="muted">Mouse: click or drag across rows in the chart, click a level in the strip or the table, double-click a value in Table → Every row to type it. Space-drag or ⇧-wheel pans, pinch or ⌘/⌥-wheel zooms. The <b>All rows</b> overview under the strip is the whole table: drag its window to scroll, drag the window's edges to zoom, drag anywhere else on it to draw a new window, double-click it to fit all.</p>`;
 }
 
 // ---------------------------------------------------------------- messages
@@ -634,17 +665,47 @@ function setPref(k, v) { S.prefs[k] = v; savePrefsSoon(); renderSoon(); }
 
 // ---------------------------------------------------------------- view + selection
 
-function setView(x0, x1) {
+function clampView(x0, x1) {
   const span = Math.min(Math.max(x1 - x0, 8), N);
   let a = (x0 + x1) / 2 - span / 2, b = a + span;
   if (a < -0.5) { b += -0.5 - a; a = -0.5; }
   if (b > N - 0.5) { a -= b - (N - 0.5); b = N - 0.5; }
-  S.prefs.view = { x0: Math.max(-0.5, a), x1: b };
-  savePrefsSoon(); renderSoon();
+  return { x0: Math.max(-0.5, a), x1: b };
 }
-function zoom(f, at) {
-  const v = S.prefs.view, c = at ?? (S.sel ? (S.sel.lo + S.sel.hi) / 2 : (v.x0 + v.x1) / 2);
-  setView(c - (c - v.x0) * f, c + (v.x1 - c) * f);
+// animate: ease to the new view (buttons, keys, fit); direct for drags and wheels, which also cancel an animation.
+let viewAnim = null;
+function setView(x0, x1, { animate = false } = {}) {
+  const to = clampView(x0, x1), from = S.prefs.view;
+  if (viewAnim) { cancelAnimationFrame(viewAnim.raf); viewAnim = null; }
+  const still = Math.abs(to.x0 - from.x0) < 0.01 && Math.abs(to.x1 - from.x1) < 0.01;
+  if (!animate || still || matchMedia('(prefers-reduced-motion: reduce)').matches) { S.prefs.view = to; savePrefsSoon(); renderSoon(); return; }
+  // Ease in log-span so zooming feels even, with the centre following.
+  const t0 = performance.now(), dur = 240, s0 = Math.log(from.x1 - from.x0), s1 = Math.log(to.x1 - to.x0);
+  const c0 = (from.x0 + from.x1) / 2, c1 = (to.x0 + to.x1) / 2;
+  const step = now => {
+    const t = Math.min(1, (now - t0) / dur), e = 1 - (1 - t) ** 3;
+    if (t >= 1) { viewAnim = null; S.prefs.view = to; }
+    else {
+      const span = Math.exp(s0 + (s1 - s0) * e), c = c0 + (c1 - c0) * e;
+      S.prefs.view = clampView(c - span / 2, c + span / 2);
+      viewAnim.raf = requestAnimationFrame(step);
+    }
+    savePrefsSoon(); renderSoon();
+  };
+  viewAnim = { to, raf: requestAnimationFrame(step) };
+}
+const viewGoal = () => (viewAnim ? viewAnim.to : S.prefs.view);
+function zoom(f, at, opts) {
+  const v = viewGoal(), c = at ?? (S.sel ? (S.sel.lo + S.sel.hi) / 2 : (v.x0 + v.x1) / 2);
+  setView(c - (c - v.x0) * f, c + (v.x1 - c) * f, opts);
+}
+function panBy(frac) { const v = viewGoal(), d = (v.x1 - v.x0) * frac; setView(v.x0 + d, v.x1 + d, { animate: true }); }
+const fitAll = () => setView(-0.5, N - 0.5, { animate: true });
+// Near-black presets: 8-bit levels 0…n. Ends halfway to level n + 1, so level n's cell shows whole. Uses the mapping.
+const NEAR_BLACK = [16, 24, 32];
+function levelView(n) {
+  const r = l => S.map.rowOfCode(S.map.code8(l));
+  return { x0: -0.5, x1: (r(n) + r(n + 1)) / 2 };
 }
 function revealSel() {
   if (!S.sel) return;
@@ -653,7 +714,7 @@ function revealSel() {
   if (hi - lo + 6 > span) setView(lo - 3, hi + 3);
   else { const c = (lo + hi) / 2; setView(c - span / 2, c + span / 2); }
 }
-function fitSel() { if (S.sel) { const pad = Math.max(3, (S.sel.hi - S.sel.lo) * 0.25 + S.prefs.feather); setView(S.sel.lo - pad, S.sel.hi + pad); } }
+function fitSel() { if (S.sel) { const pad = Math.max(3, (S.sel.hi - S.sel.lo) * 0.25 + S.prefs.feather); setView(S.sel.lo - pad, S.sel.hi + pad, { animate: true }); } }
 function select(sel, { reveal = true, scroll = true } = {}) {
   S.sel = sel;
   if (sel && reveal) revealSel();
@@ -959,7 +1020,7 @@ App.on('busy', b => { renderSoon(); if (!b && S.live.again) scheduleLive(100); }
 App.on('storage-error', e => {
   if (e && e.key === KEY_SESSION) {
     S.saved.error = e.message;
-    note('Autosave failed: this browser\'s storage is full. Export the session (Session ▾, top right), then compact the history.', 'bad');
+    note('Autosave failed: this browser\'s storage is full. Export the session (Session, next to the editor title), then compact the history.', 'bad');
     renderSoon();
   }
 });
@@ -1190,14 +1251,14 @@ function saveNow() {
 function exportSession() { saveNow(); App.download(`lg-1d-session-${App.stampOf(Date.now())}.json`, JSON.stringify(sessionObj()), 'application/json'); }
 async function importSession(obj, name) {
   const h = L.History.deserialize(obj.history);   // validate before asking
-  if (S.hist.size && !(await askText(`Replace the current session?\nThe current one (${plural(S.hist.size, 'state')}) is replaced by ${name} (${plural(h.size, 'state')}). Export the current one first if you want to keep it.`, { ok: 'Replace', danger: true }))) return;
+  if (S.hist.size && !(await askText(`Replace the current session?\nThe current one (${plural(S.hist.size, 'step')}) is replaced by ${name} (${plural(h.size, 'step')}). Export the current one first if you want to keep it.`, { ok: 'Replace', danger: true }))) return;
   applySession(obj);
   saveNow();
-  note(`Imported session ${name}: ${plural(S.hist.size, 'state')}.`, 'ok');
+  note(`Imported session ${name}: ${plural(S.hist.size, 'step')}.`, 'ok');
   renderSoon();
 }
 async function newSession() {
-  if (!(await askText(`Start a new, empty session?\nThe current one (${plural(S.hist.size, 'state')}) is removed from this browser. Export it first to keep it.`, { ok: 'Start new', danger: true }))) return;
+  if (!(await askText(`Start a new, empty session?\nThe current one (${plural(S.hist.size, 'step')}) is removed from this browser. Export it first to keep it.`, { ok: 'Start new', danger: true }))) return;
   pauseLive('new session');
   S.hist = new L.History(); S.locks = new Uint8Array(N); S.lockVer++; S.cmp = 'tv';
   S.sel = null; S.run = null; S.flip = null; S.ver++;
@@ -1378,27 +1439,147 @@ function drawStrip() {
   if (!cells.length) return;
   const px = l => xOf(m.rowOfCode(codeOfLevel(l, bits)), w);
   const cellW = cells.length > 1 ? Math.max(...cells.slice(1).map((l, i) => px(l) - px(cells[i]))) : 24;
-  if (cellW < 3) {
-    g.textAlign = 'left'; g.fillText(`${bits === 8 ? '8-bit levels' : '10-bit codes'} are too close together here: zoom in to see each one`, PAD.l + 6, h / 2);
-    return;
-  }
   const steps = E.levelSteps(cur(), m, { bits, from: cells[0], to: cells[cells.length - 1] });
   g.save(); g.beginPath(); g.rect(PAD.l, 0, w - PAD.l - PAD.r, h); g.clip();
   g.textAlign = 'center';
+  const gap = cellW >= 4 ? 1 : 0, isPicked = l => S.sel && S.sel.code && S.sel.code.bits === bits && S.sel.code.level === l;
+  let tLo = null, tHi = null;   // touched cells, outlined as one range when they're too thin to outline each
   cells.forEach((l, i) => {
     const s = steps[i], x = px(l), ideal = l ? (m.rowOfCode(codeOfLevel(l, bits)) - m.rowOfCode(codeOfLevel(l - 1, bits))) * CW : 0;
     const ratio = l && s.step !== null && ideal > 0 ? s.step / ideal : null;
     // Neutral colours on purpose: an uneven step is often what the panel needs, not a mistake.
     g.fillStyle = l === 0 || ratio === null ? 'rgba(128,128,128,.16)' : ratio <= 0 ? 'rgba(128,134,148,.6)'
       : ratio < 0.5 ? 'rgba(74,143,216,.5)' : ratio > 2 ? 'rgba(160,108,200,.55)' : 'rgba(128,128,128,.16)';
-    const x0 = x - cellW / 2 + 0.5, cw = Math.max(1, cellW - 1);
-    g.fillRect(x0, 3, cw, h - 6);
-    const picked = S.sel && S.sel.code && S.sel.code.bits === bits && S.sel.code.level === l;
+    const x0 = x - cellW / 2 + gap / 2, cw = Math.max(1, cellW - gap);
+    g.fillRect(x0, 3, cw + (gap ? 0 : 0.6), h - 6);
+    const picked = isPicked(l);
     const touches = S.sel && !picked && m.rowOfCode(codeOfLevel(l, bits)) > S.sel.lo - 1 && m.rowOfCode(codeOfLevel(l, bits)) < S.sel.hi + 1;
-    if (picked || touches) { g.strokeStyle = th.accent; g.lineWidth = picked ? 2 : 1; g.strokeRect(x0 + 0.5, 3.5, cw - 1, h - 7); }
-    if (cellW >= (l >= 100 ? 20 : 15)) { g.fillStyle = th.fg; g.fillText(String(l), x, h / 2 + 0.5); }
+    if (touches) { tLo ??= x0; tHi = x0 + cw; }
+    if (cellW >= 6 && (picked || touches)) { g.strokeStyle = th.accent; g.lineWidth = picked ? 2 : 1; g.strokeRect(x0 + 0.5, 3.5, cw - 1, h - 7); }
   });
+  if (cellW < 6 && tLo !== null) { g.strokeStyle = th.accent; g.lineWidth = 1; g.strokeRect(Math.round(tLo) + 0.5, 3.5, Math.max(1, Math.round(tHi - tLo) - 1), h - 7); }
+  // Labels, best effort like an axis: every level if they fit inside the cells, else every 2nd, 5th, 10th, 20th…
+  // with a tick, on a backing so they read over the colours. The picked level is always labelled.
+  const widest = g.measureText(String(cells[cells.length - 1])).width;
+  const inCell = cellW >= widest + 5;
+  const every = inCell ? 1 : [2, 5, 10, 20, 25, 50, 100, 200, 250, 500].find(k => k * cellW >= widest + 12) || 1000;
+  const pk = cells.find(isPicked), pkx = pk === undefined ? null : px(pk);
+  const label = (l, x, accent) => {
+    const t = String(l), tw = g.measureText(t).width + 6;
+    if (!accent && (x < PAD.l || x > w - PAD.r)) return;   // its level is off the chart: no label
+    x = Math.max(PAD.l + tw / 2, Math.min(w - PAD.r - tw / 2, x));   // keep labels whole at the edges
+    if (!inCell || accent) {
+      g.globalAlpha = accent ? 1 : 0.88; g.fillStyle = accent ? th.accent : th.bg;
+      g.beginPath(); g.roundRect(x - tw / 2, h / 2 - 7, tw, 14, 3); g.fill(); g.globalAlpha = 1;
+    }
+    g.fillStyle = accent ? '#fff' : th.fg; g.fillText(t, x, h / 2 + 0.5);
+  };
+  for (const l of cells) {
+    if (l % every || l === pk) continue;
+    const x = px(l);
+    if (pkx !== null && Math.abs(x - pkx) < widest + 10) continue;
+    if (!inCell) {   // tick at both edges, so the label sits on its level
+      g.fillStyle = th.fg; g.globalAlpha = 0.55;
+      g.fillRect(Math.round(x) - 0.5, 1, 1, 4); g.fillRect(Math.round(x) - 0.5, h - 5, 1, 4); g.globalAlpha = 1;
+    }
+    label(l, x, false);
+  }
+  if (pk !== undefined && (!inCell || cellW < 6)) label(pk, pkx, true);
+  else if (pk !== undefined) label(pk, pkx, false);
   g.restore();
+}
+
+// Overview under the strip: the whole table in miniature, with a window on what the chart shows (a scroll bar).
+const NAV_SB = 8;   // scroll bar height, at the bottom
+const navGeo = w => ({ l: PAD.l, pw: w - PAD.l - PAD.r });
+const navX = (row, w) => PAD.l + (row + 0.5) / N * (w - PAD.l - PAD.r);
+const navRow = (px, w) => (px - PAD.l) / (w - PAD.l - PAD.r) * N - 0.5;
+function drawNav() {
+  const cv = $('ed-nav'), { g, w, h } = fitCanvas(cv), th = theme(), v = S.prefs.view, nv = S.nav;
+  const words = cur(), cmp = cmpInfo(), ref = cmp ? cmp.words : null, cm = chartMode(), mode = cm === 'step' ? 'delta' : cm;
+  const { l: L0, pw } = navGeo(w), top = 4, bot = h - NAV_SB - 7, ph = bot - top, R0 = L0 + pw;
+  nv.w = w; nv.top = top; nv.bot = bot;
+  g.clearRect(0, 0, w, h);
+  g.font = '10px -apple-system, BlinkMacSystemFont, sans-serif'; g.textBaseline = 'middle'; g.textAlign = 'right';
+  g.fillStyle = th.muted; g.fillText('All rows', L0 - 6, top + ph / 2);
+  g.save(); g.beginPath(); g.rect(L0, top, pw, ph); g.clip();
+  g.fillStyle = th.head; g.fillRect(L0, top, pw, ph);
+  if (S.map.lastRow < N - 1) g.fillRect(navX(S.map.lastRow + 0.5, w), top, w, ph);
+  g.strokeStyle = th.line; g.lineWidth = 1;
+  g.fillStyle = th.muted; g.textAlign = 'left'; g.textBaseline = 'top'; g.font = '9px -apple-system, BlinkMacSystemFont, sans-serif';
+  for (let r = 128; r < N; r += 128) {
+    const x = Math.round(navX(r, w)) + 0.5;
+    g.beginPath(); g.moveTo(x, top); g.lineTo(x, bot); g.stroke();
+    if (r % 256 === 0 && pw > 360) { g.globalAlpha = 0.7; g.fillText(String(r), x + 3, top + 2); g.globalAlpha = 1; }
+  }
+  g.fillStyle = th.lock;
+  for (let r = 0; r < N; r++) if (S.locks[r]) g.fillRect(navX(r - 0.5, w), top, Math.max(1, pw / N), ph);
+  // the curves, as the chart shows them (Step is too noisy at this size: change from identity instead)
+  const [y0, y1] = yRange(words, ref, 0, N - 1, mode), yOf = val => top + 3 + (1 - (val - y0) / (y1 - y0)) * (ph - 6);
+  if (mode !== 'value') { g.strokeStyle = th.muted; g.globalAlpha = 0.5; g.beginPath(); g.moveTo(L0, Math.round(yOf(0)) + 0.5); g.lineTo(R0, Math.round(yOf(0)) + 0.5); g.stroke(); g.globalAlpha = 1; }
+  g.lineWidth = 1.1; g.lineJoin = 'round';
+  for (let c = 0; c < 3; c++) {
+    if (!S.prefs.show[c]) continue;
+    g.strokeStyle = CH_COL[c]; g.globalAlpha = 0.85; g.beginPath();
+    let started = false;
+    for (let r = 0; r < N; r++) {
+      const val = seriesVal(words, c, r, ref, mode);
+      if (val === null) { started = false; continue; }
+      if (started) g.lineTo(navX(r, w), yOf(val)); else { g.moveTo(navX(r, w), yOf(val)); started = true; }
+    }
+    g.stroke();
+  }
+  g.globalAlpha = 1;
+  if (S.sel) {
+    const a = navX(S.sel.lo - 0.5, w), b = navX(S.sel.hi + 0.5, w);
+    g.fillStyle = th.accent; g.fillRect(a, bot - 3, Math.max(2, b - a), 3);
+  }
+  g.restore();
+  // the window: dim what's outside it, outline it, grips on both edges
+  const a = Math.max(L0, navX(v.x0, w)), b = Math.min(R0, Math.max(a + 2, navX(v.x1, w)));
+  g.globalAlpha = 0.6; g.fillStyle = th.bg;
+  g.fillRect(L0, top, a - L0, ph); g.fillRect(b, top, R0 - b, ph);
+  g.globalAlpha = 1;
+  g.fillStyle = `rgba(${th.sel},.07)`; g.fillRect(a, top, b - a, ph);
+  g.strokeStyle = th.accent; g.lineWidth = 1;
+  g.strokeRect(Math.round(a) + 0.5, top + 0.5, Math.max(1, Math.round(b - a) - 1), ph - 1);
+  const hot = nv.drag ? nv.drag.kind : nv.hover;
+  for (const [x, k] of [[a, 'l'], [b, 'r']]) {
+    const hw = 8, hh = Math.min(22, ph - 8), hx = Math.round(x - hw / 2) + 0.5, hy = Math.round(top + (ph - hh) / 2) + 0.5;
+    g.beginPath(); g.roundRect(hx, hy, hw, hh, 3);
+    g.fillStyle = hot === k ? th.accent : th.bg; g.fill(); g.strokeStyle = th.accent; g.stroke();
+    g.strokeStyle = hot === k ? th.bg : th.accent; g.globalAlpha = 0.8;
+    for (const dx of [-1.5, 1.5]) { g.beginPath(); g.moveTo(hx + hw / 2 + dx, hy + hh / 2 - 4); g.lineTo(hx + hw / 2 + dx, hy + hh / 2 + 4); g.stroke(); }
+    g.globalAlpha = 1;
+  }
+  // edge labels while hovering or dragging
+  if (nv.hover || nv.drag) {
+    g.font = '10px ui-monospace, Menlo, monospace'; g.textBaseline = 'middle';
+    const lab = (txt, x, side) => {
+      const tw = g.measureText(txt).width + 8, y = top + ph / 2;
+      let bx = side < 0 ? x - 7 - tw : x + 7;
+      if (bx < L0 + 1) bx = x + 7; if (bx + tw > R0 - 1) bx = x - 7 - tw;
+      g.fillStyle = th.accent; g.beginPath(); g.roundRect(bx, y - 8, tw, 16, 4); g.fill();
+      g.fillStyle = '#fff'; g.textAlign = 'left'; g.fillText(txt, bx + 4, y + 0.5);
+    };
+    lab(String(Math.max(0, Math.ceil(v.x0))), a, -1);
+    lab(String(Math.min(N - 1, Math.floor(v.x1))), b, 1);
+  }
+  // scroll bar
+  const sy = h - NAV_SB - 2;
+  g.fillStyle = th.head; g.beginPath(); g.roundRect(L0, sy, pw, NAV_SB, NAV_SB / 2); g.fill();
+  g.fillStyle = th.muted; g.globalAlpha = hot === 'move' || hot === 'bar' ? 0.75 : 0.4;
+  g.beginPath(); g.roundRect(a, sy + 1, Math.max(NAV_SB, b - a), NAV_SB - 2, (NAV_SB - 2) / 2); g.fill();
+  g.globalAlpha = 1;
+}
+// What's under the pointer: 'l' / 'r' (edges), 'move' (inside the window), 'bar' (the scroll bar thumb), 'out'.
+function navHit(px, py) {
+  const w = S.nav.w, v = S.prefs.view, a = navX(v.x0, w), b = navX(v.x1, w);
+  if (py >= S.nav.bot + 2) return px >= a - 2 && px <= b + 2 ? 'bar' : 'out';
+  const dl = Math.abs(px - a), dr = Math.abs(px - b);
+  if (b - a < 14 && px > a + 2 && px < b - 2) return 'move';
+  if (Math.min(dl, dr) <= 7) return dl <= dr ? 'l' : 'r';
+  return px > a && px < b ? 'move' : 'out';
 }
 
 // The latest ok continuous-upload write of each state: id → event (with .writes, how many writes it stands for).
@@ -1688,15 +1869,17 @@ function renderSide() {
     }).join('') : '<p class="muted small">No uploads in this session yet. Every upload reads the TV\'s LUT first and keeps it as a backup state here.</p>';
   }
 }
-// Session ▾ in the title bar: the autosave status is the button, the menu has the details and export / import.
+// Session ▾ next to the editor's title (the first thing the eye reads): always says Session, with the autosave status
+// under it; the menu has the details and export / import.
 function renderSession() {
   const sum = $('ed-saved'), at = S.saved.at, today = at && new Date(at).toDateString() === new Date().toDateString();
   const short = at ? (today ? new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : when(at)) : '';
-  sum.innerHTML = S.saved.error ? '⚠ Autosave failed ▾' : at ? `<span class="ok">✓</span> Saved ${esc(short)} ▾` : 'Session ▾';
+  const steps = S.hist.size ? ` · ${plural(S.hist.size, 'step')}` : '';
+  $('ed-sessstat').innerHTML = S.saved.error ? '⚠ not saving: storage full' : !S.hist.size ? 'empty' : at ? `<span class="ok">✓</span> saved ${esc(short)}${steps}` : `not saved yet${steps}`;
   sum.className = S.saved.error ? 'bad' : '';
   if (!$('ed-sessmenu').open) return;
   const ups = S.hist.events.filter(e => e.type === 'upload').length, named = [...S.hist.nodes.values()].filter(n => n.name).length;
-  $('ed-sessinfo').innerHTML = (S.hist.size ? `${plural(S.hist.size, 'state')} · ${plural(named, 'save state')} · ${plural(ups, 'upload')}<br>` : 'Empty: load a LUT to start.<br>')
+  $('ed-sessinfo').innerHTML = (S.hist.size ? `${plural(S.hist.size, 'step')} · ${plural(named, 'save state')} · ${plural(ups, 'upload')}<br>` : 'Empty: load a LUT to start.<br>')
     + (S.saved.error ? `<span class="bad">Autosave failed: ${esc(S.saved.error)}. Export the session, then compact the history.</span>` : at ? `Autosaved ${esc(when(at))} (${Math.ceil(S.saved.size / 1024)} KB)` : 'Not autosaved yet');
   $('ed-sx').disabled = $('ed-compact').disabled = $('ed-new').disabled = !S.hist.size;
 }
@@ -1714,6 +1897,7 @@ function renderTop() {
   placePractice(has);
   const src = $('ed-src'), sync = $('ed-sync');
   src.hidden = sync.hidden = !has;
+  $('ed-prnote').hidden = !(has && App.practice && App.connected);
   $('ed-livepill').hidden = !S.live.on;
   $('ed-livepill').textContent = App.practice ? 'CONTINUOUS UPLOAD · PRACTICE TV' : 'CONTINUOUS UPLOAD';
   renderSession();
@@ -1727,6 +1911,32 @@ function renderTop() {
     : App.busy ? (S.uploading ? (S.live.on ? 'Writing…' : 'Uploading…') : 'Talking to the TV…')
     : !d ? 'TV: not seen yet (Read TV)' : d.rows ? `TV differs: ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)})` : `TV matches${S.tv.unverified ? ' (unverified)' : ''} ✓`;
   sync.title = S.tv ? `What the editor last saw on the TV${S.tv.mode ? ` (${S.tv.mode})` : ''}, ${when(S.tv.at)}` : '';
+  // Under the Practice TV screen: why it doesn't show your edits yet, else how to pick from it.
+  if (!$('ed-prnote').hidden) {
+    const pending = !S.live.on && !App.busy && d && d.rows;
+    $('ed-prnote').className = `ed-prnote small${pending ? ' warn' : ''}`;
+    $('ed-prnote').innerHTML = pending
+      ? `<b>Your edits aren't on this screen yet</b> (${plural(d.rows, 'row')} differ). Press <b>● Continuous upload to Practice TV</b> to see each edit as you make it, or <b>Upload</b> to send them once.`
+      : 'Click a step on the screen to pick it for editing.';
+  }
+}
+// The Practice TV screen picks levels on click and outlines what's picked (solid: the level, dashed: levels that
+// read the picked rows). Only while the editor has a LUT.
+function syncPractice() {
+  const P = globalThis.LGPractice;
+  if (!P || !P.onPick) return;
+  const on = !!(App.practice && S.hist.size), sel = S.sel, m = S.map;
+  const key = on ? [sel ? `${sel.lo}|${sel.hi}|${sel.code ? `${sel.code.bits}:${sel.code.level}` : ''}` : '-', m.blackCode, m.whiteCode, m.whiteRow].join('|') : 'off';
+  if (key === S.prKey) return;
+  S.prKey = key;
+  P.onPick(on ? l => { selCode(S.map.code8(l), 8, l); note(`Picked 8-bit ${l} from the Practice TV screen`); } : null);
+  P.setMark(on ? l => {
+    const s = S.sel;
+    if (!s) return 0;
+    if (s.code && s.code.bits === 8) return s.code.level === l ? 2 : 0;
+    const r = S.map.rowOfCode(S.map.code8(l));
+    return r > s.lo - 1 && r < s.hi + 1 ? 1 : 0;
+  } : null);
 }
 // The line under the chart's tools: what the active tool does, on which channels, with which feather.
 function chText(ch) {
@@ -1735,7 +1945,7 @@ function chText(ch) {
 }
 function renderToolHint() {
   const t = S.prefs.tool, f = S.prefs.feather, ch = S.prefs.channels, cmp = cmpInfo(), mode = chartMode();
-  const key = [t, f, ch, cmp && cmp.label, mode].join('|');
+  const key = [t, f, ch, cmp && cmp.label, mode, App.practice].join('|');
   if (key === S.hintKey) return;
   S.hintKey = key;
   const chs = chText(ch), all = ch.every(Boolean), fade = f ? `over ${plural(f, 'row')} each side` : 'with hard edges (feather 0)';
@@ -1748,7 +1958,7 @@ function renderToolHint() {
   } else if (t === 'eraser') {
     h = cmp ? `<b>Restore:</b> brush across the chart to put rows back as they are in <b>${esc(cmp.label)}</b> (the dashed lines). Restores ${chs}, fading ${fade}.${where}`
       : '<b>Restore:</b> there is nothing to restore to yet.';
-  } else h = '<b>Select:</b> click a row on the chart, or drag across several (⇧-click extends). Then raise or lower it with the <b>+ / −</b> buttons on the right, or ↑ ↓. Click a level in the strip under the chart to pick what a test pattern shows.';
+  } else h = `<b>Select:</b> click a row on the chart, or drag across several (⇧-click extends). Then raise or lower it with the <b>+ / −</b> buttons on the right, or ↑ ↓. ${App.practice ? 'Or click a step on the Practice TV screen to pick that level.' : 'Click a level in the strip under the chart to pick what a test pattern shows.'}`;
   $('ed-toolhint').innerHTML = h;
 }
 function renderBars() {
@@ -1774,6 +1984,17 @@ function renderBars() {
   // views
   const v = S.prefs.view;
   for (const b of $('ed-viewbtns').children) { const p = VIEWS[+b.dataset.view]; b.classList.toggle('on', Math.abs(p.x0 - v.x0) < 0.01 && Math.abs(p.x1 - v.x1) < 0.01); }
+  let nbOn = null;
+  for (const b of $('ed-nbbtns').children) {
+    const n = +b.dataset.nb, p = levelView(n), on = Math.abs(p.x0 - v.x0) < 0.01 && Math.abs(p.x1 - v.x1) < 0.01;
+    b.classList.toggle('on', on); if (on) nbOn = n;
+    b.title = `8-bit levels 0–${n} (codes 0–${S.map.code8(n)}): rows 0–${Math.floor(p.x1)}`;
+  }
+  $('ed-nbinfo').textContent = nbOn === null ? '' : `levels 0–${nbOn} → rows 0–${Math.floor(levelView(nbOn).x1)}`;
+  $('ed-zoomlvl').textContent = `${(N / (v.x1 - v.x0)).toFixed(N / (v.x1 - v.x0) < 10 ? 1 : 0)}×`;
+  $('ed-zoomout').disabled = v.x1 - v.x0 >= N - 0.01;
+  $('ed-zoomin').disabled = v.x1 - v.x0 <= 8.01;
+  $('ed-panl').disabled = v.x0 <= -0.49; $('ed-panr').disabled = v.x1 >= N - 0.51;
   const lv = stripCells();
   $('ed-viewinfo').textContent = `rows ${Math.max(0, Math.ceil(v.x0))}–${Math.min(N - 1, Math.floor(v.x1))}${lv.length ? ` · ${S.prefs.bits}-bit ${lv[0]}–${lv[lv.length - 1]}` : ''}`;
   // mapping
@@ -1857,9 +2078,10 @@ function renderGuideFind() {
 }
 function render() {
   renderTop();
+  syncPractice();
   if (!S.hist.size) return;
   renderBars();
-  drawChart(); drawStrip(); drawTimeline();
+  drawChart(); drawStrip(); drawNav(); drawTimeline();
   renderInspector(); renderSide(); renderTable();   // side first: it shows the Table pane, which renderTable measures
 }
 
@@ -2019,6 +2241,57 @@ function wire() {
   chart.addEventListener('wheel', onChartWheel, { passive: false });
   chart.addEventListener('dblclick', () => (S.sel ? fitSel() : setView(VIEWS[1].x0, VIEWS[1].x1)));
 
+  // Overview: drag the window to pan, its edges to zoom, drag outside it to draw a new window, click to jump there,
+  // double-click for all rows. Wheel zooms around the pointer; sideways or ⇧ wheel pans.
+  const nav = $('ed-nav');
+  const navPt = e => { const r = nav.getBoundingClientRect(); return { px: e.clientX - r.left, py: e.clientY - r.top }; };
+  const navCursor = k => ({ l: 'ew-resize', r: 'ew-resize', move: 'grab', bar: 'grab', out: 'pointer' })[k];
+  nav.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || !S.hist.size) return;
+    try { nav.setPointerCapture(e.pointerId); } catch { /* synthetic pointer */ }
+    const { px, py } = navPt(e), row = navRow(px, S.nav.w), v = S.prefs.view, k = navHit(px, py);
+    if (viewAnim) setView(v.x0, v.x1);   // stop easing, drag from here
+    S.nav.drag = k === 'out' ? { kind: 'brush', start: row, px0: px, moved: false } : { kind: k, off: row - v.x0, span: v.x1 - v.x0 };
+    if (k === 'move' || k === 'bar') nav.style.cursor = 'grabbing';
+    renderSoon();
+  });
+  nav.addEventListener('pointermove', e => {
+    const { px, py } = navPt(e), d = S.nav.drag, row = Math.max(-0.5, Math.min(N - 0.5, navRow(px, S.nav.w))), v = S.prefs.view;
+    if (!d) { const k = navHit(px, py); if (k !== S.nav.hover) { S.nav.hover = k; nav.style.cursor = navCursor(k); renderSoon(); } return; }
+    if (d.kind === 'l') setView(Math.min(row, v.x1 - 8), v.x1);
+    else if (d.kind === 'r') setView(v.x0, Math.max(row, v.x0 + 8));
+    else if (d.kind === 'move' || d.kind === 'bar') setView(row - d.off, row - d.off + d.span);
+    else {
+      if (Math.abs(px - d.px0) > 3) d.moved = true;
+      if (d.moved) setView(Math.min(d.start, row), Math.max(d.start, row));
+    }
+  });
+  const navUp = e => {
+    const d = S.nav.drag;
+    if (!d) return;
+    S.nav.drag = null;
+    try { nav.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+    if (d.kind === 'brush' && !d.moved) { const v = S.prefs.view, s = v.x1 - v.x0; setView(d.start - s / 2, d.start + s / 2, { animate: true }); }
+    const { px, py } = navPt(e); S.nav.hover = navHit(px, py); nav.style.cursor = navCursor(S.nav.hover);
+    renderSoon();
+  };
+  nav.addEventListener('pointerup', navUp);
+  nav.addEventListener('pointercancel', navUp);
+  nav.addEventListener('pointerleave', () => { if (!S.nav.drag && S.nav.hover) { S.nav.hover = null; renderSoon(); } });
+  nav.addEventListener('dblclick', fitAll);
+  nav.addEventListener('wheel', e => {
+    if (!S.hist.size) return;
+    e.preventDefault();
+    const v = S.prefs.view, span = v.x1 - v.x0;
+    if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      const d = (e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX) / (S.nav.w - PAD.l - PAD.r) * N;
+      setView(v.x0 + d, v.x1 + d);
+    } else {
+      const at = Math.max(v.x0, Math.min(v.x1, navRow(navPt(e).px, S.nav.w)));
+      zoom(Math.exp(Math.max(-60, Math.min(60, e.deltaY)) * (e.ctrlKey ? 0.01 : 0.004)), at);
+    }
+  }, { passive: false });
+
   const strip = $('ed-strip');
   const levelAt = e => {
     const rect = strip.getBoundingClientRect(), px = e.clientX - rect.left, w = rect.width, cells = stripCells();
@@ -2163,9 +2436,12 @@ function wire() {
   $('ed-modes').addEventListener('click', e => { const b = e.target.closest('button[data-mode]'); if (b) setPref('mode', b.dataset.mode); });
   $('ed-units').addEventListener('click', e => { const b = e.target.closest('button[data-units]'); if (b) setPref('units', b.dataset.units); });
   $('ed-cmp').addEventListener('change', e => { const v = e.target.value; S.cmp = v === 'tv' || v === 'start' ? v : Number(v); S.cmpKey = ''; saveSoon(); renderSoon(); });
-  $('ed-viewbtns').addEventListener('click', e => { const b = e.target.closest('button[data-view]'); if (b) { const p = VIEWS[+b.dataset.view]; setView(p.x0, p.x1); } });
-  $('ed-zoomin').onclick = () => zoom(0.6);
-  $('ed-zoomout').onclick = () => zoom(1 / 0.6);
+  $('ed-viewbtns').addEventListener('click', e => { const b = e.target.closest('button[data-view]'); if (b) { const p = VIEWS[+b.dataset.view]; setView(p.x0, p.x1, { animate: true }); } });
+  $('ed-zoomin').onclick = () => zoom(0.6, undefined, { animate: true });
+  $('ed-zoomout').onclick = () => zoom(1 / 0.6, undefined, { animate: true });
+  $('ed-nbbtns').addEventListener('click', e => { const b = e.target.closest('button[data-nb]'); if (b) { const p = levelView(+b.dataset.nb); setView(p.x0, p.x1, { animate: true }); } });
+  $('ed-zoomlvl').onclick = fitAll; $('ed-all').onclick = fitAll;
+  $('ed-panl').onclick = () => panBy(-0.5); $('ed-panr').onclick = () => panBy(0.5);
   $('ed-fit').onclick = fitSel;
   $('ed-legend').addEventListener('change', e => { const i = +e.target.dataset.show; const s = S.prefs.show.slice(); s[i] = e.target.checked ? 1 : 0; setPref('show', s); });
   $('ed-map').addEventListener('change', e => { S.prefs.mapping = e.target.value; rebuildMap(); savePrefsSoon(); renderSoon(); });
@@ -2326,8 +2602,9 @@ function onKey(e) {
     case 'e': handled(); setPref('tool', 'eraser'); return;
     case 'm': handled(); setPref('mode', MODES[(MODES.findIndex(m => m.id === S.prefs.mode) + 1) % MODES.length].id); return;
     case 'f': handled(); fitSel(); return;
-    case '=': case '+': handled(); zoom(0.6); return;
-    case '-': case '_': handled(); zoom(1 / 0.6); return;
+    case '=': case '+': handled(); zoom(0.6, undefined, { animate: true }); return;
+    case '-': case '_': handled(); zoom(1 / 0.6, undefined, { animate: true }); return;
+    case '0': handled(); fitAll(); return;
     case 'u': handled(); uploadCurrent(); return;
     case '?': handled(); $('ed-helpbox').hidden = !$('ed-helpbox').hidden; return;
     case 'Home': handled(); selRows(0, 0); return;
@@ -2336,7 +2613,7 @@ function onKey(e) {
     case ' ': if (S.hover) { handled(); if (!S.space) { S.space = true; renderSoon(); } } return;
     default: {
       const view = VIEWS.find(v => v.key === k);
-      if (view) { handled(); setView(view.x0, view.x1); }
+      if (view) { handled(); setView(view.x0, view.x1, { animate: true }); }
     }
   }
 }
@@ -2356,7 +2633,7 @@ App.storeReady.then(() => {
       applySession(obj);
       S.saved.at = Date.parse(obj.savedAt) || null; S.saved.size = text.length;
       const ups = S.hist.events.filter(e => e.type === 'upload' && e.ok).length;
-      note(`Restored your session: ${plural(S.hist.size, 'state')}${ups ? `, ${plural(ups, 'upload')}` : ''}, saved ${when(obj.savedAt)}. The TV may have changed since: Read TV to compare.`);
+      note(`Restored your session: ${plural(S.hist.size, 'step')}${ups ? `, ${plural(ups, 'upload')}` : ''}, saved ${when(obj.savedAt)}. The TV may have changed since: Read TV to compare.`);
       select({ lo: 0, hi: 0, anchor: 0, code: null }, { reveal: false });
     } catch (e) {
       App.store.set(`${KEY_SESSION}.unreadable`, text);

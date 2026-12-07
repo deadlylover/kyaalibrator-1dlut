@@ -21,6 +21,11 @@ let store = null;
 const listeners = new Set();
 const tv = { mode: 'expert2', tables: {}, cal: false, gamut: 'auto', hideMode: false, bannerUntil: 0, panel: 'generic' };
 const changed = () => { for (const fn of listeners) { try { fn(); } catch {} } };
+// An editor can pick levels by clicking the screen (onPick) and outline what it has picked (setMark: level → 0 none,
+// 1 touched, 2 picked). Both are optional; the screen redraws when they change.
+let pickFn = null, markFn = null;
+function onPick(fn) { pickFn = fn || null; changed(); }
+function setMark(fn) { markFn = fn || null; changed(); }
 
 function factoryTable() { return E.wordsToBase64(E.unityWords()); }
 function load(s) {
@@ -197,6 +202,18 @@ function mount(el) {
   };
   document.addEventListener('click', e => { if ($('pr-more') && !$('pr-more').contains(e.target)) $('pr-more').open = false; });
   $('pr-boost').value = 16;
+  const pattern = () => PATTERNS.find(x => x.id === $('pr-pat').value);
+  const levelAt = e => {   // the 8-bit level under the pointer
+    const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, p = pattern();
+    if (p.bars) { const lv = p.bars(); return Math.round(lv[Math.max(0, Math.min(lv.length - 1, Math.floor(x * lv.length)))]); }
+    return Math.round(p.ramp[0] + (p.ramp[1] - p.ramp[0]) * Math.max(0, Math.min(1, x)));
+  };
+  cv.addEventListener('click', e => { if (pickFn) pickFn(levelAt(e)); });
+  cv.addEventListener('pointermove', e => {
+    cv.style.cursor = pickFn ? 'pointer' : '';
+    const l = levelAt(e);
+    cv.title = pickFn ? `${pattern().id === 'grey' ? `${Math.round(l / 2.55)} % · ` : ''}8-bit ${l}: click to pick it in the editor` : '';
+  });
   const toSig = (y, boost) => Math.min(1, Math.pow(Math.pow(y, 2.4) * boost, 1 / 2.4));
   function draw() {
     const g = cv.getContext('2d'), W = cv.width, H = cv.height, p = PATTERNS.find(x => x.id === $('pr-pat').value), boost = +$('pr-boost').value;
@@ -206,8 +223,14 @@ function mount(el) {
     if (p.bars) {
       const levels = p.bars(), bw = W / levels.length;
       levels.forEach((l, i) => {
+        const mk = markFn ? markFn(Math.round(l)) : 0;
         g.fillStyle = col(shade(words, l)); g.fillRect(Math.floor(i * bw), 0, Math.ceil(bw), H - 34);
-        g.fillStyle = '#888'; g.font = '20px -apple-system, sans-serif'; g.textAlign = 'center';
+        if (mk) {   // the editor's selection: solid for the picked level, dashed for levels on the picked rows
+          const lw = mk === 2 ? 7 : 4;
+          g.strokeStyle = '#4ea1ff'; g.lineWidth = lw; g.setLineDash(mk === 2 ? [] : [14, 10]);
+          g.strokeRect(Math.floor(i * bw) + lw / 2 + 1, lw / 2 + 1, Math.ceil(bw) - lw - 2, H - 36 - lw); g.setLineDash([]);
+        }
+        g.fillStyle = mk === 2 ? '#4ea1ff' : '#888'; g.font = `${mk === 2 ? 'bold ' : ''}20px -apple-system, sans-serif`; g.textAlign = 'center';
         g.fillText(p.id === 'grey' ? `${Math.round(l / 2.55)}` : String(l), i * bw + bw / 2, H - 10);
       });
     } else {
@@ -215,6 +238,12 @@ function mount(el) {
       for (let x = 0; x < W; x++) { g.fillStyle = col(shade(words, a + (b - a) * x / (W - 1))); g.fillRect(x, 0, 1, H - 34); }
       g.fillStyle = '#888'; g.font = '20px -apple-system, sans-serif'; g.textAlign = 'left'; g.fillText(`${Math.round(a / 2.55)} %`, 6, H - 10);
       g.textAlign = 'right'; g.fillText(`${Math.round(b / 2.55)} %`, W - 6, H - 10);
+      for (let l = Math.ceil(a); markFn && l <= b; l++) {   // the picked level: a marker under the ramp
+        if (markFn(l) !== 2) continue;
+        const x = (l - a) / (b - a) * (W - 1);
+        g.fillStyle = '#4ea1ff'; g.beginPath(); g.moveTo(x, H - 32); g.lineTo(x - 12, H - 6); g.lineTo(x + 12, H - 6); g.fill();
+        g.fillRect(x - 1.5, 0, 3, 14);
+      }
     }
     if (Date.now() < tv.bannerUntil) {   // the real banner is big and bright: that's the point of live mode
       g.fillStyle = 'rgba(235,235,235,0.96)'; g.fillRect(W * 0.3, H * 0.25, W * 0.4, H * 0.32);
@@ -233,5 +262,5 @@ function mount(el) {
   return () => listeners.delete(draw);
 }
 
-globalThis.LGPractice = { load, Socket, mount, reset, setMode, setPanel, get state() { return tv; }, MODES, PANELS, panel, shade };
+globalThis.LGPractice = { load, Socket, mount, reset, setMode, setPanel, onPick, setMark, get state() { return tv; }, MODES, PANELS, panel, shade };
 })();
