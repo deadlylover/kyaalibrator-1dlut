@@ -9,7 +9,7 @@
 //     is about 0.92 · code and shown with ≈, because it was not read code by code. The strip under the chart shows each 8-bit level (or 10-bit code) at the row it reads and its
 //     output step: ≤ 0 means two levels merged (posterisation). Picking a level edits the row it reads.
 //   White balance: a layer over the table (LGLUT.wb), copying LG's 2-point / 22-point menu with finer steps and movable
-//     points. A state with a layer holds { base, wb }; row edits go to the base (under / over), sliders never do.
+//     points, plus 220-point: one point per 8-bit video level, with ranges and a spread. All three add up. A state with a layer holds { base, wb }; row edits go to the base (under / over), sliders never do.
 //     Bypass flips between two states, Apply merges the layer into a plain state.
 //   TV: uploads only through LGApp.uploadRows (backup first, CAL_END always, read-back verify). Continuous upload (internally "live") is a calibration
 //     session (LGApp.startCalSession / calWrite / endCalSession): backup, one CAL_START (the TV's banner shows once),
@@ -101,14 +101,15 @@ const WB_STEPS = [
   { id: 'tenth', label: '0.1 click', name: '0.1 click', title: 'A tenth of a click: about 4 words at the point' },
   { id: 'word', label: '1 word', name: '1 word', title: 'The smallest change the table can hold' },
 ];
-const WB_NAMES = ['Red', 'Green', 'Blue', 'Luminance'], WB_DARK = W.levelRow(10);   // points up to here have their own, finer step
+const WB_SPREADS = [0, 1, 2, 4, 8, 16];   // 220-point: levels on each side that follow
+const WB_FINE_MAX = 12 * W.UNIT, WB_NAMES = ['Red', 'Green', 'Blue', 'Luminance'], WB_DARK = W.levelRow(10);   // points up to here have their own, finer step
 const GAMMAS = { high2: 'BT.1886', high1: '2.4', medium: '2.2', low: '1.9' };
 const tempName = k => (k ? `${k < 0 ? 'Warm' : 'Cool'} ${Math.abs(k)}` : '0');
 const DEFAULT_PREFS = {
   mode: 'delta', units: 'words', step: 'w32', feather: 8, channels: [1, 1, 1], show: [1, 1, 1], tool: 'select',
   view: { x0: -0.5, x1: 160 }, mapping: 'video', custom: { blackCode: 0, whiteCode: 1023, whiteRow: 941 }, bits: 8, tab: 'rows',
   tview: 'rows', tdelta: 'id',     // Table tab: one line per row or per input level; Δ columns from identity or compare
-  panel: 'rows', wbTab: '22', wbStep: 'click', wbStepDark: 'tenth', wbShape: 'lg',
+  panel: 'rows', wbTab: '22', wbStep: 'click', wbStepDark: 'tenth', wbStepFine: 'tenth', wbSpread: 0, wbShape: 'lg',
   calIdle: 5, v: 3,
 };
 const CAL_IDLE = [2, 5, 10, 20, 30];   // minutes without activity before live ends calibration mode
@@ -160,7 +161,9 @@ const S = {
   tv: null,                  // { words, at, mode, unverified } — what the editor last saw on the TV
   run: null,                 // a run of nudges: { key, base, baseNode, total, node }
   stroke: null,              // a pointer gesture in progress
-  wb: { i: 11, k: 1, part: 'high', hover: null },   // white balance panel: point (50 %), slider, 2-point group
+  // White balance panel: 22-point index (50 %), slider, 2-point group, 220-point levels (at: the one the sliders show;
+  // black: level 16 may move, until the page is reloaded).
+  wb: { i: 11, k: 1, part: 'high', hover: null, fine: { lo: 126, hi: 126, at: 126, anchor: 126 }, black: false },
   hover: null, space: false,
   prefs: clone(DEFAULT_PREFS), map: null,
   live: { on: false, busy: false, again: false, timer: 0, mode: null, backup: null, used: false },
@@ -417,6 +420,10 @@ const CSS = `
 #editor .ed-wbline > button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 #editor .ed-wbwarn { font-size: 12px; line-height: 1.45; margin: 9px 0 0; padding: 6px 9px; border-radius: 6px; border-left: 3px solid var(--try); background: color-mix(in srgb, var(--try) 9%, transparent); }
 #editor .ed-wbfoot { font-size: 12px; color: var(--muted); line-height: 1.45; margin: 9px 0 0; }
+#editor .ed-wbline input.lv { width: 84px; font-size: 13px; height: 30px; box-sizing: border-box; }
+#editor .ed-wbnote { font-size: 12px; line-height: 1.45; margin: 6px 0; padding: 6px 9px; border-radius: 6px; border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+#editor #ed-wbtabs .dot1 { color: var(--accent); font-weight: 700; }
+#editor #ed-wbtabs button.on .dot1 { color: inherit; }
 #editor #ed-undernote { margin-bottom: 6px; color: var(--accent); }
 #editor #ed-chart.handle { cursor: ew-resize; }
 #editor .legend label { margin: 0 2px 0 0; gap: 3px; font-size: 12px; font-weight: 600; }
@@ -424,7 +431,7 @@ const CSS = `
 
 const wbSlider = (part, k) => `<div class="wbs c${k < 3 ? CH[k] : 'W'}" data-part="${part}" data-k="${k}">
   <span class="wbn" title="Double-click to set it to 0">${WB_NAMES[k]}</span><button data-d="-1" aria-label="${WB_NAMES[k]} down" title="Down one step (⇧ ×10)">−</button>
-  <input type="range" min="${-W.MAX}" max="${W.MAX}" step="1" value="0" aria-label="${WB_NAMES[k]} ${part === 'point' ? '' : part}">
+  <input type="range" min="${-W.MAX}" max="${W.MAX}" step="1" value="0" aria-label="${WB_NAMES[k]} ${['high', 'low'].includes(part) ? part : ''}">
   <button data-d="1" aria-label="${WB_NAMES[k]} up" title="Up one step (⇧ ×10)">+</button><input type="text" value="0" aria-label="${WB_NAMES[k]} clicks" title="Clicks, −50 to 50. Type a number and press Enter">
 </div>`;
 function build() {
@@ -544,14 +551,19 @@ function build() {
     <span class="seg" id="ed-panels"><button data-panel="rows" title="Edit single rows of the table">Rows</button><button data-panel="wb" title="LG's white balance menu with finer steps, on top of the table">White balance<span id="ed-wbon"></span></button></span>
     <div class="ed-panel" id="ed-wb" hidden>
       <div class="ed-titlerow"><h3 id="ed-wbtitle" class="ed-seltitle"></h3>
-        <span class="seg" id="ed-wbtabs"><button data-wbtab="2" class="small">2-point</button><button data-wbtab="22" class="small">22-point</button></span>
-        <span class="ed-movebtns" id="ed-wbmove"><button data-wbmove="-1" title="Previous point (←)">‹</button><button data-wbmove="1" title="Next point (→)">›</button></span></div>
+        <span class="seg" id="ed-wbtabs"><button data-wbtab="2" class="small">2-point<span class="dot1"></span></button><button data-wbtab="22" class="small">22-point<span class="dot1"></span></button><button data-wbtab="220" class="small">220-point<span class="dot1"></span></button></span>
+        <span class="ed-movebtns" id="ed-wbmove"><button data-wbmove="-1" title="Previous (←)">‹</button><button data-wbmove="1" title="Next (→)">›</button></span></div>
       <div id="ed-wbreach" class="ed-wbreach"></div>
+      <div class="ed-wbnote" id="ed-wbinputnote" hidden><span></span> <button class="small" id="ed-wbtovideo">Switch to video range</button></div>
+      <div class="ed-wbline" id="ed-wbfine" hidden><label>Level <input id="ed-wbfinelv" class="lv" type="text" inputmode="numeric" autocomplete="off" title="An 8-bit video level from 16 to 235, or a range such as 40-60"></label>
+        <span class="grow"></span><span title="How many levels on each side follow, less and less ([ and ])">Spread <span class="seg" id="ed-wbspread">${WB_SPREADS.map(n => `<button data-spread="${n}" class="small" title="${n ? `${n === 1 ? 'The level' : `${n} levels`} on each side follow${n === 1 ? 's' : ''}, fading out` : 'Only the picked levels move'}">${n ? `±${n}` : 'Off'}</button>`).join('')}</span></span></div>
+      <div class="ed-wbnote" id="ed-wbblack" hidden><span></span> <button class="small" id="ed-wbunlock"></button></div>
+      <div id="ed-wb220" hidden>${[0, 1, 2, 3].map(k => wbSlider('fine', k)).join('')}</div>
       <div id="ed-wb22">${[0, 1, 2, 3].map(k => wbSlider('point', k)).join('')}</div>
       <div id="ed-wb2" hidden><div class="ed-wbg">High: bright end</div>${[0, 1, 2].map(k => wbSlider('high', k)).join('')}<div class="ed-wbg">Low: lower middle</div>${[0, 1, 2].map(k => wbSlider('low', k)).join('')}</div>
       <div id="ed-wbvals" class="ed-wbvals"></div>
-      <div class="ed-wbline">Step <span class="seg" id="ed-wbstep">${WB_STEPS.map(s => `<button data-wbstep="${s.id}" class="small" title="${esc(s.title)}. Points up to 10 % keep their own step, finer to start with (, and .)">${s.label}</button>`).join('')}</span>
-        <span class="grow"></span>Shape <span class="seg" id="ed-wbshape"><button data-wbshape="lg" class="small" title="As the TV does it: straight lines between the points, and clicks that get smaller past 30">LG</button><button data-wbshape="smooth" class="small" title="A rounded curve through the points that never goes past one, with even clicks">Smooth</button></span></div>
+      <div class="ed-wbline">Step <span class="seg" id="ed-wbstep">${WB_STEPS.map(s => `<button data-wbstep="${s.id}" class="small" title="${esc(s.title)}. 220-point and points up to 10 % keep their own step, finer to start with (, and .)">${s.label}</button>`).join('')}</span>
+        <span class="grow"></span><span id="ed-wbshapes">Shape <span class="seg" id="ed-wbshape"><button data-wbshape="lg" class="small" title="As the TV does it: straight lines between the points, and clicks that get smaller past 30">LG</button><button data-wbshape="smooth" class="small" title="A rounded curve through the points that never goes past one, with even clicks">Smooth</button></span></span></div>
       <div class="ed-wbline" id="ed-wbpts">Point <select id="ed-wblevel" aria-label="Point"></select> at row <input id="ed-wbrow" type="number" step="1" title="Type a row to move this point, or drag its handle along the bottom of the chart">
         <button id="ed-wbadd" class="small" title="Add a point halfway to the next one, on the curve as it is">+ Add point</button><button id="ed-wbremove" class="small" title="Remove this point: its neighbours join up">Remove</button>
         <details class="menu" id="ed-wbplacemenu"><summary class="small">Points ▾</summary><div class="menu-body right rich">
@@ -560,7 +572,7 @@ function build() {
         </div></details></div>
       <div class="ed-wbline">Chart <span class="seg" id="ed-wbchart"><button data-wbchart="table" class="small" title="The whole table, as set in ⚙ Chart">Table</button><button data-wbchart="wb" class="small" title="Only what white balance adds or takes away">WB change</button></span><button id="ed-wbfit" class="small" title="Zoom the chart to the rows this slider changes (F)">Zoom to these rows</button></div>
       <div id="ed-wbwarn" class="ed-wbwarn" hidden><span id="ed-wbwarntext"></span> <button id="ed-wbinstead" class="small" title="Takes the same amount off all three, so the colour change stays and nothing is cut off">Lower the other two instead</button></div>
-      <div class="ed-wbline"><button id="ed-wbbypass" title="Switch between the table with and without white balance (X)">Bypass</button><button id="ed-wbreset">Reset point</button><button id="ed-wbresetall" title="Every slider to 0, and LG's own 22 points">Reset all</button><span class="grow"></span><button id="ed-wbapply" title="Make white balance part of the table and set the sliders to 0. Undo brings them back">Apply to table</button></div>
+      <div class="ed-wbline"><button id="ed-wbbypass" title="Switch between the table with and without white balance (X)">Bypass</button><button id="ed-wbreset">Reset point</button><button id="ed-wbresetfine" title="Every 220-point level to 0. 2-point and 22-point stay" hidden>Reset 220-point</button><button id="ed-wbresetall" title="Every slider to 0 in 2-point, 22-point and 220-point, and LG's own 22 points">Reset all</button><span class="grow"></span><button id="ed-wbapply" title="Make white balance part of the table and set the sliders to 0. Undo brings them back">Apply to table</button></div>
       <div class="ed-wbfoot"><span id="ed-wbbase"></span> <span id="ed-wbmatch"></span> Set the TV's Contrast and Black Level first: changing them later shifts every point.</div>
       <div class="ed-wbline"><details class="menu" id="ed-wbbasemenu"><summary class="small" title="Start from the table the TV makes for a Gamma and Colour Temperature">Start from LG's own table ▾</summary><div class="menu-body rich">
           <p class="d">An uploaded 1D LUT greys out the TV's Gamma and White Balance. This makes the table those settings would give.</p>
@@ -660,7 +672,7 @@ function build() {
 <li><b>Show a test pattern</b> on the TV, such as near-black steps. (The Practice TV shows one above the chart.)</li>
 <li><b>Pick a step that looks wrong on the TV:</b> click its number in the strip under the chart (on the Practice TV, click the step on its screen), or a row in the <b>Table</b>. Go by the screen, not the numbers: a good table often has uneven steps, because it evens out the panel.</li>
 <li><b>Fix it</b> with the <b>+ / −</b> buttons on the right. <b>White</b> moves all three channels (brightness); <b>Red</b>, <b>Green</b> and <b>Blue</b> change the tint. <b>Step</b> is how far one press goes; <b>Feather</b> blends the change into the rows around it.</li>
-<li><b>Or use White balance</b> (top right), like the TV's own menu: pick a level, then move Red, Green, Blue or Luminance. It shows which rows and input levels each slider reaches. It sits on top of the table, so any slider can go back to 0; <b>Bypass</b> compares with and without, and <b>Apply to table</b> makes it permanent.</li>
+<li><b>Or use White balance</b> (top right), like the TV's own menu: pick a level, then move Red, Green, Blue or Luminance. <b>220-point</b> has one point for every 8-bit video level. It shows which rows and input levels each slider reaches. It sits on top of the table, so any slider can go back to 0; <b>Bypass</b> compares with and without, and <b>Apply to table</b> makes it permanent.</li>
 <li><b>Keep what you like.</b> <b>★ Save state</b> names a version. <b>Undo</b> goes back step by step, and nothing is ever lost: History and the timeline under the chart keep every step.</li>
 <li><b>Finish.</b> Stop continuous upload. Every upload backs up what the TV had first: <b>Open ▾</b> and the <b>Uploads</b> tab take you back to it.</li>
 </ol>
@@ -680,7 +692,7 @@ function build() {
 <tr><td><kbd>M</kbd></td><td>What the chart shows: change from identity → value → step → change from compare → white balance change</td></tr>
 <tr><td><kbd>1</kbd>…<kbd>5</kbd> <kbd>F</kbd> <kbd>0</kbd> <kbd>=</kbd> <kbd>−</kbd></td><td>Zoom: black, shadows, low, all, top · fit the selection · fit all · in / out</td></tr>
 <tr><td><kbd>Home</kbd> <kbd>End</kbd></td><td>Row 0 / the last row an input reaches</td></tr>
-<tr><td>White balance</td><td><kbd>←</kbd> <kbd>→</kbd> previous / next point · <kbd>R</kbd> <kbd>G</kbd> <kbd>B</kbd> <kbd>W</kbd> pick a slider (W: Luminance) · <kbd>↑</kbd> <kbd>↓</kbd> move it (<kbd>⇧</kbd> ×10) · <kbd>,</kbd> <kbd>.</kbd> step · <kbd>X</kbd> bypass</td></tr>
+<tr><td>White balance</td><td><kbd>←</kbd> <kbd>→</kbd> previous / next point (220-point: <kbd>⇧</kbd> picks a range, <kbd>[</kbd> <kbd>]</kbd> spread) · <kbd>R</kbd> <kbd>G</kbd> <kbd>B</kbd> <kbd>W</kbd> pick a slider (W: Luminance) · <kbd>↑</kbd> <kbd>↓</kbd> move it (<kbd>⇧</kbd> ×10) · <kbd>,</kbd> <kbd>.</kbd> step · <kbd>X</kbd> bypass</td></tr>
 <tr><td><kbd>U</kbd></td><td>Back up, then upload (asks first)</td></tr>
 <tr><td><kbd>Esc</kbd></td><td>Clear the selection, close this</td></tr>
 </table>
@@ -733,8 +745,9 @@ function sanitizePrefs(p) {
   if (p.tview !== 'levels') p.tview = 'rows';
   if (p.tdelta !== 'cmp') p.tdelta = 'id';
   if (p.panel !== 'wb') p.panel = 'rows';
-  if (p.wbTab !== '2') p.wbTab = '22';
-  for (const k of ['wbStep', 'wbStepDark']) if (!WB_STEPS.some(s => s.id === p[k])) p[k] = d[k];
+  if (!['2', '22', '220'].includes(p.wbTab)) p.wbTab = '22';
+  if (!WB_SPREADS.includes(p.wbSpread)) p.wbSpread = d.wbSpread;
+  for (const k of ['wbStep', 'wbStepDark', 'wbStepFine']) if (!WB_STEPS.some(s => s.id === p[k])) p[k] = d[k];
   if (p.wbShape !== 'smooth') p.wbShape = 'lg';
   if (!CAL_IDLE.includes(p.calIdle)) p.calIdle = d.calIdle;
   return p;
@@ -816,6 +829,7 @@ function fitSel() { if (wbOpen()) wbFit(); else if (S.sel) { const pad = Math.ma
 function select(sel, { reveal = true, scroll = true, wb = true } = {}) {
   S.sel = sel;
   if (sel && wb && S.ready && wbPointsOpen()) wbPickNear(sel.code ? sel.code.x : (sel.lo + sel.hi) / 2);
+  if (sel && wb && S.ready && wbFineOpen()) fineFromRows(sel);
   if (sel && reveal) revealSel();
   if (sel && scroll) scrollTableToSel();
   renderSoon();
@@ -992,25 +1006,36 @@ function wbNow() {
 const wbOpen = () => S.prefs.panel === 'wb' && S.hist.size > 0;
 const wbPointsOpen = () => wbOpen() && S.prefs.wbTab === '22';
 const wbI = () => (S.wb.i = Math.max(0, Math.min(S.wb.i, wbNow().points.length - 1)));
-const wbPart = () => (S.prefs.wbTab === '22' ? 'point' : S.wb.part);
+const wbFineOpen = () => wbOpen() && S.prefs.wbTab === '220';
+const wbPart = () => (S.prefs.wbTab === '22' ? 'point' : S.prefs.wbTab === '220' ? 'fine' : S.wb.part);
 const pointName = p => (p.level === null ? `row ${p.row}` : `${p.level} %`);
 const clicks = u => trimZeros((Math.abs(u) / W.UNIT).toFixed(2)).replace(/^/, u > 0 ? '+' : u < 0 ? '−' : '');
 const wbDark = () => wbPart() === 'point' && wbNow().points[wbI()].row <= WB_DARK;
-const wbStepId = () => (wbDark() ? S.prefs.wbStepDark : S.prefs.wbStep);
+const wbStepPref = () => (wbPart() === 'fine' ? 'wbStepFine' : wbDark() ? 'wbStepDark' : 'wbStep'), wbStepId = () => S.prefs[wbStepPref()];
 function wbStepUnits(part, k) {
   const id = wbStepId(), wb = wbNow();
   if (id !== 'word') return id === 'click' ? W.UNIT : W.UNIT / 10;
-  if (part !== 'point') return W.WORD[part];
-  const n = wb.shape === 'smooth' && k < 3 ? 192 : wb.ref.n[k === 3 ? 1 : k] + wb.high[k === 3 ? 1 : k] / (2 * W.UNIT);   // Luminance: one word of green
+  if (part === 'high' || part === 'low') return W.WORD[part];
+  const n = part === 'point' && wb.shape === 'smooth' && k < 3 ? 192 : wb.ref.n[k === 3 ? 1 : k] + wb.high[k === 3 ? 1 : k] / (2 * W.UNIT);   // Luminance: one word of green
   return Math.round(W.WORD.point * 192 / n);
 }
+// 220-point: what the sliders change. Black (level 16) is left out until it's unlocked.
+function fineSel() {
+  const { lo, hi, at } = S.wb.fine, black = S.wb.black;
+  return { lo, hi, at: at === W.FINE[0] && !black && hi > at ? at + 1 : at, spread: S.prefs.wbSpread, black };
+}
+const fineLocked = () => S.wb.fine.hi === W.FINE[0] && !S.wb.black;   // only black is picked, and it is locked
+const fineName = ({ lo, hi }) => (lo === hi ? `level ${lo}` : `levels ${lo}–${hi}`);
+const fineNear = row => { let best = W.FINE[0]; for (let l = best; l <= W.FINE[1]; l++) if (Math.abs(W.fineRow(l) - row) < Math.abs(W.fineRow(best) - row)) best = l; return best; };
 // What the open slider reaches: { lo, hi, row (the peak), w (0…1 per row), name }.
 function wbTarget() {
   const wb = wbNow(), part = wbPart();
-  const key = `${part}|${part === 'point' ? `${wbI()}|${wb.shape}|${wb.points.map(p => p.row)}` : ''}|${S.map.lastRow}`;
+  const fs = fineSel();
+  const key = `${part}|${part === 'fine' ? JSON.stringify(fs) : part === 'point' ? `${wbI()}|${wb.shape}|${wb.points.map(p => p.row)}` : ''}|${S.map.lastRow}`;
   if (S.wb.targetKey === key) return S.wb.target;
   let w, row, name;
   if (part === 'point') { w = W.influence(wb, wbI()); row = wb.points[wbI()].row; name = pointName(wb.points[wbI()]); }
+  else if (part === 'fine') { w = W.fineInfluence({ ...fs, black: fs.black || fineLocked() }); row = W.fineRow(fs.at); name = fineName(fs); }
   else if (part === 'low') {
     const [a, b, c, d] = W.LOW_ROWS;
     w = Float64Array.from({ length: N }, (_, r) => (r <= a || r >= d ? 0 : r < b ? (r - a) / (b - a) : r > c ? (d - r) / (d - c) : 1)); row = Math.round((b + c) / 2); name = 'Low';
@@ -1070,13 +1095,20 @@ function wbCommit(next, label, key = null) {
   else { S.hist.add(res.words, { label, layer: ly }); keep(S.hist.current); }
   after(null, `${label}${back ? ' · Bypass is off again' : ''}`);
 }
-const wbValue = (wb, part, k) => (part === 'point' ? wb.points[wbI()].v[k] : wb[part][k]);
+const wbValue = (wb, part, k) => (part === 'fine' ? W.fineValue(wb, fineSel().at)[k] : part === 'point' ? wb.points[wbI()].v[k] : wb[part][k]);
 function wbSet(part, k, units) {
   const now = wbNow(), u = Math.max(-W.MAX, Math.min(W.MAX, Math.round(units)));
-  S.wb.k = k; if (part !== 'point') S.wb.part = part;
+  S.wb.k = k; if (part === 'high' || part === 'low') S.wb.part = part;
+  if (part === 'fine' && fineLocked()) { note('Level 16 is video black and locked. Press Unlock black to change it.'); renderSoon(); return; }
   if (wbValue(now, part, k) === u) {
     if (Math.abs(units) > W.MAX) note('±50 clicks is the end of the slider, as on the TV.');
     renderSoon(); return;
+  }
+  if (part === 'fine') {
+    const fs = fineSel(), next = W.setFine(now, { ...fs, k, value: u });
+    if (!next) { note(`One of the levels that move along would pass ±50 clicks. Pick fewer levels${fs.spread ? ' or less Spread' : ''}.`); renderSoon(); return; }
+    wbCommit(next, `WB ${fineName(fs)}${fs.lo < fs.hi ? ` (at ${fs.at})` : ''}${fs.spread ? ` ±${fs.spread}` : ''} · ${WB_NAMES[k]} ${clicks(u)}`, `wb:fine:${JSON.stringify(fs)}:${k}`);
+    return;
   }
   const wb = W.copy(now), p = part === 'point' ? wb.points[wbI()] : null;
   if (p) p.v[k] = u; else wb[part][k] = u;
@@ -1084,17 +1116,42 @@ function wbSet(part, k, units) {
 }
 const wbNudge = (part, k, dir, mult = 1) => wbSet(part, k, wbValue(wbNow(), part, k) + dir * mult * wbStepUnits(part, k));
 function wbSetStep(id) {
-  setPref(wbDark() ? 'wbStepDark' : 'wbStep', id);
-  note(`White balance step: ${WB_STEPS.find(s => s.id === id).name}${wbDark() ? ' (for points up to 10 %, which keep their own step)' : ''}`);
+  setPref(wbStepPref(), id);
+  note(`White balance step: ${WB_STEPS.find(s => s.id === id).name}${{ wbStepFine: ' (for 220-point)', wbStepDark: ' (for points up to 10 %, which keep their own step)' }[wbStepPref()] || ''}`);
 }
 function wbPick(i, { reveal = true } = {}) {
   S.wb.i = Math.max(0, Math.min(wbNow().points.length - 1, i));
-  if (reveal) {
-    const { row, lo, hi } = wbTarget(), v = viewGoal();
-    if (row < v.x0 + 1 || row > v.x1 - 1) { const half = Math.max((v.x1 - v.x0) / 2, (hi - lo) * 0.7); setView(row - half, row + half, { animate: true }); }
-  }
+  if (reveal) wbReveal();
   renderSoon();
 }
+function wbReveal() {
+  const { row, lo, hi } = wbTarget(), v = viewGoal(), edge = W.FINE.map(W.fineRow).includes(row) ? 0 : 1;
+  if (row < v.x0 + edge || row > v.x1 - edge) { const half = Math.max((v.x1 - v.x0) / 2, (hi - lo) * 0.7); setView(row - half, row + half, { animate: true }); }
+}
+// 220-point: pick the levels between a and b. The sliders show a; ⇧ and dragging keep a and move b.
+function finePick(a, b = a) {
+  const c = l => Math.max(W.FINE[0], Math.min(W.FINE[1], Math.round(l)));
+  a = c(a); b = c(b);
+  S.wb.fine = { lo: Math.min(a, b), hi: Math.max(a, b), at: a, anchor: a };
+  const [lo, hi] = [S.wb.fine.lo, S.wb.fine.hi].map(W.fineRow), code = S.map.exact && a === b ? { code: 4 * a, bits: 8, level: a, x: lo } : null;
+  select({ lo, hi, anchor: W.fineRow(a), code }, { wb: false, reveal: false });   // the table and the Rows panel follow
+  wbReveal();
+}
+// Rows picked on the chart, the strip or the table → the levels on them, or the nearest one.
+function fineFromRows({ lo, hi, anchor, code }) {
+  let a = null, b = null;
+  for (let l = W.FINE[0]; l <= W.FINE[1]; l++) { const r = W.fineRow(l); if (r >= lo && r <= hi) { a ??= l; b = l; } }
+  if (a === null || code) a = b = fineNear(code ? code.x : (lo + hi) / 2);
+  const at = Math.max(a, Math.min(b, fineNear(anchor ?? lo)));
+  S.wb.fine = { lo: a, hi: b, at, anchor: at };
+}
+function wbStep(dir, extend = false) {
+  if (wbPart() === 'point') { wbPick(wbI() + dir); return; }
+  if (wbPart() !== 'fine') return;
+  const f = S.wb.fine, end = f.anchor === f.lo ? f.hi : f.lo;
+  if (extend) finePick(f.anchor, end + dir); else finePick((f.lo === f.hi ? f.at : dir > 0 ? f.hi : f.lo) + dir);
+}
+function setSpread(n) { setPref('wbSpread', n); note(n ? `Spread ±${n}: ${plural(n, 'level')} on each side follow, less and less` : 'Spread off: only the picked levels move'); }
 function wbPickNear(row) {
   const ps = wbNow().points;
   wbPick(ps.reduce((best, p, i) => (Math.abs(p.row - row) < Math.abs(ps[best].row - row) ? i : best), 0), { reveal: false });
@@ -1121,8 +1178,9 @@ function wbApply() {
   after(null, 'White balance is now part of the table, and the sliders are back at 0. Undo brings them back.');
 }
 function wbReset(all) {
-  const wb = W.copy(wbNow());
-  if (all) { wb.high = [0, 0, 0]; wb.low = [0, 0, 0]; wb.points = W.create(under()).points; wbCommit(wb, 'WB reset'); wbI(); return; }
+  const wb = W.copy(wbNow()), { lo, hi } = S.wb.fine;
+  if (!all && wbPart() === 'fine') { wbCommit(W.clearFine(wb, lo, hi), `WB ${fineName(S.wb.fine)} reset`); return; }
+  if (all) { wb.fine = []; wb.high = [0, 0, 0]; wb.low = [0, 0, 0]; wb.points = W.create(under()).points; wbCommit(wb, 'WB reset'); wbI(); return; }
   if (wbPart() === 'point') { const p = wb.points[wbI()]; p.v = [0, 0, 0, 0]; wbCommit(wb, `WB ${pointName(p)} reset`); }
   else { wb.high = [0, 0, 0]; wb.low = [0, 0, 0]; wbCommit(wb, 'WB 2-point reset'); }
 }
@@ -1162,8 +1220,12 @@ function wbPlace(input) {
 function wbInstead() {
   const cl = wbLimits().clipped, wb = wbNow(), part = wbPart() === 'low' ? 'high' : wbPart();
   if (!cl || !wb.on) return null;
-  const v = part === 'point' ? wb.points[wbI()].v : wb.high, most = Math.max(...[0, 1, 2].map(c => (cl.channels[c] ? v[c] : 0)));
+  const fs = fineSel(), v = part === 'fine' ? W.fineValue(wb, fs.at) : part === 'point' ? wb.points[wbI()].v : wb.high, most = Math.max(...[0, 1, 2].map(c => (cl.channels[c] ? v[c] : 0)));
   if (!(most > 0) || [0, 1, 2].some(c => v[c] - most < -W.MAX)) return null;
+  if (part === 'fine') {
+    const next = [0, 1, 2].reduce((x, c) => x && W.setFine(x, { ...fs, k: c, value: v[c] - most }), wb);
+    return next && (() => wbCommit(next, `WB ${fineName(fs)} · lowered the others instead`));
+  }
   return () => {
     const next = W.copy(wb), t = part === 'point' ? next.points[wbI()].v : next.high;
     for (let c = 0; c < 3; c++) t[c] -= most;
@@ -1178,7 +1240,16 @@ async function loadLGTable() {
   load(W.lgTable(gamma, k), `LG table · ${name}`, { lgTable: true });
 }
 
+// 220-point: the picked levels as 8-bit, 10-bit, % and row, and where a change ends.
+function fineReachText(t) {
+  const { lo, hi } = S.wb.fine, sp = S.prefs.wbSpread, one = lo === hi, span = f => (one ? f(lo) : `${f(lo)}–${f(hi)}`), pct = l => ((l - 16) / 219 * 100).toFixed(1);
+  const a = Math.max(S.wb.black || fineLocked() ? 15 : 16, lo - sp - 1), b = hi + sp + 1;
+  const ends = [a >= 16 ? `level ${a}` : null, b <= 235 ? `level ${b}` : null].filter(Boolean);
+  return `<b>8-bit ${span(l => l)}</b> · 10-bit ${span(l => 4 * l)} · ${span(pct)} % · <b>row${one ? '' : 's'} ${span(W.fineRow)}</b>${one ? '' : ` · the sliders show level ${fineSel().at}`}<br>`
+    + `<b>Changes rows ${t.lo}–${Math.min(t.hi, S.map.lastRow)}</b>, fading to nothing at ${ends.join(' and ')}${b > 235 ? '. Everything above white moves with it' : ''}`;
+}
 function wbReachText(t) {
+  if (wbPart() === 'fine') return fineReachText(t);
   const m = S.map, ten = levelSpan(t.lo, t.hi, 10), eight = levelSpan(t.lo, t.hi, 8), hi = Math.min(t.hi, m.lastRow);
   const reads = ten ? ` · read by codes ${m.approx ? '≈ ' : ''}${ten[0]}–${ten[1]}${eight ? ` · 8-bit ${eight[0]}–${eight[1]}` : ''}` : ' · above white: no input level reaches them';
   if (wbPart() === 'high') return `<b>High</b> scales every row by the same share: most at white (row ${m.lastRow}), nothing at black.`;
@@ -1201,10 +1272,18 @@ function renderWB() {
   $('ed-undernote').hidden = !l;
   $('ed-undernote').textContent = l ? `White balance is ${l.wb.on ? 'on' : 'bypassed'}. Row edits go into the table under it.` : '';
   if (!open) return;
-  const two = S.prefs.wbTab === '2', i = wbI(), p = wb.points[i], t = wbTarget(), base = under(), now = cur(), m = S.map;
+  const two = S.prefs.wbTab === '2', fine = S.prefs.wbTab === '220', i = wbI(), p = wb.points[i], t = wbTarget(), base = under(), now = cur(), m = S.map;
   for (const b of $('ed-wbtabs').children) b.classList.toggle('on', b.dataset.wbtab === S.prefs.wbTab);
-  $('ed-wb2').hidden = !two; $('ed-wb22').hidden = $('ed-wbpts').hidden = two;
-  $('ed-wbtitle').textContent = two ? (S.wb.part === 'high' ? 'High' : 'Low') : pointName(p);
+  const used = { 2: [...wb.high, ...wb.low].some(Boolean), 22: wb.points.some(q => q.v.some(Boolean)), 220: wb.fine.length > 0 };
+  for (const b of $('ed-wbtabs').children) {
+    const id = b.dataset.wbtab, what = { 2: 'High and Low, as in the TV\'s menu', 22: 'LG\'s 22 levels, as in the TV\'s menu', 220: 'One point for every 8-bit video level, 16 to 235' }[id];
+    b.lastElementChild.textContent = used[id] ? ' •' : ''; b.title = `${what}${used[id] ? '. Has changes' : ''}. All three add up`;
+  }
+  $('ed-wb2').hidden = !two; $('ed-wb22').hidden = $('ed-wbpts').hidden = two || fine;
+  $('ed-wb220').hidden = $('ed-wbfine').hidden = $('ed-wbresetfine').hidden = !fine;
+  $('ed-wbshapes').hidden = fine;   // the 220 points are straight lines in both shapes
+  renderFine(fine, wb);
+  $('ed-wbtitle').textContent = fine ? (S.wb.fine.lo === S.wb.fine.hi ? `Level ${S.wb.fine.lo}` : `Levels ${S.wb.fine.lo}–${S.wb.fine.hi}`) : two ? (S.wb.part === 'high' ? 'High' : 'Low') : pointName(p);
   $('ed-wbmove').hidden = two;
   $('ed-wbreach').innerHTML = wbReachText(t);
   const opts = wb.points.map((q, j) => `<option value="${j}">${pointName(q)}${q.v.some(Boolean) ? ' •' : ''}</option>`).join('');
@@ -1212,8 +1291,13 @@ function renderWB() {
   $('ed-wblevel').value = String(i);
   for (const el of $('ed-wb').querySelectorAll('.wbs')) {
     const part = el.dataset.part, k = +el.dataset.k;
-    if ((part === 'point') === two) continue;
+    if (part !== wbPart() && !(two && (part === 'high' || part === 'low'))) continue;
     const u = wbValue(wb, part, k), [range, num] = [el.querySelector('input[type=range]'), el.querySelector('input[type=text]')];
+    if (part === 'fine') {   // a level rarely needs more than a few clicks, so the slider covers ±12 until a value is past that
+      const max = Math.abs(u) > WB_FINE_MAX ? W.MAX : WB_FINE_MAX;
+      range.min = -max; range.max = max;
+      for (const x of el.querySelectorAll('input, button')) x.disabled = fineLocked();
+    }
     range.value = u;
     range.setAttribute('aria-valuetext', `${clicks(u)} clicks`);
     if (document.activeElement !== num) num.value = clicks(u);
@@ -1234,25 +1318,40 @@ function renderWB() {
   $('ed-wbapply').disabled = !l || !l.wb.on;
   $('ed-wbbypass').classList.toggle('on', !!l && !l.wb.on);
   $('ed-wbbypass').textContent = l && !l.wb.on ? 'Bypassed: turn back on' : 'Bypass';
-  $('ed-wbreset').textContent = two ? 'Reset 2-point' : 'Reset point';
-  $('ed-wbreset').disabled = two ? ![...wb.high, ...wb.low].some(Boolean) : !p.v.some(Boolean);
+  const picked = wb.fine.filter(f => f[0] >= S.wb.fine.lo && f[0] <= S.wb.fine.hi);
+  $('ed-wbreset').textContent = fine ? (S.wb.fine.lo === S.wb.fine.hi ? 'Reset level' : 'Reset levels') : two ? 'Reset 2-point' : 'Reset point';
+  $('ed-wbresetfine').disabled = !wb.fine.length;
+  $('ed-wbreset').disabled = fine ? !picked.length : two ? ![...wb.high, ...wb.low].some(Boolean) : !p.v.some(Boolean);
   // What the limits did, and whether the TV's own menu could do the same.
   const lim = l && l.wb.on ? wbLimits() : { clipped: null, floored: null, moved: null }, warn = [];
   const chans = x => CH.map((c, j) => (x.channels[j] ? ['Red', 'Green', 'Blue'][j] : null)).filter(Boolean).join(' and ');
   if (lim.clipped) warn.push(`${chans(lim.clipped)} would go past full scale: ${rowsText(lim.clipped.first, lim.clipped.last)} stop there (up to ${fmtW(lim.clipped.most)} ${UNITS[S.prefs.units].label} cut off).`);
   if (lim.floored) warn.push(`${chans(lim.floored)} would go below 0: ${rowsText(lim.floored.first, lim.floored.last)} stay at 0.`);
-  if (lim.moved) warn.push(`${chans(lim.moved)}: ${plural(lim.moved.rows, 'row')} between ${lim.moved.first} and ${lim.moved.last} moved by up to ${fmtW(lim.moved.most)} ${UNITS[S.prefs.units].label}, so the table never falls.`);
+  if (lim.moved) warn.push(`${chans(lim.moved)}: ${plural(lim.moved.rows, 'row')} between ${lim.moved.first} and ${lim.moved.last} moved by up to ${fmtW(lim.moved.most)} ${UNITS[S.prefs.units].label}, so the table never falls.${fine && S.prefs.wbSpread < 4 ? ' A level can only go a few clicks from its neighbours: more Spread lets it go further.' : ''}`);
   $('ed-wbwarn').hidden = !warn.length;
   $('ed-wbwarntext').textContent = warn.join(' ');
   $('ed-wbinstead').hidden = !wbInstead();
   if (S.wb.srcBase !== base) { S.wb.srcBase = base; S.wb.src = W.lgSource(base); }
   const src = S.wb.src, srcName = src ? `${GAMMAS[src.gamma]}, ${tempName(src.temperatures[0])}` : '';
   $('ed-wbbase').textContent = src ? `Under it: LG's own table (Gamma ${srcName}).` : 'Under it: the table you loaded or edited.';
-  $('ed-wbmatch').textContent = wb.shape === 'smooth' ? 'Smooth is our own shape; the TV\'s menu can\'t make it.'
+  $('ed-wbmatch').textContent = wb.fine.length ? 'The 220 points are our own; the TV\'s menu doesn\'t have them.'
+    : wb.shape === 'smooth' ? 'Smooth is our own shape; the TV\'s menu can\'t make it.'
     : !W.isStandard(wb) ? 'LG\'s shape, with points the TV\'s menu doesn\'t have.'
     : [...wb.high, ...wb.low, ...wb.points.flatMap(q => q.v)].some(u => u % W.UNIT) ? 'LG\'s shape, with finer steps than the TV\'s menu has.'
     : src && W.isLG(wb) && !warn.length ? 'The same numbers in the TV\'s own menu make this exact table (checked on one C4: Filmmaker, SDR, Contrast 85 / Black Level 50).'
     : 'LG\'s shape and whole clicks.';
+}
+function renderFine(fine, wb) {
+  const f = S.wb.fine, input = $('ed-wbinputnote'), black = $('ed-wbblack'), has16 = f.lo === 16;
+  input.hidden = !fine || S.prefs.mapping === 'video';
+  black.hidden = !fine || !(has16 || S.wb.black);
+  if (!fine) return;
+  input.firstElementChild.textContent = `These are video levels (16 is black, 235 is white), but the input signal is set to ${MAPS[S.prefs.mapping].short}. The rows are right; the level numbers on the chart and the strip are not these.`;
+  black.firstElementChild.textContent = S.wb.black ? 'Level 16 is unlocked: raising it lifts video black on the whole screen.'
+    : f.hi === 16 ? 'Level 16 is video black. Raising it lifts black on the whole screen, so it is locked.' : 'Level 16 (video black) is locked and stays where it is.';
+  $('ed-wbunlock').textContent = S.wb.black ? 'Lock black' : 'Unlock black';
+  if (document.activeElement !== $('ed-wbfinelv')) $('ed-wbfinelv').value = f.lo === f.hi ? String(f.lo) : `${f.lo}-${f.hi}`;
+  for (const b of $('ed-wbspread').children) b.classList.toggle('on', +b.dataset.spread === S.prefs.wbSpread);
 }
 // Chart: how much of the slider each row gets, the peak, and the points as handles along the bottom.
 const WB_HANDLE_Y = 9;
@@ -1262,7 +1361,7 @@ function drawWBReach(g, w, ph, r0, r1, th) {
     g.fillStyle = `rgba(${th.sel},${(0.03 + 0.19 * t.w[r]).toFixed(3)})`;
     g.fillRect(xOf(r - 0.5, w), PAD.t, Math.max(1, xOf(r + 0.5, w) - xOf(r - 0.5, w)), ph);
   }
-  if (wbPart() !== 'point') return;
+  if (wbPart() !== 'point' && wbPart() !== 'fine') return;
   g.strokeStyle = th.accent; g.lineWidth = 1.5; g.setLineDash([5, 3]);
   g.beginPath(); g.moveTo(xOf(t.row, w), PAD.t); g.lineTo(xOf(t.row, w), PAD.t + ph); g.stroke(); g.setLineDash([]);
 }
@@ -1281,6 +1380,24 @@ function drawWBHandles(g, w, ph, th) {
   g.fillStyle = th.accent; g.beginPath(); g.roundRect(bx, y - 8, tw, 16, 8); g.fill();
   g.fillStyle = th.bg; g.textAlign = 'center'; g.fillText(text, bx + tw / 2, y + 0.5);
 }
+// 220-point: a mark per level along the bottom (filled: changed), all of them once there's room, and the pick's name.
+function drawFineMarks(g, w, ph, th) {
+  const y = PAD.t + ph - WB_HANDLE_Y, f = S.wb.fine, on = new Set(wbNow().fine.map(x => x[0])), gap = (xOf(941, w) - xOf(0, w)) / 219;
+  for (let l = W.FINE[0]; l <= W.FINE[1]; l++) {
+    const x = xOf(W.fineRow(l), w), inSel = l >= f.lo && l <= f.hi;
+    if (x < PAD.l - 4 || x > w - PAD.r + 4 || !(on.has(l) || inSel || gap >= 7)) continue;
+    g.beginPath();
+    if (gap >= 7) g.arc(x, y, Math.min(4, gap / 3), 0, 7); else g.rect(x - 0.75, y - 4, 1.5, 8);
+    g.fillStyle = on.has(l) || gap < 7 ? th.accent : th.bg; g.fill();
+    if (gap >= 7) { g.lineWidth = inSel ? 2 : 1; g.strokeStyle = th.accent; g.stroke(); }
+  }
+  const x = (xOf(W.fineRow(f.lo), w) + xOf(W.fineRow(f.hi), w)) / 2;
+  if (x < PAD.l - 8 || x > w - PAD.r + 8) return;
+  g.font = '11px -apple-system, BlinkMacSystemFont, sans-serif'; g.textBaseline = 'middle'; g.textAlign = 'center';
+  const text = f.lo === f.hi ? String(f.lo) : `${f.lo}–${f.hi}`, tw = g.measureText(text).width + 12, bx = Math.max(PAD.l, Math.min(w - PAD.r - tw, x - tw / 2));
+  g.fillStyle = th.accent; g.beginPath(); g.roundRect(bx, y - 8, tw, 16, 8); g.fill();
+  g.fillStyle = th.bg; g.fillText(text, bx + tw / 2, y + 0.5);
+}
 function wbHandleAt(px, py) {
   if (!wbPointsOpen() || Math.abs(py - (S.geo.h - PAD.b - WB_HANDLE_Y)) > 11) return null;
   let best = null, bd = 10;
@@ -1296,16 +1413,46 @@ function setPanel(id) {
 }
 // Start on a point the chart is already showing.
 function wbStart() {
-  const v = viewGoal(), row = wbNow().points[wbI()].row;
-  if (row < v.x0 || row > v.x1) wbPickNear(S.sel && S.sel.hi >= v.x0 && S.sel.lo <= v.x1 ? (S.sel.lo + S.sel.hi) / 2 : (v.x0 + v.x1) / 2);
+  if (!wbOpen()) return;
+  const v = viewGoal(), { row } = wbTarget(), near = S.sel && S.sel.hi >= v.x0 && S.sel.lo <= v.x1 ? (S.sel.lo + S.sel.hi) / 2 : (v.x0 + v.x1) / 2;
+  if (wbPart() === 'high' || wbPart() === 'low' || (row >= v.x0 && row <= v.x1)) return;
+  if (wbPart() === 'fine') finePick(Math.max(W.FINE[0] + 1, fineNear(near))); else wbPickNear(near);   // not black, which is locked
+}
+// Another tab stays at the same place in the table: 220-point keeps its pick if the 22-point level reaches it.
+function wbSetTab(id) {
+  if (id === S.prefs.wbTab) return;
+  const t = wbTarget(), from = wbPart(), to = id;
+  if (to === '2' && S.wb.k > 2) S.wb.k = 0;
+  setPref('wbTab', id);
+  if (from === 'fine' && to === '22') wbPickNear(t.row);
+  else if (from === 'point' && to === '220') { const r = W.fineRow(S.wb.fine.at); if (r <= t.lo || r >= t.hi) finePick(fineNear(t.row)); }
+  if (to !== '2') wbReveal();
 }
 function wireWB() {
   $('ed-panels').addEventListener('click', e => { const b = e.target.closest('button[data-panel]'); if (b) setPanel(b.dataset.panel); });
-  $('ed-wbtabs').addEventListener('click', e => { const b = e.target.closest('button[data-wbtab]'); if (b) { if (b.dataset.wbtab === '2' && S.wb.k > 2) S.wb.k = 0; setPref('wbTab', b.dataset.wbtab); } });
+  $('ed-wbtabs').addEventListener('click', e => { const b = e.target.closest('button[data-wbtab]'); if (b) wbSetTab(b.dataset.wbtab); });
   $('ed-wblevel').addEventListener('change', e => { wbPick(+e.target.value); e.target.blur(); });
-  $('ed-wbmove').addEventListener('click', e => { const b = e.target.closest('button[data-wbmove]'); if (b) wbPick(wbI() + +b.dataset.wbmove); });
+  $('ed-wbmove').addEventListener('click', e => { const b = e.target.closest('button[data-wbmove]'); if (b) wbStep(+b.dataset.wbmove, e.shiftKey); });
+  const lv = $('ed-wbfinelv');
+  lv.addEventListener('change', () => {
+    const m = lv.value.trim().match(/^(\d+)(?:\s*[-–−. ]+\s*(\d+))?$/), a = m && +m[1], b = m && m[2] !== undefined ? +m[2] : a;
+    if (!m || Math.min(a, b) < W.FINE[0] || Math.max(a, b) > W.FINE[1]) { note(`"${lv.value}" isn't a video level: type 16 to 235, or a range such as 40-60`, 'bad'); renderSoon(); return; }
+    finePick(a, b);
+  });
+  lv.addEventListener('focus', () => lv.select());
+  lv.addEventListener('keydown', e => {
+    const d = { ArrowUp: 1, ArrowDown: -1 }[e.key];
+    if (e.key === 'Enter') lv.blur();
+    else if (e.key === 'Escape') { lv.value = ''; renderFine(true, wbNow()); lv.value = S.wb.fine.lo === S.wb.fine.hi ? S.wb.fine.lo : `${S.wb.fine.lo}-${S.wb.fine.hi}`; lv.blur(); }
+    else if (d) { e.preventDefault(); wbStep(d); lv.value = S.wb.fine.at; }
+    e.stopPropagation();
+  });
+  $('ed-wbspread').addEventListener('click', e => { const b = e.target.closest('button[data-spread]'); if (b) setSpread(+b.dataset.spread); });
+  $('ed-wbunlock').onclick = () => { S.wb.black = !S.wb.black; note(S.wb.black ? 'Black (level 16) is unlocked until you lock it or reload the page' : 'Black (level 16) is locked'); renderSoon(); };
+  $('ed-wbtovideo').onclick = () => { S.prefs.mapping = 'video'; mapChanged(); note('Input signal: video range'); };
+  $('ed-wbresetfine').onclick = () => wbCommit(W.clearFine(wbNow()), 'WB 220-point reset');
   const box = $('ed-wb'), of = e => { const el = e.target.closest('.wbs'); return el && { part: el.dataset.part, k: +el.dataset.k }; };
-  const focus = s => { S.wb.k = s.k; if (s.part !== 'point') S.wb.part = s.part; renderSoon(); };
+  const focus = s => { S.wb.k = s.k; if (s.part === 'high' || s.part === 'low') S.wb.part = s.part; renderSoon(); };
   box.addEventListener('pointerdown', e => { const s = of(e); if (!s) return; focus(s); if (e.target.type === 'range') S.run = null; });   // each drag is its own step
   box.addEventListener('focusin', e => { const s = of(e); if (s) focus(s); });
   box.addEventListener('input', e => {
@@ -1405,6 +1552,7 @@ function load(words, label, meta = {}) {
   S.run = null; S.flip = null;
   S.hist.add(words, { parent: null, kind: 'load', label, meta });
   if (S.live.on) pauseLive('a different LUT was loaded; start it again to upload that one');
+  if (!S.sel && wbOpen()) wbStart();
   if (!S.sel) select({ lo: 0, hi: 0, anchor: 0, code: null }, { reveal: false, wb: false });
   after(null, `Loaded ${label}${App.practice && !S.live.on ? '. Press ● Continuous upload to Practice TV (top right): every edit then shows on the simulated screen above the chart as you make it' : ''}`);
 }
@@ -1919,6 +2067,7 @@ function drawChart() {
     g.fillRect(x - Math.max(1, Math.min(3, pw / (r1 - r0 + 1) / 2)), PAD.t, Math.max(2, Math.min(6, pw / (r1 - r0 + 1))), 4);
   }
   if (wbPointsOpen()) drawWBHandles(g, w, ph, th);
+  if (wbFineOpen()) drawFineMarks(g, w, ph, th);
   // hover
   if (S.hover && !S.stroke?.yr) {
     const x = xOf(S.hover.row, w);
@@ -2494,6 +2643,7 @@ function renderToolHint() {
     h = cmp ? `<b>Restore:</b> brush across the chart to put rows back as they are in <b>${esc(cmp.label)}</b> (the dashed lines). Restores ${chs}, fading ${fade}.${where}`
       : '<b>Restore:</b> there is nothing to restore to yet.';
   } else if (wbPointsOpen()) h = '<b>White balance:</b> click the chart, or a level in the strip under it, to pick the nearest point. Drag a handle along the bottom of the chart to move its point. The shading shows how much of the slider each row gets.';
+  else if (wbFineOpen()) h = '<b>White balance, 220-point:</b> click the chart, or a level in the strip under it, to pick an 8-bit level. Drag across the chart, or ⇧-click, for a range. The shading shows how much of the slider each row gets.';
   else if (wbOpen()) h = '<b>White balance, 2-point:</b> the shading shows how much of the slider each row gets. High changes the bright end most; Low changes the lower middle.';
   else h = `<b>Select:</b> click a row on the chart, or drag across several (⇧-click extends). Then raise or lower it with the <b>+ / −</b> buttons on the right, or ↑ ↓. ${App.practice ? 'Or click a step on the Practice TV screen to pick that level.' : 'Click a level in the strip under the chart to pick what a test pattern shows.'}`;
   if (layer() && t !== 'select') h += ' Goes into the table under white balance.';
@@ -2721,7 +2871,8 @@ function onChartDown(e) {
   const tool = S.prefs.tool, yr = [S.geo.y0, S.geo.y1], handle = wbHandleAt(p.px, p.py);
   if (handle !== null) { wbPick(handle, { reveal: false }); S.run = null; S.stroke = { kind: 'wbpoint', px: p.px, off: p.row - wbNow().points[handle].row, moved: false }; return; }
   if (tool === 'select') {
-    if (e.shiftKey && S.sel && !S.sel.code) selRows(S.sel.anchor, p.r, S.sel.anchor); else selRows(p.r, p.r, p.r);
+    if (e.shiftKey && wbFineOpen()) { const a = W.fineRow(S.wb.fine.anchor); selRows(a, p.r, a); }
+    else if (e.shiftKey && S.sel && !S.sel.code) selRows(S.sel.anchor, p.r, S.sel.anchor); else selRows(p.r, p.r, p.r);
     S.stroke = { kind: 'select', anchor: S.sel.anchor };
     return;
   }
@@ -2856,7 +3007,11 @@ function wire() {
     for (const l of cells) { const d = Math.abs(xOf(S.map.rowOfCode(codeOfLevel(l)), w) - px); if (d < bd) { bd = d; best = l; } }
     return { l: best, px, py: e.clientY - rect.top + strip.offsetTop };
   };
-  strip.addEventListener('pointerdown', e => { const { l } = levelAt(e); if (l !== null) selCode(codeOfLevel(l), S.prefs.bits, l); });
+  strip.addEventListener('pointerdown', e => {
+    const { l } = levelAt(e);
+    if (l === null) return;
+    if (e.shiftKey && wbFineOpen()) finePick(S.wb.fine.anchor, fineNear(S.map.rowOfCode(codeOfLevel(l)))); else selCode(codeOfLevel(l), S.prefs.bits, l);
+  });
   strip.addEventListener('pointermove', e => {
     const { l, px, py } = levelAt(e);
     if (l === null) return;
@@ -3144,13 +3299,15 @@ function onKey(e) {
     const two = S.prefs.wbTab === '2', part = wbPart(), steps = WB_STEPS.map(s => s.id);
     switch (lower) {
       case 'ArrowUp': case 'ArrowDown': handled(); wbNudge(part, S.wb.k, k === 'ArrowUp' ? 1 : -1, e.shiftKey ? 10 : 1); return;
-      case 'ArrowLeft': case 'ArrowRight': handled(); if (!two) wbPick(wbI() + (k === 'ArrowRight' ? 1 : -1)); return;
+      case 'ArrowLeft': case 'ArrowRight': handled(); wbStep(k === 'ArrowRight' ? 1 : -1, e.shiftKey); return;
       case 'r': case 'g': case 'b': handled(); S.wb.k = 'rgb'.indexOf(lower); note(`↑ ↓ move ${WB_NAMES[S.wb.k]}`); renderSoon(); return;
       case 'w': handled(); if (two) note('2-point has no Luminance slider.'); else { S.wb.k = 3; note('↑ ↓ move Luminance'); renderSoon(); } return;
       case ',': case '<': handled(); wbSetStep(steps[Math.min(2, steps.indexOf(wbStepId()) + 1)]); return;
       case '.': case '>': handled(); wbSetStep(steps[Math.max(0, steps.indexOf(wbStepId()) - 1)]); return;
       case 'x': handled(); wbBypass(); return;
-      case '[': case ']': return;
+      case '[': case ']': case '{': case '}':
+        if (part === 'fine') { handled(); setSpread(WB_SPREADS[Math.max(0, Math.min(WB_SPREADS.length - 1, WB_SPREADS.indexOf(S.prefs.wbSpread) + (k === '[' || k === '{' ? -1 : 1)))]); }
+        return;
     }
   }
   switch (lower) {
@@ -3210,7 +3367,7 @@ App.storeReady.then(() => {
     }
   }
   S.ready = true;
-  if (wbPointsOpen()) wbStart();
+  if (wbPointsOpen() || wbFineOpen()) wbStart();
   if (S.pendingRead) { const rec = S.pendingRead; S.pendingRead = null; onTVRead(rec, E.wordsFromBase64(rec.data)); }
   renderGuideFind();
   renderSoon();
