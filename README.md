@@ -28,8 +28,8 @@ Chrome may also ask to allow access to devices on your local network.
 
 The editor works on the TV's own values: 0–32767 per row and channel ("words", one 10-bit code step ≈ 32 words). What you see is exactly what uploads. Values can be shown and typed as words, 10-bit codes or percent.
 
-- **Pick rows** in the chart or the **Table** tab (every row, or one line per input level), or pick an input level on the strip under the chart (8-bit level or 10-bit code). A level usually lands between two rows; a nudge there moves both, weighted by distance. The strip and the table mark where a step differs from an untouched table's (grey: the same as the one below, blue: under half, purple: over twice), and the buttons above the table jump to the next one. These are not errors: a table often needs uneven steps to even out the panel (for example to step over a level it posterises), so go by the screen.
-- **Input range** (**⚙ Chart → Input signal**). Which row a level reads depends on what the TV is fed. Full-range RGB maps code `c` to row `c · 940/1023` (confirmed on a C4). Video range and row = code are offered as untested guesses, and you can set a custom mapping. The mapping only moves the guide; it never changes the table. Check whether your source sends full or limited range, then use your eyes: continuous upload shows whether a row you edit is one the picture reaches.
+- **Pick rows** in the chart or the **Table** tab (every row, or one line per input level), or pick an input level on the strip under the chart (8-bit level or 10-bit code). In video range a level reads one whole row, so that is the row you edit. With full-range RGB the exact row isn't known and a level is shown between its two nearest rows; a nudge there moves both, weighted by distance. The strip and the table mark where a step differs from an untouched table's (grey: the same as the one below, blue: under half, purple: over twice), and the buttons above the table jump to the next one. These are not errors: a table often needs uneven steps to even out the panel (for example to step over a level it posterises), so go by the screen.
+- **Input signal** (the **Input** button under the chart, or **⚙ Chart**). Which row a level reads depends on what the TV is fed and on its Contrast. Pick video range (players, consoles), full-range RGB (PC, Mac), full-range RGB at Contrast 100, or a custom line; see [Row mapping](#row-mapping) for what was measured. This only moves the guide; it never changes the table. In video range, 65 rows are read by no code. They show as hollow dots on the chart, as gaps in the 10-bit strip and as **–** in the table. Changing one alone changes no plain grey, but keep it in line with its neighbours, because another Contrast or source reads different rows. If you aren't sure what your source sends, use your eyes: continuous upload shows whether a row you edit is one the picture reaches.
 - **Nudge** with ↑/↓ or the buttons: 1 word to 4 codes, or 0.1–5 % of the row's value (⇧ ×10), on all channels (W) or R, G, B alone. The default is 1 code (32 words) with an 8-row feather: shadow fixes typically move rows by hundreds of words, and a percent step barely moves a crushed row (a few % of almost nothing). **Feather** fades the change over neighbouring rows. After every edit each channel stays non-decreasing: a raise pushes the rows above up, a lower pulls the rows below down. **Locked** rows never move.
 - **Tools** (above the chart; a line under them explains the active one): Select, Raise / lower (drag the selection up or down), Draw (draw the curve; with several channels their average follows the pointer and each keeps its offset, so white balance holds), Restore (brush rows back to the compare state). Also: type a value, and under **Shape ▾** a straight line between the ends, a straight line from black that keeps that row's R:G:B, or revert to compare.
 - **⚙ Chart** picks what the chart shows: change from identity, output value, step from the row below, or change from the compare state. It also holds the units (words, 10-bit codes, %), which curves to draw, the strip's 8-bit or 10-bit levels and the input signal. **Compare** with what the TV last held, the LUT as it was loaded, or any state. **A/B flip** (TV ▾) uploads the compare state and the current state in turn.
@@ -48,11 +48,28 @@ Upload is `ssap://externalpq/setExternalPqData`: `CAL_START` (picMode) → `1D_D
 
 The TV closes any WebSocket whose `Origin` is an http(s) site with `1008 invalid origin`, including GitHub Pages and localhost. It accepts no Origin, `null`, `file://` and `chrome-extension://`. So `index.html` is a thin shell that runs the tool (`app.html`) in a sandboxed iframe without `allow-same-origin`: the frame's origin is opaque and its socket sends `Origin: null`. The frame has no web storage of its own, so the shell keeps the TV IP and pairing key in its `localStorage` (`lgweblut.*`) and hands them over with `postMessage`.
 
-### Row mapping and shadows
+### Row mapping
 
-On an LG C4 fed full-range RGB, the TV scales to video range before the 1D LUT: code `c` reads row `c · 940/1023`, so white is row ≈ 940 and rows 941–1023 are headroom. (Video-range input is not confirmed yet.)
+Measured on one LG C4 in SDR at **Contrast 85, Black Level 50**. Contrast and Black Level act before the 1D LUT, so other settings read other rows. At Contrast 100, row = code.
 
-`lut.js` includes a shadow solve: measure a straight-line shadow table, fit the readings with isotonic regression, invert per row to the target, ease into the untouched curve, and keep every channel non-decreasing. It also includes a shadow-preset splice. There is no smoothing filter.
+**Video range**, 10-bit, codes 64 (black) to 940 (white):
+
+```
+row = (4399 * (code - 64) + 2048) >> 12
+```
+
+- 876 of the 877 codes were read and all of them match. Use the whole formula: 4399/4096 is about 1.074, but multiplying by 1.074 and rounding gets 11 codes wrong.
+- Each code reads one whole row; there is no blending between rows. Row 472 was changed on its own and no code moved.
+- White is row 941. Codes above 940 clip to it.
+- The scale is a little over 1, so 65 rows (7, 22, 36 … 936) are read by no code.
+
+**Full-range RGB** (a Mac's HDMI output): row ≈ 0.92 × code, with black on row 0 and white on about row 941. This has not been read code by code, so the exact rounding and any skipped rows are unknown.
+
+Rows 942–1023 are headroom at these settings. The factor comes from the Contrast setting. It is not a conversion from full to video range, as earlier versions of this page said.
+
+### Shadow solve
+
+`lut.js` includes a shadow solve: measure a straight-line shadow table, fit the readings with isotonic regression, invert per row to the target, ease into the untouched curve, and keep every channel non-decreasing. It also includes a shadow-preset splice. There is no smoothing filter. It keeps the scale it was measured with, row = 940/1023 × code for full-range RGB, which is within a fifth of a row of the line above in the rows it touches.
 
 ### Tests
 
@@ -60,4 +77,4 @@ On an LG C4 fed full-range RGB, the TV scales to video range before the 1D LUT: 
 node --test test/*.test.js
 ```
 
-When changing `app.html`, `lut.js` or `editor.js`, bump its `?v=`: `app.html?v=` in `index.html` (where it sets the iframe `src`), `lut.js?v=` and `editor.js?v=` in `app.html`. Pages lets browsers cache files for 10 minutes and the hard refresh only reloads the outer page.
+When changing `app.html` or any script, bump its `?v=`: `app.html?v=` in `index.html` (where it sets the iframe `src`), and `lut.js?v=`, `editor.js?v=`, `practice.js?v=` and `practice-c4.js?v=` in `app.html`. A bump in `app.html` changes `app.html`, so bump that too. Pages lets browsers cache files for 10 minutes and the hard refresh only reloads the outer page.

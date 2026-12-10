@@ -4,10 +4,11 @@
 //     an undo starts a branch. Save states are named history states; the timeline is the history's event list.
 //   Edits: LGLUT.edit nudge / paint / line / revert, then local monotone repair; locked rows never move. A run of
 //     nudges on the same rows and settings is one step, recomputed from where the run started, so it never drifts.
-//   Guide: input code → row mapping (full-range RGB is confirmed on a C4; video range and row = code are hypotheses
-//     to test). The strip under the chart shows each 8-bit level (or 10-bit code) at the row it reads and its output
-//     step: ≤ 0 means two levels merged (posterisation). Picking a level edits the two rows it reads between,
-//     weighted by distance (raised cosine, feather ≥ 1).
+//   Guide: input code → row mapping, measured on one C4 at Contrast 85 / Black Level 50 (LGLUT.edit.MAPPINGS). Video
+//     range is exact: one whole row per code, 65 rows read by none. Full-range RGB is about 0.92 · code, not mapped
+//     code by code. The strip under the chart shows each 8-bit level (or 10-bit code) at the row it reads and its
+//     output step: ≤ 0 means two levels merged (posterisation). Picking a level edits the row it reads, or with an
+//     approximate mapping the two rows around it, weighted by distance (raised cosine, feather ≥ 1).
 //   TV: uploads only through LGApp.uploadRows (backup first, CAL_END always, read-back verify). Continuous upload (internally "live") is a calibration
 //     session (LGApp.startCalSession / calWrite / endCalSession): backup, one CAL_START (the TV's banner shows once),
 //     then each change is written ~0.15 s after the last one with no banner; every write first checks the screen
@@ -87,14 +88,14 @@ const UNITS = {
   pct: { label: '%', k: 100 / MAXW, dp: 3 },
 };
 const MAPS = {
-  full: { label: 'Full-range RGB (confirmed on a C4)', ...E.MAPPINGS.full },
-  video: { label: 'Video range (untested guess)', ...E.MAPPINGS.video },
-  direct: { label: 'Row = code (no scaling)', ...E.MAPPINGS.direct },
-  custom: { label: 'Custom…' },
+  full: { label: 'Full-range RGB (approximate)', short: 'full-range RGB', ...E.MAPPINGS.full },
+  video: { label: 'Video range (exact)', short: 'video range', ...E.MAPPINGS.video },
+  direct: { label: 'Full-range RGB at Contrast 100', short: 'row = code', ...E.MAPPINGS.direct },
+  custom: { label: 'Custom…', short: 'custom' },
 };
 const DEFAULT_PREFS = {
   mode: 'delta', units: 'words', step: 'w32', feather: 8, channels: [1, 1, 1], show: [1, 1, 1], tool: 'select',
-  view: { x0: -0.5, x1: 160 }, mapping: 'full', custom: { blackCode: 0, whiteCode: 1023, whiteRow: 940 }, bits: 8, tab: 'rows',
+  view: { x0: -0.5, x1: 160 }, mapping: 'full', custom: { blackCode: 0, whiteCode: 1023, whiteRow: 941 }, bits: 8, tab: 'rows',
   tview: 'rows', tdelta: 'id',     // Table tab: one line per row or per input level; Δ columns from identity or compare
   calIdle: 5, v: 2,
 };
@@ -125,8 +126,14 @@ function where(sel) {
   if (!sel) return '';
   if (!sel.code) return rowsText(sel.lo, sel.hi);
   const c = sel.code;
-  return `${c.bits === 8 ? `8-bit ${c.level} (code ${c.code})` : `code ${c.code}`} → row ${c.x.toFixed(2)}`;
+  return `${c.bits === 8 ? `8-bit ${c.level} (code ${c.code})` : `code ${c.code}`} → row ${rowText(c.x)}`;
 }
+// A row a level reads: whole, or between two rows (only with an approximate mapping).
+const rowText = x => (Number.isInteger(x) ? String(x) : `≈ ${x.toFixed(2)}`);
+const idAt = x => (Number.isInteger(x) ? E.identityWord(x) : x * MAXW / 1023);
+const frac = x => (Number.isInteger(x) ? 0 : 1);   // extra digit for values read between two rows
+const listRange = a => (a.length > 1 ? `${a[0]}–${a[a.length - 1]}` : `${a[0]}`);
+const NOT_READ = 'no video code reads it at these settings';
 function peakText(d) {
   const p = d.peak.map((x, c) => (x ? `${CH[c]} ${fmtD(x.delta)} at row ${x.row}` : null)).filter(Boolean);
   return p.length ? `; largest: ${p.join(', ')}` : '';
@@ -466,9 +473,11 @@ function build() {
         <div id="ed-tip" class="tip" hidden></div>
       </div>
       <div class="ed-nb">
-        <span class="small muted" title="Show 8-bit levels 0 to N: the near-black steps most test pattern bars use. Follows the input signal set in ⚙ Chart">Near black · 8-bit</span>
+        <span class="small muted" title="Show the first 8-bit levels from black: the near-black steps most test pattern bars use. Follows the input signal set in ⚙ Chart">Near black · 8-bit</span>
         <span class="seg" id="ed-nbbtns"></span>
         <span id="ed-nbinfo" class="muted small"></span>
+        <span class="grow"></span>
+        <button id="ed-inputbtn" class="small" title="What your source sends decides which row each level reads. Click to change it"></button>
       </div>
       <div class="ed-views">
         <span class="seg" id="ed-zoomseg">
@@ -566,7 +575,7 @@ function build() {
 
   $('ed-tools').innerHTML = TOOLS.map(t => `<button data-tool="${t.id}" title="${esc(t.title)}">${ICON[t.id]}${t.label}</button>`).join('');
   $('ed-modes').innerHTML = MODES.map(m => `<button data-mode="${m.id}"><b>${m.name}</b><span class="d">${esc(m.desc)}</span></button>`).join('');
-  $('ed-nbbtns').innerHTML = NEAR_BLACK.map(n => `<button data-nb="${n}" class="small">0–${n}</button>`).join('');
+  $('ed-nbbtns').innerHTML = NEAR_BLACK.map(n => `<button data-nb="${n}" class="small"></button>`).join('');
   $('ed-viewbtns').innerHTML = VIEWS.map((v, i) => v.label === 'All' ? '' : `<button data-view="${i}" class="small" title="Rows ${Math.max(0, Math.ceil(v.x0))}–${Math.floor(v.x1)} (${v.key})">${v.label}</button>`).join('');
   $('ed-units').innerHTML = Object.entries(UNITS).map(([k, u]) => `<button data-units="${k}" class="small">${k === 'words' ? 'LG words' : k === 'code' ? '10-bit codes' : '% of full'}</button>`).join('');
   $('ed-map').innerHTML = Object.entries(MAPS).map(([k, m]) => `<option value="${k}">${m.label}</option>`).join('');
@@ -588,7 +597,7 @@ function build() {
 <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Raise / lower the selection by the step (<kbd>⇧</kbd> ×10) on the active channels</td></tr>
 <tr><td><kbd>W</kbd> <kbd>R</kbd> <kbd>G</kbd> <kbd>B</kbd></td><td>Active channels: all (white), or just one</td></tr>
 <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Move the selection a row (<kbd>⇧</kbd> extends)</td></tr>
-<tr><td><kbd>⌥</kbd> <kbd>←</kbd> <kbd>→</kbd></td><td>Previous / next 8-bit level (or 10-bit code): edits the two rows it reads, weighted</td></tr>
+<tr><td><kbd>⌥</kbd> <kbd>←</kbd> <kbd>→</kbd></td><td>Previous / next 8-bit level (or 10-bit code): picks the row it reads</td></tr>
 <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>Feather −/+ (rows the change fades over)</td></tr>
 <tr><td><kbd>,</kbd> <kbd>.</kbd></td><td>Smaller / larger step</td></tr>
 <tr><td><kbd>V</kbd> <kbd>D</kbd> <kbd>P</kbd> <kbd>E</kbd></td><td>Chart tools: select, raise / lower, draw, restore</td></tr>
@@ -626,6 +635,13 @@ function rebuildMap() {
   try { S.map = E.rowMapping(mapParams()); }
   catch (e) { note(`Mapping not usable (${e.message}); back to full range.`, 'bad'); S.prefs.mapping = 'full'; S.map = E.rowMapping(MAPS.full); }
   S.ver++;
+}
+// Another input signal: a picked level stays picked, at the row it reads now.
+function mapChanged() {
+  rebuildMap();
+  const c = S.sel && S.sel.code;
+  if (c) pickLevel(c.level, c.bits);
+  renderGuideFind(); savePrefsSoon(); renderSoon();
 }
 function sanitizePrefs(p) {
   const d = clone(DEFAULT_PREFS);
@@ -701,10 +717,11 @@ function zoom(f, at, opts) {
 }
 function panBy(frac) { const v = viewGoal(), d = (v.x1 - v.x0) * frac; setView(v.x0 + d, v.x1 + d, { animate: true }); }
 const fitAll = () => setView(-0.5, N - 0.5, { animate: true });
-// Near-black presets: 8-bit levels 0…n. Ends halfway to level n + 1, so level n's cell shows whole. Uses the mapping.
+// Near-black presets: the first n 8-bit levels above black (0, or 16 in video range). Ends halfway to the next level,
+// so the last one's cell shows whole. Uses the mapping.
 const NEAR_BLACK = [16, 24, 32];
 function levelView(n) {
-  const r = l => S.map.rowOfCode(S.map.code8(l));
+  const b = S.map.levelRange(8)[0], r = l => S.map.rowOfCode(S.map.code8(b + l));
   return { x0: -0.5, x1: (r(n) + r(n + 1)) / 2 };
 }
 function revealSel() {
@@ -730,17 +747,22 @@ function selCode(code, bits, level) {
   select({ lo: rows[0].row, hi: rows[rows.length - 1].row, anchor: rows[0].row, code: { code, bits, level, x } });
 }
 const codeOfLevel = (l, bits = S.prefs.bits) => (bits === 8 ? S.map.code8(l) : l);
+// Levels past black or white clip onto the end rows, so a pick stops there.
+function pickLevel(l, bits = S.prefs.bits) {
+  const [a, b] = S.map.levelRange(bits);
+  l = Math.max(a, Math.min(b, l));
+  selCode(codeOfLevel(l, bits), bits, l);
+}
 function stepLevel(dir) {
-  const bits = S.prefs.bits, max = bits === 8 ? 255 : 1023, m = S.map;
+  const bits = S.prefs.bits, m = S.map, [min, max] = m.levelRange(bits);
   let l;
   if (S.sel && S.sel.code && S.sel.code.bits === bits) l = S.sel.code.level + dir;
   else {
     const ref = S.sel ? (dir > 0 ? S.sel.hi : S.sel.lo) : (dir > 0 ? -1 : N);
-    if (dir > 0) { l = 0; while (l < max && m.rowOfCode(codeOfLevel(l, bits)) <= ref) l++; }
-    else { l = max; while (l > 0 && m.rowOfCode(codeOfLevel(l, bits)) >= ref) l--; }
+    if (dir > 0) { l = min; while (l < max && m.rowOfCode(codeOfLevel(l, bits)) <= ref) l++; }
+    else { l = max; while (l > min && m.rowOfCode(codeOfLevel(l, bits)) >= ref) l--; }
   }
-  l = Math.max(0, Math.min(max, l));
-  selCode(codeOfLevel(l, bits), bits, l);
+  pickLevel(l, bits);
 }
 function moveSel(dir, e) {
   if (e.altKey) return stepLevel(dir);
@@ -761,7 +783,7 @@ function moveSel(dir, e) {
 // ---------------------------------------------------------------- editing
 
 const stepDef = () => STEPS.find(s => s.id === S.prefs.step) || STEPS[0];
-const selOpts = sel => (sel.code ? { center: sel.code.x } : { lo: sel.lo, hi: sel.hi });
+const selOpts = sel => (sel.code && !S.map.exact ? { center: sel.code.x } : { lo: sel.lo, hi: sel.hi });
 function needSel() {
   if (S.sel) return true;
   note('Select a row first: click the chart or the table, or a level in the strip.');
@@ -1388,7 +1410,13 @@ function drawChart() {
     g.stroke(); g.setLineDash([]);
     if (!dashed && dense) {
       g.fillStyle = CH_COL[c];
-      for (let r = r0; r <= r1; r++) { const val = seriesVal(src, c, r, ref, mode); if (val !== null) { g.beginPath(); g.arc(xOf(r, w), yOf(val), r1 - r0 <= 80 ? 2.4 : 1.6, 0, 7); g.fill(); } }
+      const rad = r1 - r0 <= 80 ? 2.4 : 1.6;
+      for (let r = r0; r <= r1; r++) {
+        const val = seriesVal(src, c, r, ref, mode);
+        if (val === null) continue;
+        g.beginPath(); g.arc(xOf(r, w), yOf(val), rad, 0, 7);
+        if (S.map.isUnread(r)) { g.fillStyle = th.bg; g.fill(); g.lineWidth = 1; g.stroke(); g.fillStyle = CH_COL[c]; } else g.fill();   // hollow: no code reads it
+      }
     }
     g.globalAlpha = 1;
   };
@@ -1423,8 +1451,8 @@ function drawChart() {
 }
 
 function stripCells() {
-  const bits = S.prefs.bits, v = S.prefs.view, max = bits === 8 ? 255 : 1023, out = [];
-  for (let l = 0; l <= max; l++) {
+  const bits = S.prefs.bits, v = S.prefs.view, [min, max] = S.map.levelRange(bits), out = [];
+  for (let l = min; l <= max; l++) {
     const row = S.map.rowOfCode(codeOfLevel(l, bits));
     if (row >= v.x0 - 3 && row <= v.x1 + 3) out.push(l);
   }
@@ -1438,22 +1466,31 @@ function drawStrip() {
   const cells = stripCells();
   if (!cells.length) return;
   const px = l => xOf(m.rowOfCode(codeOfLevel(l, bits)), w);
-  const cellW = cells.length > 1 ? Math.max(...cells.slice(1).map((l, i) => px(l) - px(cells[i]))) : 24;
+  // A level's cell runs halfway to its neighbours. 10-bit codes in an exact mapping are one row wide, so a row no
+  // code reads shows as a gap.
+  const one = m.exact && bits === 10, [minL, maxL] = m.levelRange(bits), rowL = l => m.rowOfCode(codeOfLevel(l, bits));
+  const edges = l => {
+    const r = rowL(l);
+    if (one) return [xOf(r - 0.5, w), xOf(r + 0.5, w)];
+    const a = l > minL ? r - rowL(l - 1) : rowL(l + 1) - r, b = l < maxL ? rowL(l + 1) - r : r - rowL(l - 1);
+    return [xOf(r - a / 2, w), xOf(r + b / 2, w)];
+  };
+  const cellW = cells.length > 1 ? (px(cells[cells.length - 1]) - px(cells[0])) / (cells.length - 1) : 24;
   const steps = E.levelSteps(cur(), m, { bits, from: cells[0], to: cells[cells.length - 1] });
   g.save(); g.beginPath(); g.rect(PAD.l, 0, w - PAD.l - PAD.r, h); g.clip();
   g.textAlign = 'center';
   const gap = cellW >= 4 ? 1 : 0, isPicked = l => S.sel && S.sel.code && S.sel.code.bits === bits && S.sel.code.level === l;
   let tLo = null, tHi = null;   // touched cells, outlined as one range when they're too thin to outline each
   cells.forEach((l, i) => {
-    const s = steps[i], x = px(l), ideal = l ? (m.rowOfCode(codeOfLevel(l, bits)) - m.rowOfCode(codeOfLevel(l - 1, bits))) * CW : 0;
-    const ratio = l && s.step !== null && ideal > 0 ? s.step / ideal : null;
+    const s = steps[i], ideal = l > minL ? (rowL(l) - rowL(l - 1)) * CW : 0;
+    const ratio = s.step !== null && ideal > 0 ? s.step / ideal : null;
     // Neutral colours on purpose: an uneven step is often what the panel needs, not a mistake.
-    g.fillStyle = l === 0 || ratio === null ? 'rgba(128,128,128,.16)' : ratio <= 0 ? 'rgba(128,134,148,.6)'
+    g.fillStyle = ratio === null ? 'rgba(128,128,128,.16)' : ratio <= 0 ? 'rgba(128,134,148,.6)'
       : ratio < 0.5 ? 'rgba(74,143,216,.5)' : ratio > 2 ? 'rgba(160,108,200,.55)' : 'rgba(128,128,128,.16)';
-    const x0 = x - cellW / 2 + gap / 2, cw = Math.max(1, cellW - gap);
-    g.fillRect(x0, 3, cw + (gap ? 0 : 0.6), h - 6);
+    const [xa, xb] = edges(l), x0 = xa + gap / 2, cw = Math.max(one ? 0.6 : 1, xb - xa - gap);
+    g.fillRect(x0, 3, cw + (gap || one ? 0 : 0.6), h - 6);
     const picked = isPicked(l);
-    const touches = S.sel && !picked && m.rowOfCode(codeOfLevel(l, bits)) > S.sel.lo - 1 && m.rowOfCode(codeOfLevel(l, bits)) < S.sel.hi + 1;
+    const touches = S.sel && !picked && rowL(l) > S.sel.lo - 1 && rowL(l) < S.sel.hi + 1;
     if (touches) { tLo ??= x0; tHi = x0 + cw; }
     if (cellW >= 6 && (picked || touches)) { g.strokeStyle = th.accent; g.lineWidth = picked ? 2 : 1; g.strokeRect(x0 + 0.5, 3.5, cw - 1, h - 7); }
   });
@@ -1648,18 +1685,26 @@ function renderInspector() {
     ? esc(sel.code ? where(sel) : rowsText(sel.lo, sel.hi)) + (!sel.code && sel.hi > sel.lo ? ` <span class="n">${sel.hi - sel.lo + 1} rows</span>` : '')
     : '<span class="none">No rows selected</span>';
   let reads = '';
+  const pctOf = wt => (m.exact || wt > 1 - 1e-9 ? '' : ` (${Math.round(wt * 100)} %)`);
   if (has && sel.code) {
-    reads = `reads ${m.rowsForCode(sel.code.code).map(x => `row ${x.row} (${Math.round(x.weight * 100)} %)`).join(' + ')}; a nudge here moves both, weighted by distance (feather ≥ 1)`;
+    const rs = m.rowsForCode(sel.code.code);
+    reads = rs.length === 1 ? `reads row ${rs[0].row}${m.exact ? ' alone; with feather 0 a nudge moves only that row' : ''}`
+      : `reads about ${rs.map(x => `row ${x.row}${pctOf(x.weight)}`).join(' + ')}; a nudge here moves both, weighted by distance (feather ≥ 1)`;
   } else if (has) {
     const codes = new Map(), levels = new Set();
+    let skipped = 0;
     for (let r = sel.lo; r <= sel.hi; r++) {
       for (const c of m.codesForRow(r)) codes.set(c.code, Math.max(codes.get(c.code) || 0, c.weight));
       for (const l of m.levelsForRow(r)) levels.add(l.level);
+      if (m.isUnread(r)) skipped++;
     }
-    const cs = [...codes.keys()].sort((a, b) => a - b), ls = [...levels].sort((a, b) => a - b);
-    if (sel.lo > m.lastRow) reads = 'headroom: no input code reaches these rows with this mapping';
-    else if (sel.lo === sel.hi) reads = `read by code ${[...codes].sort((a, b) => a[0] - b[0]).map(([c, wt]) => `${c} (${Math.round(wt * 100)} %)`).join(' · ') || '—'}${ls.length ? ` · 8-bit ${ls.join(', ')}` : ''}`;
-    else reads = `read by codes ${cs.length ? `${cs[0]}–${cs[cs.length - 1]}` : '—'}${ls.length ? ` · 8-bit ${ls[0] === ls[ls.length - 1] ? ls[0] : `${ls[0]}–${ls[ls.length - 1]}`}` : ''}`;
+    const cs = [...codes.keys()].sort((a, b) => a - b), ls = [...levels].sort((a, b) => a - b), one = sel.lo === sel.hi;
+    if (sel.lo > m.lastRow) reads = 'headroom: no input code reaches these rows with this input signal';
+    else if (one && m.isUnread(sel.lo)) reads = `${NOT_READ}, so changing it alone changes no plain grey. Keep it in line with the rows around it: another Contrast or source reads it`;
+    else if (one) reads = `read by code ${[...codes].sort((a, b) => a[0] - b[0]).map(([c, wt]) => `${c}${pctOf(wt)}`).join(' · ') || '—'}${ls.length ? ` · 8-bit ${ls.join(', ')}` : ''}`;
+    else reads = `read by codes ${cs.length ? listRange(cs) : '—'}${ls.length ? ` · 8-bit ${listRange(ls)}` : ''}`;
+    if (m.exact && one && sel.lo === m.lastRow) reads += ` · this is white; codes above ${m.whiteCode} clip here`;
+    if (!one && skipped) reads += ` · ${skipped} of these rows ${skipped === 1 ? 'is' : 'are'} read by no video code`;
     if (sel.lo > 0 && sel.lo <= m.lastRow && sel.hi > m.lastRow) reads += ' (and headroom)';
   }
   $('ed-selreads').textContent = reads;
@@ -1671,9 +1716,9 @@ function renderInspector() {
     const inp = $(`ed-v${c}`), o = c * N;
     let val = '', di = '', dc = '', st = '';
     if (has && sel.code) {
-      const x = sel.code.x, d = E.wordAt(words, c, x), idv = x * MAXW / 1023;
-      const prevL = sel.code.level - 1, prev = prevL >= 0 ? E.wordAt(words, c, m.rowOfCode(codeOfLevel(prevL, sel.code.bits))) : null;
-      val = fmtW(d, 1); di = fmtD(d - idv, 1); dc = ref ? fmtD(d - E.wordAt(ref, c, x), 1) : ''; st = prev === null ? '' : fmtD(d - prev, 1);
+      const x = sel.code.x, d = E.wordAt(words, c, x), idv = idAt(x), xd = frac(x);
+      const prevL = sel.code.level - 1, prev = prevL >= m.levelRange(sel.code.bits)[0] ? E.wordAt(words, c, m.rowOfCode(codeOfLevel(prevL, sel.code.bits))) : null;
+      val = fmtW(d, xd); di = fmtD(d - idv, xd); dc = ref ? fmtD(d - E.wordAt(ref, c, x), xd) : ''; st = prev === null ? '' : fmtD(d - prev, xd);
     } else if (has) {
       const rows = []; for (let r = sel.lo; r <= sel.hi; r++) rows.push(r);
       val = single ? fmtW(words[o + sel.lo]) : `${fmtW(words[o + sel.lo])}…${fmtW(words[o + sel.hi])}`;
@@ -1713,17 +1758,18 @@ function renderInspector() {
 function levelTable() {
   const bits = S.prefs.bits, key = `${S.ver}|${bits}`;
   if (S.lv && S.lv.key === key) return S.lv;
-  const list = E.levelSteps(cur(), S.map, { bits, from: 0, to: bits === 8 ? 255 : 1023 });
+  const [from, to] = S.map.levelRange(bits), list = E.levelSteps(cur(), S.map, { bits, from, to });
   const counts = { flat: 0, compressed: 0, stretched: 0 };
   list.forEach((x, i) => {
     x.flag = E.FLAG.NONE; x.ratio = null;
     const ideal = i ? (x.row - list[i - 1].row) * CW : 0;
-    if (x.step === null || !(ideal > 0)) return;   // level 0, or below black with this mapping
+    if (!i || x.step === null || !(ideal > 0)) return;   // the first level (black)
     x.ratio = x.step / ideal;
     x.flag = x.ratio <= 0 ? E.FLAG.FLAT : x.ratio < 0.5 ? E.FLAG.COMPRESSED : x.ratio > 2 ? E.FLAG.STRETCHED : E.FLAG.NONE;
     if (x.flag === E.FLAG.FLAT) counts.flat++; else if (x.flag === E.FLAG.COMPRESSED) counts.compressed++; else if (x.flag === E.FLAG.STRETCHED) counts.stretched++;
   });
-  S.lv = { key, bits, list, counts };
+  if (from) list[0].step = null;   // nothing below black to step from
+  S.lv = { key, bits, list, counts, from };
   return S.lv;
 }
 // What the table's Δ columns subtract: the compare state if picked (and there is one), else identity.
@@ -1738,8 +1784,8 @@ function selLines() {
   const sel = S.sel;
   if (!sel) return null;
   if (S.prefs.tview !== 'levels') return [sel.lo, sel.hi];
-  const { list, bits } = levelTable();
-  if (sel.code && sel.code.bits === bits) return [sel.code.level, sel.code.level];
+  const { list, bits, from } = levelTable();
+  if (sel.code && sel.code.bits === bits) return [sel.code.level - from, sel.code.level - from];
   let a = list.findIndex(x => x.row > sel.lo - 1), b = a;
   if (a < 0) return [list.length - 1, list.length - 1];
   while (b + 1 < list.length && list[b + 1].row < sel.hi + 1) b++;
@@ -1764,17 +1810,17 @@ function renderTableHead(lv, ref) {
     ? 'Rise from the level below (the smallest channel), next to an untouched table. Grey: the same output as the level below. Blue: under half the untouched step. Purple: over twice. These aren\'t mistakes: a table often needs uneven steps to even out the panel. Judge by the screen'
     : 'Rise from the row below (the smallest channel), next to an untouched table. Grey: no rise. Blue: under half the untouched step. Purple: over twice. These aren\'t mistakes: a table often needs uneven steps to even out the panel. Judge by the screen';
   if (lv) {
-    $('ed-tgrp').innerHTML = span(1, 3, 'input') + span(3, 4) + span(4, 7, `output · ${unit}`, 'What the TV sends to the panel for this level (between two rows it blends both)') + span(7, 10, delta) + span(10, 11);
-    $('ed-thead').innerHTML = `<span title="${bits}-bit input level">${bits}-bit</span><span title="Input level as a percentage of white">%</span><span title="The row this level reads. Between two rows it reads both, weighted by distance">row</span>${rgb}${rgb}<span title="${esc(stepTitle)}">step</span>`;
+    $('ed-tgrp').innerHTML = span(1, 3, 'input') + span(3, 4) + span(4, 7, `output · ${unit}`, 'What the TV sends to the panel for this level') + span(7, 10, delta) + span(10, 11);
+    $('ed-thead').innerHTML = `<span title="${bits}-bit input level">${bits}-bit</span><span title="Input level as a percentage of white">%</span><span title="The row this level reads. A fraction means the exact row isn't known: it is shown between the two nearest">row</span>${rgb}${rgb}<span title="${esc(stepTitle)}">step</span>`;
   } else {
     $('ed-tgrp').innerHTML = span(1, 3) + span(3, 5, 'read by', 'Input levels that read this row') + span(5, 8, `value · ${unit}`, 'The table value: exactly what uploads') + span(8, 11, delta) + span(11, 12);
-    $('ed-thead').innerHTML = `<span title="Locked rows never move: click a row's lock cell (or press L)">🔒</span><span>row</span><span title="10-bit input codes that read this row">10-bit</span><span title="8-bit levels that read this row">8-bit</span>${rgb}${rgb}<span title="${esc(stepTitle)}">step</span>`;
+    $('ed-thead').innerHTML = `<span title="Locked rows never move: click a row's lock cell (or press L)">🔒</span><span>row</span><span title="10-bit input codes that read this row. –: none does with this input signal (it still shapes the curve for other sources and Contrast settings)">10-bit</span><span title="8-bit levels that read this row">8-bit</span>${rgb}${rgb}<span title="${esc(stepTitle)}">step</span>`;
   }
 }
 function renderTableBars(lv) {
   const c = lv ? levelTable().counts : an().counts;
   let locked = 0; for (let r = 0; r < N; r++) if (S.locks[r]) locked++;
-  const key = [lv, c.flat, c.compressed, c.stretched, lv ? S.prefs.bits : an().counts.edited, locked].join('|');
+  const m = S.map, key = [lv, c.flat, c.compressed, c.stretched, lv ? S.prefs.bits : an().counts.edited, locked, S.prefs.mapping, m.lastRow].join('|');
   if (key === S.tbarKey) return;
   S.tbarKey = key;
   const what = lv ? 'level' : 'row', btn = (f, n, word, title) => `<button data-jump="${f}" class="f${f}" ${n ? '' : 'disabled'} title="${esc(title)}">${word} · ${n}${n ? ' ›' : ''}</button>`;
@@ -1784,8 +1830,8 @@ function renderTableBars(lv) {
     + btn(2, c.compressed, 'under half', `Under half an untouched table's step. ${why}. Click for the next one`)
     + btn(3, c.stretched, 'over twice', `Over twice an untouched table's step. ${why}. Click for the next one`);
   $('ed-tfoot').innerHTML = lv
-    ? 'Click a level to pick it, as in the strip under the chart · ⇧-click picks everything in between · 8-bit or 10-bit: ⚙ Chart'
-    : `Click a row to pick it · ⇧-click a range · double-click a value to type it · click the 🔒 cell to lock a row<br>${plural(an().counts.edited, 'row')} differ from identity${locked ? ` · 🔒 ${locked} locked` : ''}`;
+    ? 'Click a level to pick it, as in the strip under the chart · ⇧-click picks everything in between · 8-bit or 10-bit: ⚙ Chart' + (m.exact ? `<br>Codes ${m.blackCode} and below are black; codes above ${m.whiteCode} clip to row ${m.lastRow}` : '')
+    : `Click a row to pick it · ⇧-click a range · double-click a value to type it · click the 🔒 cell to lock a row<br>${plural(an().counts.edited, 'row')} differ from identity${locked ? ` · 🔒 ${locked} locked` : ''}${m.unread.length ? `<br>${m.unread.length} rows (–, hollow dots on the chart) are read by no video code at these settings. Keep them in line with their neighbours` : ''}`;
 }
 function renderTable() {
   if (S.prefs.tab !== 'rows') return;
@@ -1804,24 +1850,24 @@ function renderTable() {
   const first = Math.max(0, Math.floor(top / ROW_H) - 4), last = Math.min(count - 1, Math.ceil((top + h) / ROW_H) + 4);
   let html = '';
   if (lv) {
-    const bits = lt.bits, max = bits === 8 ? 255 : 1023, sel = S.sel;
+    const bits = lt.bits, max = lt.from + count - 1, sel = S.sel;
     for (let i = first; i <= last; i++) {
-      const x = lt.list[i], picked = sel && sel.code && sel.code.bits === bits && sel.code.level === i;
+      const x = lt.list[i], lev = x.level, picked = sel && sel.code && sel.code.bits === bits && sel.code.level === lev;
       const touch = sel && !picked && x.row > sel.lo - 1 && x.row < sel.hi + 1;
       const pct = (x.code - m.blackCode) / (m.whiteCode - m.blackCode) * 100;
       let cells = '';
       for (let c = 0; c < 3; c++) cells += `<span>${fmtW(x.drive[c])}</span>`;
-      for (let c = 0; c < 3; c++) cells += deltaCell(x.drive[c] - (ref.words ? E.wordAt(ref.words, c, x.row) : x.row * MAXW / 1023), c);
+      for (let c = 0; c < 3; c++) cells += deltaCell(x.drive[c] - (ref.words ? E.wordAt(ref.words, c, x.row) : idAt(x.row)), c);
       const st = x.step === null ? '' : `<span class="f${x.flag}"${x.ratio === null ? '' : ` title="${Math.round(x.ratio * 100)} % of an untouched table's step${x.flag === E.FLAG.FLAT ? ': the same output as the level below' : ''}"`}>${fmtD(x.step)}</span>`;
-      html += `<div class="vt-row${picked ? ' sel' : touch ? ' touch' : ''}" data-l="${i}" style="top:${i * ROW_H}px">`
-        + `<span>${i}</span><span class="m">${pct < -1e-9 ? '—' : pct.toFixed(bits === 8 || i === max ? 1 : 2)}</span><span class="m">${x.row.toFixed(x.row % 1 ? 2 : 0)}</span>${cells}${st}</div>`;
+      html += `<div class="vt-row${picked ? ' sel' : touch ? ' touch' : ''}" data-l="${lev}" style="top:${i * ROW_H}px">`
+        + `<span>${lev}</span><span class="m">${pct < -1e-9 ? '—' : pct.toFixed(bits === 8 || lev === max ? 1 : 2)}</span><span class="m">${x.row.toFixed(x.row % 1 ? 2 : 0)}</span>${cells}${st}</div>`;
     }
   } else {
     const a = an();
     for (let r = first; r <= last; r++) {
       const sel = S.sel && r >= S.sel.lo && r <= S.sel.hi, f = a.flags[r];
       const codes = m.codesForRow(r).map(c => c.code), lvs = m.levelsForRow(r).map(l => l.level);
-      const codeTxt = r > m.lastRow ? 'headroom' : codes.length ? (codes.length > 3 ? `${codes[0]}–${codes[codes.length - 1]}` : codes.join('·')) : '—';
+      const codeTxt = r > m.lastRow ? 'headroom' : codes.length ? (codes.length > 3 ? listRange(codes) : codes.join('·')) : '–';
       let cells = '';
       for (let c = 0; c < 3; c++) cells += `<span class="v" data-c="${c}" title="Double-click to type">${fmtW(words[c * N + r])}</span>`;
       for (let c = 0; c < 3; c++) cells += deltaCell(words[c * N + r] - (ref.words ? ref.words[c * N + r] : E.identityWord(r)), c);
@@ -1917,7 +1963,7 @@ function renderTop() {
     $('ed-prnote').className = `ed-prnote small${pending ? ' warn' : ''}`;
     $('ed-prnote').innerHTML = pending
       ? `<b>Your edits aren't on this screen yet</b> (${plural(d.rows, 'row')} differ). Press <b>● Continuous upload to Practice TV</b> to see each edit as you make it, or <b>Upload</b> to send them once.`
-      : 'Click a step on the screen to pick it for editing.';
+      : `Click a step on the screen to pick it for editing. The simulated source sends the input signal picked under the chart (${esc(MAPS[S.prefs.mapping].short)}).`;
   }
 }
 // The Practice TV screen picks levels on click and outlines what's picked (solid: the level, dashed: levels that
@@ -1926,10 +1972,11 @@ function syncPractice() {
   const P = globalThis.LGPractice;
   if (!P || !P.onPick) return;
   const on = !!(App.practice && S.hist.size), sel = S.sel, m = S.map;
-  const key = on ? [sel ? `${sel.lo}|${sel.hi}|${sel.code ? `${sel.code.bits}:${sel.code.level}` : ''}` : '-', m.blackCode, m.whiteCode, m.whiteRow].join('|') : 'off';
+  const key = on ? [sel ? `${sel.lo}|${sel.hi}|${sel.code ? `${sel.code.bits}:${sel.code.level}` : ''}` : '-', m.blackCode, m.whiteCode, m.whiteRow, m.exact].join('|') : 'off';
   if (key === S.prKey) return;
   S.prKey = key;
-  P.onPick(on ? l => { selCode(S.map.code8(l), 8, l); note(`Picked 8-bit ${l} from the Practice TV screen`); } : null);
+  if (P.setInput) P.setInput(S.map);
+  P.onPick(on ? l => { pickLevel(l, 8); note(`Picked 8-bit ${l} from the Practice TV screen`); } : null);
   P.setMark(on ? l => {
     const s = S.sel;
     if (!s) return 0;
@@ -1984,13 +2031,16 @@ function renderBars() {
   // views
   const v = S.prefs.view;
   for (const b of $('ed-viewbtns').children) { const p = VIEWS[+b.dataset.view]; b.classList.toggle('on', Math.abs(p.x0 - v.x0) < 0.01 && Math.abs(p.x1 - v.x1) < 0.01); }
+  const nb0 = S.map.levelRange(8)[0];
   let nbOn = null;
   for (const b of $('ed-nbbtns').children) {
     const n = +b.dataset.nb, p = levelView(n), on = Math.abs(p.x0 - v.x0) < 0.01 && Math.abs(p.x1 - v.x1) < 0.01;
     b.classList.toggle('on', on); if (on) nbOn = n;
-    b.title = `8-bit levels 0–${n} (codes 0–${S.map.code8(n)}): rows 0–${Math.floor(p.x1)}`;
+    b.textContent = `${nb0}–${nb0 + n}`;
+    b.title = `8-bit levels ${nb0}–${nb0 + n} (codes ${S.map.code8(nb0)}–${S.map.code8(nb0 + n)}): rows 0–${Math.floor(p.x1)}`;
   }
-  $('ed-nbinfo').textContent = nbOn === null ? '' : `levels 0–${nbOn} → rows 0–${Math.floor(levelView(nbOn).x1)}`;
+  $('ed-nbinfo').textContent = nbOn === null ? '' : `levels ${nb0}–${nb0 + nbOn} → rows 0–${Math.floor(levelView(nbOn).x1)}`;
+  $('ed-inputbtn').textContent = `Input: ${MAPS[S.prefs.mapping].short}`;
   $('ed-zoomlvl').textContent = `${(N / (v.x1 - v.x0)).toFixed(N / (v.x1 - v.x0) < 10 ? 1 : 0)}×`;
   $('ed-zoomout').disabled = v.x1 - v.x0 >= N - 0.01;
   $('ed-zoomin').disabled = v.x1 - v.x0 <= 8.01;
@@ -2005,10 +2055,16 @@ function renderBars() {
     for (const [id, k] of [['ed-cblack', 'blackCode'], ['ed-cwhite', 'whiteCode'], ['ed-crow', 'whiteRow']]) if (document.activeElement !== $(id)) $(id).value = c[k];
   }
   const m = S.map;
-  const mi = `code c → row ${m.blackCode ? `(c − ${m.blackCode}) × ` : 'c × '}${m.whiteRow}/${m.whiteCode - m.blackCode}`
-    + `${m.lastRow < N - 1 ? ` · rows ${m.lastRow + 1}–1023 headroom` : ''}`;
-  $('ed-map').title = `Which row an input level reads (only moves the guide, never the table): ${mi}`;
-  $('ed-mapinfo').textContent = `What your source sends to the TV decides which row each level reads. This only moves the guide (strip, levels, table), never the table itself. ${mi}${S.prefs.mapping === 'full' ? '.' : '. A guess to test, not confirmed.'}`;
+  const scale = m.exact ? `row = (${m.mult} × (code − ${m.blackCode}) + ${m.add}) >> ${m.shift}`
+    : `row ${S.prefs.mapping === 'full' ? '≈' : '='} ${m.whiteRow === m.whiteCode - m.blackCode ? '' : `${m.whiteRow}/${m.whiteCode - m.blackCode} × `}${m.blackCode ? `(code − ${m.blackCode})` : 'code'}`;
+  const why = {
+    full: 'What a PC or Mac sends as full-range RGB. Measured on one C4 at Contrast 85 / Black Level 50: black is row 0 and white is about row 941. It has not been read code by code, so a level is shown between its two nearest rows.',
+    video: `Limited range: players, consoles and most video. Read code by code on one C4 at Contrast 85 / Black Level 50, in SDR: each code from 64 (black) to 940 (white) reads one whole row, white is row 941 and codes above it clip there. ${m.unread.length} rows in between are read by no code.`,
+    direct: 'Full-range RGB with the TV\'s Contrast at 100.',
+    custom: 'Your own line from black to white.',
+  }[S.prefs.mapping];
+  $('ed-map').title = `Which row an input level reads (only moves the guide, never the table): ${scale}`;
+  $('ed-mapinfo').textContent = `${why} ${scale}${m.lastRow < N - 1 ? `; rows ${m.lastRow + 1}–1023 are headroom` : ''}. The scale comes from the TV's Contrast, which acts before this table, so other Contrast or Black Level settings read other rows. This only moves the guide, never the table.`;
   renderToolHint();
   // TV bar
   const conn = App.connected, busy = App.busy, pr = App.practice;
@@ -2069,12 +2125,12 @@ function renderLoadMenu() {
 function renderGuideFind() {
   const v = $('ed-find').value, bits = S.prefs.bits, m = S.map;
   $('ed-find').placeholder = bits === 8 ? '8-bit' : '10-bit';
-  $('ed-find').max = bits === 8 ? 255 : 1023;
+  [$('ed-find').min, $('ed-find').max] = m.levelRange(bits);
   if (v === '') { $('ed-findinfo').textContent = ''; return; }
-  const l = Math.round(Number(v)), max = bits === 8 ? 255 : 1023;
-  if (!Number.isFinite(l) || l < 0 || l > max) { $('ed-findinfo').textContent = `0…${max}`; return; }
-  const code = codeOfLevel(l, bits), rows = m.rowsForCode(code);
-  $('ed-findinfo').textContent = `${bits === 8 ? `→ code ${code} ` : ''}→ row ${m.rowOfCode(code).toFixed(2)} · Enter picks it`;
+  const l = Math.round(Number(v)), [min, max] = m.levelRange(bits);
+  if (!Number.isFinite(l) || l < min || l > max) { $('ed-findinfo').textContent = `${min}…${max}`; return; }
+  const code = codeOfLevel(l, bits);
+  $('ed-findinfo').textContent = `${bits === 8 ? `→ code ${code} ` : ''}→ row ${rowText(m.rowOfCode(code))} · Enter picks it`;
 }
 function render() {
   renderTop();
@@ -2095,10 +2151,10 @@ function showTip(el, html, x, y, { above = false } = {}) {
 }
 function chartTip(p) {
   const r = p.r, words = cur(), cmp = cmpInfo(), ref = cmp && cmp.words, a = an(), m = S.map;
-  const codes = m.codesForRow(r).map(c => `${c.code} (${Math.round(c.weight * 100)} %)`).join(' · ');
+  const codes = m.codesForRow(r).map(c => `${c.code}${m.exact || c.weight > 1 - 1e-9 ? '' : ` (${Math.round(c.weight * 100)} %)`}`).join(' · ');
   const lv = m.levelsForRow(r).map(l => l.level).join(', ');
   const fl = ['', 'no rise over the row below', 'step under half', 'step over twice'][a.flags[r]];
-  let t = `row ${r}${r > m.lastRow ? ' · headroom' : ` · code ${codes || '—'}`}${lv ? ` · 8-bit ${lv}` : ''}${S.locks[r] ? ' · 🔒' : ''}${fl ? ` · ${fl}` : ''}\n`;
+  let t = `row ${r}${r > m.lastRow ? ' · headroom' : m.isUnread(r) ? ` · ${NOT_READ}` : ` · code ${codes || '—'}`}${lv ? ` · 8-bit ${lv}` : ''}${S.locks[r] ? ' · 🔒' : ''}${fl ? ` · ${fl}` : ''}\n`;
   for (let c = 0; c < 3; c++) {
     const v = words[c * N + r];
     t += `<span class="c${CH[c]}">${CH[c]}</span> ${fmtW(v).padStart(7)}  Δid ${fmtD(v - E.identityWord(r)).padStart(6)}${ref ? `  Δcmp ${fmtD(v - ref[c * N + r]).padStart(6)}` : ''}  step ${r ? fmtD(v - words[c * N + r - 1]).padStart(6) : '     —'}\n`;
@@ -2305,10 +2361,10 @@ function wire() {
     if (l === null) return;
     const bits = S.prefs.bits, code = codeOfLevel(l), row = S.map.rowOfCode(code), d = E.driveAt(cur(), row);
     const s = E.levelSteps(cur(), S.map, { bits, from: l, to: l })[0];
-    const ideal = l ? (row - S.map.rowOfCode(codeOfLevel(l - 1))) * CW : 0;
-    showTip($('ed-tip'), `${bits === 8 ? `8-bit ${l} → code ${code}` : `code ${code}`} → row ${row.toFixed(2)}\n`
-      + `output R ${fmtW(d[0], 1)}  G ${fmtW(d[1], 1)}  B ${fmtW(d[2], 1)}\n`
-      + (s.step === null ? '' : `step from ${l - 1}: ${fmtD(s.step, 1)} (${ideal ? Math.round(s.step / ideal * 100) : 0} % of identity)${s.step <= 0 ? ` · the same output as ${l - 1}` : ''}`), px, py);
+    const ideal = l > S.map.levelRange(bits)[0] ? (row - S.map.rowOfCode(codeOfLevel(l - 1))) * CW : 0, xd = frac(row);
+    showTip($('ed-tip'), `${bits === 8 ? `8-bit ${l} → code ${code}` : `code ${code}`} → row ${rowText(row)}\n`
+      + `output R ${fmtW(d[0], xd)}  G ${fmtW(d[1], xd)}  B ${fmtW(d[2], xd)}\n`
+      + (s.step === null || !ideal ? '' : `step from ${l - 1}: ${fmtD(s.step, xd)} (${Math.round(s.step / ideal * 100)} % of identity)${s.step <= 0 ? ` · the same output as ${l - 1}` : ''}`), px, py);
   });
   strip.addEventListener('pointerleave', () => { $('ed-tip').hidden = true; });
 
@@ -2391,10 +2447,10 @@ function wire() {
     if (!b) return;
     const f = +b.dataset.jump;
     if (S.prefs.tview === 'levels') {   // the next level with that flag after the selection
-      const { list, bits } = levelTable(), sel = S.sel, n = list.length;
+      const { list, bits, from } = levelTable(), sel = S.sel, n = list.length;
       let start = 0;
-      if (sel) start = sel.code && sel.code.bits === bits ? sel.code.level + 1 : Math.max(0, list.findIndex(x => x.row > sel.hi));
-      for (let i = 0; i < n; i++) { const l = (start + i) % n; if (list[l].flag === f) { selCode(codeOfLevel(l, bits), bits, l); return; } }
+      if (sel) start = sel.code && sel.code.bits === bits ? sel.code.level - from + 1 : Math.max(0, list.findIndex(x => x.row > sel.hi));
+      for (let i = 0; i < n; i++) { const x = list[(start + i) % n]; if (x.flag === f) { pickLevel(x.level, bits); return; } }
     } else {
       const a = an(), start = S.sel ? S.sel.hi + 1 : 0;
       for (let i = 0; i < N; i++) { const r = (start + i) % N; if (a.flags[r] === f) { selRows(r, r, r); return; } }
@@ -2444,17 +2500,18 @@ function wire() {
   $('ed-panl').onclick = () => panBy(-0.5); $('ed-panr').onclick = () => panBy(0.5);
   $('ed-fit').onclick = fitSel;
   $('ed-legend').addEventListener('change', e => { const i = +e.target.dataset.show; const s = S.prefs.show.slice(); s[i] = e.target.checked ? 1 : 0; setPref('show', s); });
-  $('ed-map').addEventListener('change', e => { S.prefs.mapping = e.target.value; rebuildMap(); savePrefsSoon(); renderSoon(); });
+  $('ed-map').addEventListener('change', e => { S.prefs.mapping = e.target.value; mapChanged(); });
+  $('ed-inputbtn').addEventListener('click', e => { e.stopPropagation(); $('ed-chartmenu').open = true; $('ed-chartmenu').scrollIntoView({ block: 'nearest' }); $('ed-map').focus(); });
   for (const [id, k] of [['ed-cblack', 'blackCode'], ['ed-cwhite', 'whiteCode'], ['ed-crow', 'whiteRow']]) {
-    $(id).addEventListener('change', e => { S.prefs.custom = { ...S.prefs.custom, [k]: Math.round(Number(e.target.value)) }; rebuildMap(); savePrefsSoon(); renderSoon(); });
+    $(id).addEventListener('change', e => { S.prefs.custom = { ...S.prefs.custom, [k]: Math.round(Number(e.target.value)) }; mapChanged(); });
   }
   $('ed-bits').addEventListener('click', e => { const b = e.target.closest('button[data-bits]'); if (b) { setPref('bits', +b.dataset.bits); renderGuideFind(); } });
   $('ed-find').addEventListener('input', renderGuideFind);
   $('ed-find').addEventListener('keydown', e => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      const l = Math.round(Number($('ed-find').value)), max = S.prefs.bits === 8 ? 255 : 1023;
-      if (Number.isFinite(l) && l >= 0 && l <= max) selCode(codeOfLevel(l), S.prefs.bits, l);
+      const l = Math.round(Number($('ed-find').value));
+      if ($('ed-find').value !== '' && Number.isFinite(l)) pickLevel(l);
     }
     e.stopPropagation();
   });

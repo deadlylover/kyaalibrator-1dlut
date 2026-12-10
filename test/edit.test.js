@@ -96,13 +96,13 @@ test('a code-centred nudge matches the reference feathered edit', () => {
   }
 });
 
-test('a code reads the two rows around it; the edit splits between them', () => {
+test('full range: a code is shown on the two rows around it; the edit splits between them', () => {
   const m = E.rowMapping(E.MAPPINGS.full);
-  const center = m.rowOfCode(m.code8(10));               // 8-bit 10 → code 40 → row 36.76
-  assert.ok(Math.abs(center - 40 * 940 / 1023) < 1e-12);
+  const center = m.rowOfCode(m.code8(10));               // 8-bit 10 → code 40 → row 36.79
+  assert.ok(Math.abs(center - 40 * 941 / 1023) < 1e-12);
   const rows = m.rowsForCode(40);
   assert.deepStrictEqual(rows.map(x => x.row), [36, 37]);
-  assert.ok(Math.abs(rows[1].weight - 0.7546) < 1e-3);
+  assert.ok(Math.abs(rows[1].weight - 0.7937) < 1e-3);
   const codes = m.codesForRow(37).map(x => x.code);
   assert.deepStrictEqual(codes, [40, 41]);
   const { words } = E.nudge(unity(), { center, feather: 1, amount: 30 });
@@ -179,14 +179,14 @@ test('analyze flags flat, compressed and stretched steps; headroom only on a fal
   for (let c = 0; c < 3; c++) w[c * N + 300] += 40;   // stretched into 300, falling out of it
   w[1000] = w[1000];              // headroom untouched
   w[2 * N + 990] = w[2 * N + 989]; // flat in the headroom: the clip, not flagged
-  const a = E.analyze(w, { lastRow: 940 });
+  const a = E.analyze(w, { lastRow: 941 });
   assert.strictEqual(a.flags[100], E.FLAG.FLAT);
   assert.strictEqual(a.flags[200], E.FLAG.COMPRESSED);
   assert.strictEqual(a.flags[300], E.FLAG.STRETCHED);
   assert.strictEqual(a.flags[301], E.FLAG.FLAT);
   assert.strictEqual(a.flags[990], E.FLAG.NONE);
   w[2 * N + 991] = w[2 * N + 990] - 1;
-  assert.strictEqual(E.analyze(w, { lastRow: 940 }).flags[991], E.FLAG.FLAT);
+  assert.strictEqual(E.analyze(w, { lastRow: 941 }).flags[991], E.FLAG.FLAT);
   assert.strictEqual(a.counts.edited, 4);
 });
 
@@ -200,12 +200,51 @@ test('level steps show merged 8-bit levels', () => {
   assert.ok(steps.find(s => s.level === 5).step > 0);
 });
 
-test('mappings: full-range white is row 940; video and direct are other lines', () => {
+test('video: one whole row per code, from the measured integer formula', () => {
+  const m = E.rowMapping(E.MAPPINGS.video);
+  assert.ok(m.exact);
+  const table = [[64, 0], [65, 1], [68, 4], [70, 6], [71, 8], [72, 9], [80, 17], [502, 470], [503, 471], [504, 473], [939, 940], [940, 941]];
+  for (const [code, row] of table) {
+    assert.strictEqual(m.rowOfCode(code), row, `code ${code}`);
+    assert.deepStrictEqual(m.rowsForCode(code), [{ row, weight: 1 }]);
+    assert.deepStrictEqual(m.codesForRow(row), [{ code, weight: 1 }]);
+  }
+  // Below black and above white clip; they are not listed as readers of the end rows.
+  assert.deepStrictEqual([0, 63, 941, 1023].map(m.rowOfCode), [0, 0, 941, 941]);
+  assert.deepStrictEqual([m.lastRow, m.levelRange(8), m.levelRange(10)], [941, [16, 235], [64, 940]]);
+  assert.deepStrictEqual(m.levelsForRow(17), [{ level: 20, code: 80, weight: 1 }]);
+  assert.deepStrictEqual(m.levelsForRow(941).map(l => l.level), [235]);
+  // The rounded factor 1.074 is not the formula.
+  let off = 0;
+  for (let c = 64; c <= 940; c++) if (Math.round(1.074 * (c - 64)) !== m.rowOfCode(c)) off++;
+  assert.strictEqual(off, 11);
+});
+
+test('video: 65 rows no code reads; an edit to one alone changes no level', () => {
+  const m = E.rowMapping(E.MAPPINGS.video);
+  assert.strictEqual(m.unread.length, 65);
+  assert.deepStrictEqual([...m.unread.slice(0, 3), m.unread[64]], [7, 22, 36, 936]);
+  assert.ok(m.isUnread(472) && !m.isUnread(471) && !m.isUnread(941) && !m.isUnread(942));
+  const all = w => E.levelSteps(w, m, { bits: 10, from: 64, to: 940 }).map(s => s.drive);
+  const only472 = E.nudge(unity(), { lo: 472, amount: 20 }).words;
+  assert.ok(!E.wordsEqual(only472, unity()));
+  assert.deepStrictEqual(all(only472), all(unity()));
+  const white = E.nudge(unity(), { lo: 941, amount: 20 }).words;
+  assert.strictEqual(all(white)[876][0] - all(unity())[876][0], 20);
+  // The other mappings can't say which rows are skipped.
+  assert.deepStrictEqual([E.rowMapping(E.MAPPINGS.full).unread.length, E.rowMapping(E.MAPPINGS.direct).unread.length], [0, 0]);
+});
+
+test('mappings: white is row 941 at Contrast 85 for both signals; direct is row = code', () => {
   const full = E.rowMapping(E.MAPPINGS.full), video = E.rowMapping(E.MAPPINGS.video), direct = E.rowMapping(E.MAPPINGS.direct);
-  assert.deepStrictEqual([full.rowOfCode(1023), full.lastRow, full.code8(255), full.code8(16)], [940, 940, 1023, 64]);
-  assert.deepStrictEqual([video.rowOfCode(64), video.rowOfCode(940), video.code8(235), video.rowOfCode(0)], [0, 940, 940, 0]);
+  assert.deepStrictEqual([full.rowOfCode(1023), full.lastRow, full.code8(255), full.code8(16), full.exact], [941, 941, 1023, 64, false]);
+  assert.deepStrictEqual([video.rowOfCode(940), video.code8(235)], [941, 940]);
   assert.deepStrictEqual([direct.rowOfCode(500), direct.lastRow], [500, 1023]);
   assert.deepStrictEqual(full.levelsForRow(37).map(l => l.level), [10]);
+  assert.deepStrictEqual([full.levelRange(8), full.levelRange(10)], [[0, 255], [0, 1023]]);
+  // A typed-in line still works, with 8-bit levels below its black left out of the range.
+  const line = E.rowMapping({ blackCode: 64, whiteCode: 940, whiteRow: 900 });
+  assert.deepStrictEqual([line.exact, Math.round(line.rowOfCode(502) * 1e6) / 1e6, line.levelRange(8)], [false, 450, [16, 255]]);
   assert.throws(() => E.rowMapping({ blackCode: 100, whiteCode: 50, whiteRow: 940 }));
 });
 

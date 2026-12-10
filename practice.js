@@ -6,8 +6,9 @@
 //   - inside calibration mode each write applies at once (shows in reads ~40 ms after its answer), to the CAL_START
 //     mode, even after a picture-mode change; calibration mode survives a closed socket;
 //   - CAL_START shows a "calibration start" banner for ~5 s and switches Color Gamut to Native.
-//   The screen: an 8-bit full-range test pattern → row = code · 940/1023 (the TV scales to video range first) → the
-//   1D table → a panel model. Panels: a measured LG C4 (practice-c4.js, if loaded: the real panel with no corrections:
+//   The screen: a test pattern → the row each code reads → the 1D table → a panel model. The input follows the editor's
+//   input signal (setInput): full-range RGB (about 0.92 · code) or video range (one whole row per code), as a C4 at
+//   Contrast 85 / Black Level 50. Panels: a measured LG C4 (practice-c4.js, if loaded: the real panel with no corrections:
 //   blue-white, crushed shadows that go green-yellow) or a generic one with made-up flaws (posterisation, blue cut-off, tint).
 //   State persists through the store app.html passes in (lgweblut.practice.*).
 (function () {
@@ -26,6 +27,11 @@ const changed = () => { for (const fn of listeners) { try { fn(); } catch {} } }
 let pickFn = null, markFn = null;
 function onPick(fn) { pickFn = fn || null; changed(); }
 function setMark(fn) { markFn = fn || null; changed(); }
+// What the simulated source sends: a row mapping (LGLUT.edit.rowMapping).
+let input = E.rowMapping(E.MAPPINGS.full);
+function setInput(map) { input = map; changed(); }
+// 8-bit black and white of that signal (0…255, or 16…235).
+function ends() { let w = 255; while (w > 1 && input.code8(w) > input.whiteCode) w--; return [input.levelRange(8)[0], w]; }
 
 function factoryTable() { return E.wordsToBase64(E.unityWords()); }
 function load(s) {
@@ -147,7 +153,7 @@ function measuredPanel(p) {
     const xyz = [0, 1, 2].map(k => p.black[k] + p.M[k][0] * r[0] + p.M[k][1] * r[1] + p.M[k][2] * r[2]);
     return XYZ_SRGB.map(row => row[0] * xyz[0] + row[1] * xyz[1] + row[2] * xyz[2]);
   };
-  const white = 940 / 1023, norm = Math.max(...lin([white, white, white]));
+  const white = 941 / 1023, norm = Math.max(...lin([white, white, white]));
   return { id: p.id, name: p.name, out: v => lin(v).map(x => Math.pow(Math.max(0, Math.min(1, x / norm)), 1 / 2.4)) };
 }
 const PANELS = [
@@ -156,18 +162,20 @@ const PANELS = [
 ];
 const panelNow = () => PANELS.find(x => x.id === tv.panel) || PANELS[0];
 
-// 8-bit full-range level → panel output [r, g, b] (0…1 signal) through the table on screen.
-function shade(words, level, pan = panelNow()) {
-  const row = (level * 1023 / 255) * 940 / 1023, r0 = Math.floor(row), f = row - r0, r1 = Math.min(N - 1, r0 + 1);
-  const v = [0, 1, 2].map(c => (words[c * N + r0] * (1 - f) + words[c * N + r1] * f) / MAXW);
+// 10-bit input code (or 8-bit level) → panel output [r, g, b] (0…1 signal) through the table on screen.
+function shadeCode(words, code, pan = panelNow()) {
+  const v = [0, 0, 0];
+  for (const { row, weight } of input.rowsForCode(code)) for (let c = 0; c < 3; c++) v[c] += words[c * N + row] * weight / MAXW;
   return pan.out(v);
 }
+const shade = (words, level, pan) => shadeCode(words, input.code8(Math.round(level)), pan);
 
+// bars: 8-bit levels from black (a) to white (b); ramp: from / to, as 8-bit levels, drawn in 10-bit codes.
 const PATTERNS = [
-  { id: 'black', name: 'Near-black steps (8-bit 0–24)', boost: 16, bars: () => Array.from({ length: 25 }, (_, i) => i) },
-  { id: 'grey', name: 'Greyscale 0–100 % (5 % steps)', boost: 1, bars: () => Array.from({ length: 21 }, (_, i) => i * 255 / 20) },
-  { id: 'ramp', name: 'Smooth ramp 0–100 %', boost: 1, ramp: [0, 255] },
-  { id: 'lowramp', name: 'Shadow ramp 0–12 %', boost: 16, ramp: [0, 30] },
+  { id: 'black', name: a => `Near-black steps (8-bit ${a}–${a + 24})`, boost: 16, bars: a => Array.from({ length: 25 }, (_, i) => a + i) },
+  { id: 'grey', name: () => 'Greyscale 0–100 % (5 % steps)', boost: 1, bars: (a, b) => Array.from({ length: 21 }, (_, i) => Math.round(a + (b - a) * i / 20)) },
+  { id: 'ramp', name: () => 'Smooth ramp 0–100 %', boost: 1, ramp: (a, b) => [a, b] },
+  { id: 'lowramp', name: () => 'Shadow ramp 0–12 %', boost: 16, ramp: (a, b) => [a, a + Math.round((b - a) * 0.12)] },
 ];
 
 // Mount the screen + controls into el. Redraws on every TV change.
@@ -175,7 +183,7 @@ function mount(el) {
   el.innerHTML = `
     <div class="row pr-ctl">
       <b title="Simulated: test pattern → the 1D LUT of the mode on screen → the panel">Practice TV</b>
-      <label>Pattern <select id="pr-pat">${PATTERNS.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></label>
+      <label>Pattern <select id="pr-pat">${PATTERNS.map(p => `<option value="${p.id}">${p.name(...ends())}</option>`).join('')}</select></label>
       <label title="Brightens the preview so you can see shadow steps on a normal monitor. It isn't on the &quot;TV&quot;">Boost <select id="pr-boost">${[1, 4, 16, 64].map(b => `<option value="${b}">${b}×</option>`).join('')}</select></label>
       <label title="Like pressing the remote's picture-mode button">Mode <select id="pr-mode">${MODES.map(m => `<option value="${m}">${L.pictureModeName(m)}</option>`).join('')}</select></label>
       <details class="menu" id="pr-more"><summary title="Panel, picture-mode reporting, reset">⚙ TV ▾</summary><div class="menu-body">
@@ -205,15 +213,17 @@ function mount(el) {
   const pattern = () => PATTERNS.find(x => x.id === $('pr-pat').value);
   const levelAt = e => {   // the 8-bit level under the pointer
     const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, p = pattern();
-    if (p.bars) { const lv = p.bars(); return Math.round(lv[Math.max(0, Math.min(lv.length - 1, Math.floor(x * lv.length)))]); }
-    return Math.round(p.ramp[0] + (p.ramp[1] - p.ramp[0]) * Math.max(0, Math.min(1, x)));
+    if (p.bars) { const lv = p.bars(...ends()); return lv[Math.max(0, Math.min(lv.length - 1, Math.floor(x * lv.length)))]; }
+    const [a, b] = p.ramp(...ends());
+    return Math.round(a + (b - a) * Math.max(0, Math.min(1, x)));
   };
   cv.addEventListener('click', e => { if (pickFn) pickFn(levelAt(e)); });
   cv.addEventListener('pointermove', e => {
     cv.style.cursor = pickFn ? 'pointer' : '';
     const l = levelAt(e);
-    cv.title = pickFn ? `${pattern().id === 'grey' ? `${Math.round(l / 2.55)} % · ` : ''}8-bit ${l}: click to pick it in the editor` : '';
+    cv.title = pickFn ? `${pattern().id === 'grey' ? `${pct(l)} % · ` : ''}8-bit ${l}: click to pick it in the editor` : '';
   });
+  const pct = l => { const [a, b] = ends(); return Math.round((l - a) / (b - a) * 100); };
   const toSig = (y, boost) => Math.min(1, Math.pow(Math.pow(y, 2.4) * boost, 1 / 2.4));
   function draw() {
     const g = cv.getContext('2d'), W = cv.width, H = cv.height, p = PATTERNS.find(x => x.id === $('pr-pat').value), boost = +$('pr-boost').value;
@@ -221,9 +231,9 @@ function mount(el) {
     const col = rgb => `rgb(${rgb.map(y => Math.round(255 * toSig(y, boost))).join(',')})`;
     g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
     if (p.bars) {
-      const levels = p.bars(), bw = W / levels.length;
+      const levels = p.bars(...ends()), bw = W / levels.length;
       levels.forEach((l, i) => {
-        const mk = markFn ? markFn(Math.round(l)) : 0;
+        const mk = markFn ? markFn(l) : 0;
         g.fillStyle = col(shade(words, l)); g.fillRect(Math.floor(i * bw), 0, Math.ceil(bw), H - 34);
         if (mk) {   // the editor's selection: solid for the picked level, dashed for levels on the picked rows
           const lw = mk === 2 ? 7 : 4;
@@ -231,13 +241,13 @@ function mount(el) {
           g.strokeRect(Math.floor(i * bw) + lw / 2 + 1, lw / 2 + 1, Math.ceil(bw) - lw - 2, H - 36 - lw); g.setLineDash([]);
         }
         g.fillStyle = mk === 2 ? '#4ea1ff' : '#888'; g.font = `${mk === 2 ? 'bold ' : ''}20px -apple-system, sans-serif`; g.textAlign = 'center';
-        g.fillText(p.id === 'grey' ? `${Math.round(l / 2.55)}` : String(l), i * bw + bw / 2, H - 10);
+        g.fillText(p.id === 'grey' ? `${pct(l)}` : String(l), i * bw + bw / 2, H - 10);
       });
     } else {
-      const [a, b] = p.ramp;
-      for (let x = 0; x < W; x++) { g.fillStyle = col(shade(words, a + (b - a) * x / (W - 1))); g.fillRect(x, 0, 1, H - 34); }
-      g.fillStyle = '#888'; g.font = '20px -apple-system, sans-serif'; g.textAlign = 'left'; g.fillText(`${Math.round(a / 2.55)} %`, 6, H - 10);
-      g.textAlign = 'right'; g.fillText(`${Math.round(b / 2.55)} %`, W - 6, H - 10);
+      const [a, b] = p.ramp(...ends()), ca = input.code8(a), cb = input.code8(b);
+      for (let x = 0; x < W; x++) { g.fillStyle = col(shadeCode(words, Math.round(ca + (cb - ca) * x / (W - 1)))); g.fillRect(x, 0, 1, H - 34); }
+      g.fillStyle = '#888'; g.font = '20px -apple-system, sans-serif'; g.textAlign = 'left'; g.fillText(`${pct(a)} %`, 6, H - 10);
+      g.textAlign = 'right'; g.fillText(`${pct(b)} %`, W - 6, H - 10);
       for (let l = Math.ceil(a); markFn && l <= b; l++) {   // the picked level: a marker under the ramp
         if (markFn(l) !== 2) continue;
         const x = (l - a) / (b - a) * (W - 1);
@@ -251,6 +261,7 @@ function mount(el) {
       g.fillText('Calibration start', W / 2, H * 0.43);
       g.font = '22px -apple-system, sans-serif'; g.fillText(L.pictureModeName(tv.cal || tv.mode), W / 2, H * 0.51);
     }
+    for (const o of $('pr-pat').options) { const t = PATTERNS.find(x => x.id === o.value).name(...ends()); if (o.textContent !== t) o.textContent = t; }
     $('pr-mode').value = tv.mode; $('pr-hide').checked = tv.hideMode; $('pr-panel').value = panelNow().id;
     $('pr-state').textContent = `calibration mode ${tv.cal ? `ON (${L.pictureModeName(tv.cal)})` : 'off'} · gamut ${tv.gamut === 'native' ? 'Native' : 'Auto'}`
       + (tv.cal && tv.cal !== tv.mode ? ` · ⚠ writes go to ${L.pictureModeName(tv.cal)}, which isn't on screen` : '');
@@ -262,5 +273,5 @@ function mount(el) {
   return () => listeners.delete(draw);
 }
 
-globalThis.LGPractice = { load, Socket, mount, reset, setMode, setPanel, onPick, setMark, get state() { return tv; }, MODES, PANELS, panel, shade };
+globalThis.LGPractice = { load, Socket, mount, reset, setMode, setPanel, onPick, setMark, setInput, get state() { return tv; }, MODES, PANELS, panel, shade, shadeCode };
 })();
