@@ -655,6 +655,7 @@
   const WB_GAMMA = Object.freeze({ low: 1.9, medium: 2.2, high1: 2.4, high2: 2.4 });
   const WB_TOE = [0, 15, 14, 14, 16, 18, 21, 22, 25, 29, 20, 17, 8];
   const WB_LOW = Object.freeze([102, 256, 614, 819]);
+  const WB_N_MIN = 96;   // smallest base gain taken as LG's (its own go down to 154); High can then take 25 off safely
   const halfUp = x => Math.floor(x + 0.5);
   const wbLevelRow = p => Math.min(halfUp(p * WB_TOP_ROW / 100), LUT_SIZE - 1);
 
@@ -691,9 +692,18 @@
       const curve = gammaCurve(gamma);
       const same = n.map((x, c) => { const g = gain192(x); return curve.reduce((s, v, r) => s + (scaleWord(v, g) === base[c * LUT_SIZE + r] ? 1 : 0), 0); });
       const least = Math.min(...same);
-      if (least > LUT_SIZE / 2 && (!best || least > best.least)) best = { gamma, n, least };
+      if (Math.min(...n) >= WB_N_MIN && least > LUT_SIZE / 2 && (!best || least > best.least)) best = { gamma, n, least };
     }
     return best ? { gamma: best.gamma, n: best.n } : { gamma: null, n: [192, 192, 192] };
+  }
+
+  // { gamma, temperatures } if the table is exactly the TV's own for a Gamma and Colour Temperature, else null.
+  function lgSource(base) {
+    const { gamma, n } = wbRef(base);
+    if (gamma === null) return null;
+    const temperatures = [];
+    for (let k = -50; k <= 50; k++) if (colourGains(k).every((x, c) => x === n[c])) temperatures.push(k);
+    return temperatures.length && wordsEqual(lgTable(gamma, temperatures[0]), base) ? { gamma, temperatures } : null;
   }
 
   const wbPoints = () => WB_LEVELS.map(level => ({ row: wbLevelRow(level), level, v: [0, 0, 0, 0] }));
@@ -707,7 +717,7 @@
     if (o.shape !== 'lg' && o.shape !== 'smooth') bad('shape');
     const ref = o.ref;
     if (!ref || !(ref.gamma === null || Object.hasOwn(WB_GAMMA, ref.gamma)) || !Array.isArray(ref.n) || ref.n.length !== 3
-      || !ref.n.every(x => Number.isFinite(x) && x > 0 && x <= 192)) bad('reference');
+      || !ref.n.every(x => Number.isFinite(x) && x >= WB_N_MIN && x <= 192)) bad('reference');
     if (!Array.isArray(o.points) || o.points.length < 1 || o.points.length > 200) bad('points');
     const points = o.points.map(p => {
       if (!p || !Number.isInteger(p.row) || p.row < 1 || p.row >= LUT_SIZE) bad('point row');
@@ -787,8 +797,7 @@
   // lastRow: { channels, first, last, rows, most } in words, or null.
   function wbCompose(base, wb, { locks = null, hold = base, lastRow = LUT_SIZE - 1 } = {}) {
     checkWords(base);
-    if (!wb || !wb.on) return { words: base.slice(), clipped: null, floored: null, moved: null, stuck: 0 };
-    const raw = wbRaw(base, wb), want = new Uint16Array(WORDS);
+    const raw = wb && wb.on ? wbRaw(base, wb) : base, want = new Uint16Array(WORDS);
     for (let i = 0; i < WORDS; i++) want[i] = locks && locks[i % LUT_SIZE] ? hold[i] : clampWord(raw[i]);
     const clampedTo = want.slice(), { words, stuck } = settle(want, base, { locks });
     const report = (a, b, only) => {
@@ -803,6 +812,50 @@
     };
     return { words, stuck, clipped: report(raw, clampedTo, i => raw[i] > SCALE), floored: report(raw, clampedTo, i => raw[i] < 0), moved: report(clampedTo, words) };
   }
+  // The other way: the base value that makes the layer give `v` at a row of channel c (before rounding and limits).
+  function wbUnder(base, wb) {
+    if (!wb || !wb.on) return (r, c, v) => v;
+    const raw = wbRaw(base, wb), g = wb.ref.n.map((n0, c) => (n0 + wb.high[c] / (2 * WB_UNIT)) / n0);
+    return (r, c, v) => base[c * LUT_SIZE + r] + (v - raw[c * LUT_SIZE + r]) / g[c];
+  }
+
+  // Points can be moved, added and removed; they stay in row order, at least one row apart. Each returns the new
+  // settings, or null if there's no room. A point keeps its level only while it sits where LG has it.
+  const levelAtRow = row => WB_LEVELS.find(l => wbLevelRow(l) === row) ?? null;
+  // A new point starts on the curve between its neighbours, so adding one changes next to nothing.
+  function wbAddPoint(wb, row) {
+    if (!Number.isInteger(row) || row < 1 || row >= LUT_SIZE || wb.points.some(p => p.row === row)) return null;
+    const out = wbCopy(wb), xs = [0, ...wb.points.map(p => p.row)];
+    const v = [0, 1, 2, 3].map(k => {
+      const ys = [0, ...wb.points.map(p => p.v[k])];
+      if (wb.shape === 'smooth') return Math.round(monotoneCubic(xs, ys)[row]);
+      const i = xs.findIndex(x => x > row);
+      return i < 0 ? ys[ys.length - 1] : Math.round(ys[i - 1] + (ys[i] - ys[i - 1]) * (row - xs[i - 1]) / (xs[i] - xs[i - 1]));
+    });
+    out.points.push({ row, level: levelAtRow(row), v });
+    out.points.sort((a, b) => a.row - b.row);
+    return out;
+  }
+  // The rows point i can move to: [first, last], between its neighbours.
+  const wbRoom = (wb, i) => [i ? wb.points[i - 1].row + 1 : 1, i + 1 < wb.points.length ? wb.points[i + 1].row - 1 : LUT_SIZE - 1];
+  function wbMovePoint(wb, i, row) {
+    const [a, b] = wbRoom(wb, i), out = wbCopy(wb), r = Math.max(a, Math.min(b, Math.round(row)));
+    out.points[i].row = r; out.points[i].level = levelAtRow(r);
+    return out;
+  }
+  function wbRemovePoint(wb, i) {
+    if (wb.points.length < 2) return null;
+    const out = wbCopy(wb);
+    out.points.splice(i, 1);
+    return out;
+  }
+  // LG's 22 points again, at rowOf(level) (default LG's own rows), keeping the values of points still at a level.
+  function wbPlacePoints(wb, rowOf = wbLevelRow) {
+    const out = wbCopy(wb);
+    out.points = wbPoints().map(p => ({ ...p, row: rowOf(p.level), v: (wb.points.find(q => q.level === p.level) || p).v.slice() }));
+    return out.points.every((p, i) => Number.isInteger(p.row) && p.row > (i ? out.points[i - 1].row : 0) && p.row < LUT_SIZE) ? out : null;
+  }
+
   // How much of point i's value each row gets, 0…1.
   function wbInfluence(wb, i) {
     const xs = [0, ...wb.points.map(p => p.row)], ys = xs.map((_, j) => (j === i + 1 ? 1 : 0));
@@ -1020,8 +1073,9 @@
     },
     wb: {
       UNIT: WB_UNIT, MAX: WB_MAX, WORD: WB_WORD, LEVELS: WB_LEVELS, LOW_ROWS: WB_LOW, GAMMA: WB_GAMMA,
-      levelRow: wbLevelRow, colourGains, lgTable, ref: wbRef, create: wbNew, copy: wbCopy, check: wbCheck,
-      isZero: wbZero, isStandard: wbStandard, isLG: wbIsLG, pointWords: wbPointWords, raw: wbRaw, compose: wbCompose, influence: wbInfluence,
+      levelRow: wbLevelRow, colourGains, lgTable, lgSource, ref: wbRef, create: wbNew, copy: wbCopy, check: wbCheck,
+      isZero: wbZero, isStandard: wbStandard, isLG: wbIsLG, pointWords: wbPointWords, raw: wbRaw, compose: wbCompose, under: wbUnder, influence: wbInfluence,
+      addPoint: wbAddPoint, movePoint: wbMovePoint, removePoint: wbRemovePoint, placePoints: wbPlacePoints, room: wbRoom,
     },
     History,
   };

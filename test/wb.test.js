@@ -134,6 +134,61 @@ test('which settings LG\'s menu could copy', () => {
   const moved = W.create(W.lgTable()); moved.points[4].row++; assert.ok(!W.isLG(moved));
 });
 
+test('points: add on the curve, move between the neighbours, remove, put back', () => {
+  const base = unity();
+  for (const shape of ['lg', 'smooth']) {
+    const wb = W.create(base, shape);
+    pointAt(wb, 5).v = [5 * U, 0, -2 * U, 0]; pointAt(wb, 7.5).v = [9 * U, 0, 0, U];
+    const more = W.addPoint(wb, 60);
+    assert.deepStrictEqual([more.points.length, more.points[2].row, more.points[2].level], [23, 60, null]);
+    const a = words(base, wb), b = words(base, more);
+    assert.ok(a.every((v, i) => Math.abs(v - b[i]) <= (shape === 'lg' ? 2 : 40)), shape);
+    assert.ok(E.wordsEqual(words(base, W.removePoint(more, 2)), a));
+    assert.strictEqual(wb.points.length, 22);   // the original is untouched
+  }
+  const wb = W.create(base);
+  assert.strictEqual(W.addPoint(wb, 47), null);
+  assert.strictEqual(W.addPoint(wb, 0), null);
+  assert.deepStrictEqual(W.room(wb, 1), [25, 70]);
+  assert.deepStrictEqual([W.movePoint(wb, 1, 5).points[1], W.movePoint(wb, 1, 500).points[1].row, W.movePoint(wb, 1, 47).points[1].level], [{ row: 25, level: null, v: [0, 0, 0, 0] }, 70, 5]);
+  pointAt(wb, 50).v = [1, 2, 3, 4];
+  const other = W.placePoints(W.addPoint(wb, 60), l => Math.round(l * 10.23));   // another input signal
+  assert.deepStrictEqual([other.points.length, pointAt(other, 50)], [22, { row: 512, level: 50, v: [1, 2, 3, 4] }]);
+  assert.ok(!W.isStandard(other) && W.isStandard(W.placePoints(other)));
+  assert.strictEqual(W.placePoints(wb, () => 9), null);
+  W.check(other);
+});
+
+test('a value set through the layer lands within a word', () => {
+  const base = W.lgTable(), wb = W.create(base);
+  wb.high = [-20 * U, 4 * U, 0]; wb.low = [0, 3 * U, 0]; pointAt(wb, 50).v = [0, 7 * U, 0, -3 * U];
+  const under = W.under(base, wb), now = words(base, wb);
+  for (const r of [60, 300, 471, 700]) for (let c = 0; c < 3; c++) {
+    const want = at(now, c, r) + 11, b2 = base.slice();
+    b2[c * N + r] = Math.round(under(r, c, want));
+    assert.ok(Math.abs(W.raw(b2, wb)[c * N + r] - want) <= 1, `${c} ${r}`);
+  }
+  assert.strictEqual(W.under(base, { ...wb, on: false })(5, 0, 77), 77);
+});
+
+test('LG\'s own tables are named; anything else is not', () => {
+  assert.deepStrictEqual(W.lgSource(W.lgTable('high2', -50)), { gamma: 'high2', temperatures: [-50] });
+  for (let k = -50; k <= 50; k += 7) assert.ok(W.lgSource(W.lgTable('medium', k)).temperatures.includes(k));
+  assert.strictEqual(W.lgSource(E.nudge(W.lgTable(), { lo: 40, amount: 1 }).words), null);
+  assert.strictEqual(W.lgSource(unity()), null);
+});
+
+test('bypass also leaves locked rows alone', () => {
+  const base = unity(), wb = W.create(base), locks = new Uint8Array(N);
+  pointAt(wb, 50).v = [0, 0, 0, 2 * U];
+  const on = words(base, wb);
+  locks[471] = 1;
+  const off = W.compose(base, { ...wb, on: false }, { locks, hold: on }).words;
+  assert.strictEqual(at(off, 0, 471), at(on, 0, 471));
+  assert.ok(falls(off) === 0 && at(off, 0, 440) === at(base, 0, 440));
+  assert.ok(E.wordsEqual(W.compose(base, wb, { locks, hold: off }).words, on));
+});
+
 test('history keeps the layer through amend, save and load; older sessions have none', () => {
   const h = new L.History(), base = W.lgTable(), wb = W.create(base);
   h.add(base, { kind: 'load' });
