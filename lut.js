@@ -570,11 +570,11 @@
   //   video   10-bit video range, read code by code: row = (4399 · (code − 64) + 2048) >> 12 for codes 64…940. Each
   //           code reads one whole row. White (940) is row 941 and codes above it clip there. 4399/4096 is about
   //           1.074, so 65 rows on the way up are read by no code.
-  //   full    full-range RGB, about 0.92 · code with white on about row 941. Not mapped code by code: the exact
-  //           rounding is unknown, so a code is shown on the two rows around it, weighted by distance.
+  //   full    full-range RGB, about 0.92 · code with white on about row 941: the nearest whole row (the TV doesn't blend
+  //           rows). Not read code by code, so a code near a half could be one row off (approx).
   //   direct  full-range RGB at Contrast 100: row = code.
-  // A mapping with mult / add / shift is exact (whole rows); without them it is the line
-  // row = (code − blackCode) · whiteRow / (whiteCode − blackCode), clamped to the table.
+  // Every mapping gives one whole row per code. With mult / add / shift it is the measured formula (exact); without
+  // them it is the line (code − blackCode) · whiteRow / (whiteCode − blackCode), rounded and clamped to the table.
   const MAPPINGS = Object.freeze({
     full: Object.freeze({ blackCode: 0, whiteCode: 1023, whiteRow: 941 }),
     video: Object.freeze({ blackCode: 64, whiteCode: 940, whiteRow: 941, mult: 4399, add: 2048, shift: 12 }),
@@ -582,14 +582,14 @@
   });
   function rowMapping({ blackCode = 0, whiteCode = 1023, whiteRow = 941, mult = null, add = 0, shift = 0 } = {}) {
     if (!(whiteCode > blackCode && whiteRow > 0 && whiteRow <= LUT_SIZE - 1)) throw new Error('mapping needs black code < white code and a white row in 1…1023');
-    const exact = mult !== null, k = whiteRow / (whiteCode - blackCode), top = LUT_SIZE - 1;
+    const exact = mult !== null, k = whiteRow / (whiteCode - blackCode), approx = !exact && k !== 1, top = LUT_SIZE - 1;
     const rowOfCode = exact
       ? c => (mult * (Math.min(Math.max(Math.round(c), blackCode), whiteCode) - blackCode) + add) >> shift
-      : c => Math.min(Math.max((c - blackCode) * k, 0), top);
+      : c => Math.min(Math.max(Math.round((c - blackCode) * k), 0), top);
     if (exact && rowOfCode(whiteCode) !== whiteRow) throw new Error('the exact mapping does not put white on its white row');
     // 8-bit level → 10-bit code: bit replication when white is 1023 (255 → 1023), ×4 otherwise (235 → 940).
     const code8 = l => (whiteCode >= 1020 ? (l << 2) | (l >> 6) : l * 4);
-    const lastRow = Math.min(top, Math.ceil(rowOfCode(1023) - 1e-9));
+    const lastRow = rowOfCode(1023);
     // The levels that differ from each other: black up to where the input clips.
     const levelRange = (bits = 8) => {
       if (bits !== 8) return [blackCode, exact ? whiteCode : 1023];
@@ -598,22 +598,18 @@
       if (exact) while (hi > lo && code8(hi) > whiteCode) hi--;
       return [lo, hi];
     };
-    const rowsForCode = c => {
-      const x = rowOfCode(c), i = Math.floor(x + 1e-9), f = x - i;
-      return f < 1e-9 || i >= top ? [{ row: Math.min(i, top), weight: 1 }] : [{ row: i, weight: 1 - f }, { row: i + 1, weight: f }];
-    };
-    // Codes (10-bit) and 8-bit levels whose read touches each row, with the share that row gets. An exact mapping
-    // lists only black…white (codes outside clip onto the end rows); a line lists every code, clamped ones too.
+    // Codes (10-bit) and 8-bit levels that read each row. An exact mapping lists only black…white (codes outside clip
+    // onto the end rows); a line lists every code, clamped ones too.
     const byCode = Array.from({ length: LUT_SIZE }, () => []), byLevel = Array.from({ length: LUT_SIZE }, () => []);
     const [c0, c1] = exact ? levelRange(10) : [0, 1023], [l0, l1] = exact ? levelRange(8) : [0, 255];
-    for (let c = c0; c <= c1; c++) for (const { row, weight } of rowsForCode(c)) byCode[row].push({ code: c, weight });
-    for (let l = l0; l <= l1; l++) for (const { row, weight } of rowsForCode(code8(l))) byLevel[row].push({ level: l, code: code8(l), weight });
+    for (let c = c0; c <= c1; c++) byCode[rowOfCode(c)].push(c);
+    for (let l = l0; l <= l1; l++) byLevel[rowOfCode(code8(l))].push(l);
     const codesForRow = r => byCode[r] || [], levelsForRow = r => byLevel[r] || [];
     // Rows between black and white that no 10-bit code lands on. Only an exact mapping can say; a line returns none.
     const unread = [];
     if (exact) for (let r = 0; r <= lastRow; r++) if (!byCode[r].length) unread.push(r);
     const unreadSet = new Set(unread), isUnread = r => unreadSet.has(r);
-    return { blackCode, whiteCode, whiteRow, k, exact, mult, add, shift, rowOfCode, code8, lastRow, levelRange, rowsForCode, codesForRow, levelsForRow, unread, isUnread };
+    return { blackCode, whiteCode, whiteRow, k, exact, approx, mult, add, shift, rowOfCode, code8, lastRow, levelRange, codesForRow, levelsForRow, unread, isUnread };
   }
 
   // Output step between consecutive input levels (8-bit levels or 10-bit codes) from..to: what the panel gets at each

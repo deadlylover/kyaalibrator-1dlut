@@ -164,9 +164,8 @@ const panelNow = () => PANELS.find(x => x.id === tv.panel) || PANELS[0];
 
 // 10-bit input code (or 8-bit level) → panel output [r, g, b] (0…1 signal) through the table on screen.
 function shadeCode(words, code, pan = panelNow()) {
-  const v = [0, 0, 0];
-  for (const { row, weight } of input.rowsForCode(code)) for (let c = 0; c < 3; c++) v[c] += words[c * N + row] * weight / MAXW;
-  return pan.out(v);
+  const row = input.rowOfCode(code);
+  return pan.out([0, 1, 2].map(c => words[c * N + row] / MAXW));
 }
 const shade = (words, level, pan) => shadeCode(words, input.code8(Math.round(level)), pan);
 
