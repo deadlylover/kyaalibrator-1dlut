@@ -14,6 +14,8 @@
 //   targets.*          bt1886, blendedShadowTarget (soft-2's BT.1886 → power blend)
 //   edit.*             row editor core on the TV's words (Uint16Array 3072): nudge / paint / line / revert with
 //                      feathering and local monotone repair, analyze (step flags), input-code → row guide
+//   wb.*               white balance layer over a base table: LG's 2-point / 22-point rules (measured) or a smooth
+//                      shape, compose (clamp, non-decreasing, locks), LG's own table from Gamma + Colour Temperature
 //   History            edit history tree + timeline events, serialize / deserialize, compact
 (function (root) {
   const LUT_SIZE = 1024;
@@ -629,11 +631,195 @@
     return out;
   }
 
+  // ---- White balance layer ----
+  // LG's 2-point and 22-point white balance as a layer over an untouched base table, with finer steps and movable
+  // points. The rules are LG's, measured on one C4 (Filmmaker, SDR, Contrast 85 / Black Level 50), where the menu is
+  // baked into the 1D table:
+  //   Gamma        base = round(32767 · (row/1023)^(power/2.2)), power 1.9 / 2.2 / 2.4; BT.1886 is 2.4 plus TOE
+  //   Colour Temp  a gain of n/192 per channel, n in halves
+  //   2-point High n + clicks/2
+  //   2-point Low  32 words a click: 0 at row 102, full from 256 to 614, 0 again at 819
+  //   22-point     straight lines between the points; 112/3 words a click to 30, then 24, then 32 past 50 (a colour
+  //                slider plus Luminance), times n/192. A level's point is at row round(942 · level)
+  // Settings { v, shape, on, ref: { gamma, n }, high, low, points: [{ row, level, v: [R, G, B, Luminance] }] }.
+  // Slider values are whole units of 1/1120 click, so any run of steps that adds up to zero is exactly zero:
+  // 0.1 click = 112 units and one word of a point = 30.
+  //   shape 'lg'      rounds where the TV rounds, so whole clicks on LG's 22 points give LG's table word for word
+  //   shape 'smooth'  a monotone cubic through the points (no overshoot), even clicks, rounded once at the end
+  // ref says how the base was made, read off it when the layer starts: LG's gamma curve and n per channel, or
+  // gamma null and n 192 for a table LG didn't make (a calibrated one, unity), where a click is worth the same words
+  // in every channel.
+  const WB_UNIT = 1120, WB_MAX = 50 * WB_UNIT, WB_TOP_ROW = 942;
+  const WB_WORD = Object.freeze({ point: 30, low: 35, high: 14 });   // units for one word (High: about one, at white)
+  const WB_LEVELS = Object.freeze([2.5, 5, 7.5, ...Array.from({ length: 19 }, (_, i) => 10 + 5 * i)]);
+  const WB_GAMMA = Object.freeze({ low: 1.9, medium: 2.2, high1: 2.4, high2: 2.4 });
+  const WB_TOE = [0, 15, 14, 14, 16, 18, 21, 22, 25, 29, 20, 17, 8];
+  const WB_LOW = Object.freeze([102, 256, 614, 819]);
+  const halfUp = x => Math.floor(x + 0.5);
+  const wbLevelRow = p => Math.min(halfUp(p * WB_TOP_ROW / 100), LUT_SIZE - 1);
+
+  const gammaCurves = {};
+  function gammaCurve(gamma) {
+    if (!Object.hasOwn(WB_GAMMA, gamma)) throw new Error(`unknown gamma ${gamma}`);
+    return gammaCurves[gamma] ??= Array.from({ length: LUT_SIZE }, (_, i) =>
+      halfUp(SCALE * (i / (LUT_SIZE - 1)) ** (WB_GAMMA[gamma] / 2.2)) + (gamma === 'high2' && i < WB_TOE.length ? WB_TOE[i] : 0));
+  }
+  // n for R, G, B at a Colour Temperature from −50 (Warm 50) to 50 (Cool 50).
+  function colourGains(k) {
+    if (!Number.isInteger(k) || k < -50 || k > 50) throw new Error('Colour Temperature is a whole number from −50 to 50');
+    let h;
+    if (k <= 0) {
+      const warm = k + 50, shift = Math.ceil(Math.min(warm, 30) / 6) + Math.ceil(Math.max(warm - 30, 0) / 10);
+      h = [384, 360 + shift, 308 + warm + shift];
+    } else h = [384 - Math.ceil(k / 10), 367 + Math.ceil(k / 25), 365 + Math.ceil(19 * k / 50)];
+    return h.map(x => x / 2);
+  }
+  // word · n/192 the TV's way: the gain goes through a single-precision percentage, which only decides exact halves.
+  const gain192 = n => Math.fround(Math.fround(n / 192 * 100) / 100);
+  const scaleWord = (w, g) => halfUp(Math.fround(w * g));
+  // The table the TV makes from Gamma and Colour Temperature with white balance at zero.
+  function lgTable(gamma = 'high2', temperature = -50) {
+    const w = new Uint16Array(WORDS), curve = gammaCurve(gamma);
+    colourGains(temperature).forEach((n, c) => { const g = gain192(n); curve.forEach((v, r) => { w[c * LUT_SIZE + r] = clampWord(scaleWord(v, g)); }); });
+    return w;
+  }
+  // How a table was made: LG's gamma and gains if more than half of every channel's rows are exactly that curve.
+  function wbRef(base) {
+    const n = [0, 1, 2].map(c => halfUp(base[c * LUT_SIZE + LUT_SIZE - 1] / SCALE * 384) / 2);
+    let best = null;
+    for (const gamma of Object.keys(WB_GAMMA)) {
+      const curve = gammaCurve(gamma);
+      const same = n.map((x, c) => { const g = gain192(x); return curve.reduce((s, v, r) => s + (scaleWord(v, g) === base[c * LUT_SIZE + r] ? 1 : 0), 0); });
+      const least = Math.min(...same);
+      if (least > LUT_SIZE / 2 && (!best || least > best.least)) best = { gamma, n, least };
+    }
+    return best ? { gamma: best.gamma, n: best.n } : { gamma: null, n: [192, 192, 192] };
+  }
+
+  const wbPoints = () => WB_LEVELS.map(level => ({ row: wbLevelRow(level), level, v: [0, 0, 0, 0] }));
+  const wbNew = (base, shape = 'lg') => ({ v: 1, shape, on: true, ref: wbRef(base), high: [0, 0, 0], low: [0, 0, 0], points: wbPoints() });
+  const wbCopy = wb => JSON.parse(JSON.stringify(wb));
+  // A checked copy of settings from a file or storage; throws if they can't be used.
+  function wbCheck(o) {
+    const bad = what => { throw new Error(`white balance settings: bad ${what}`); };
+    const nums = (a, n, what) => (Array.isArray(a) && a.length === n && a.every(x => Number.isInteger(x) && Math.abs(x) <= WB_MAX) ? a.slice() : bad(what));
+    if (!o || o.v !== 1) bad('version');
+    if (o.shape !== 'lg' && o.shape !== 'smooth') bad('shape');
+    const ref = o.ref;
+    if (!ref || !(ref.gamma === null || Object.hasOwn(WB_GAMMA, ref.gamma)) || !Array.isArray(ref.n) || ref.n.length !== 3
+      || !ref.n.every(x => Number.isFinite(x) && x > 0 && x <= 192)) bad('reference');
+    if (!Array.isArray(o.points) || o.points.length < 1 || o.points.length > 200) bad('points');
+    const points = o.points.map(p => {
+      if (!p || !Number.isInteger(p.row) || p.row < 1 || p.row >= LUT_SIZE) bad('point row');
+      return { row: p.row, level: WB_LEVELS.includes(p.level) ? p.level : null, v: nums(p.v, 4, 'point') };
+    });
+    points.forEach((p, i) => { if (i && p.row <= points[i - 1].row) bad('point order'); });
+    return { v: 1, shape: o.shape, on: o.on !== false, ref: { gamma: ref.gamma, n: ref.n.slice() }, high: nums(o.high, 3, 'High'), low: nums(o.low, 3, 'Low'), points };
+  }
+  const wbZero = wb => [...wb.high, ...wb.low, ...wb.points.flatMap(p => p.v)].every(x => !x);
+  const wbStandard = wb => wb.points.length === WB_LEVELS.length && wb.points.every((p, i) => p.row === wbLevelRow(WB_LEVELS[i]));
+  // True when LG's own menu can be set to exactly this: LG's shape and points, whole clicks, on a table LG made.
+  const wbIsLG = wb => wb.shape === 'lg' && wb.ref.gamma !== null && wbStandard(wb)
+    && [...wb.high, ...wb.low, ...wb.points.flatMap(p => p.v)].every(x => x % WB_UNIT === 0);
+
+  // A point's value in words before the channel's gain. LG: a raise rounds and a cut drops the fraction.
+  function wbPointWords(u, shape = 'lg') {
+    if (shape === 'smooth') return u / WB_WORD.point;
+    const a = Math.abs(u), w = a <= 30 * WB_UNIT ? a / 30 : a <= WB_MAX ? 1120 + (a - 30 * WB_UNIT) * 3 / 140 : 1600 + (a - WB_MAX) / 35;
+    return u >= 0 ? halfUp(w) : -Math.floor(w);
+  }
+  // Straight lines between whole-word knots; the step from the left knot is cut toward zero. Flat after the last.
+  function wholeLine(xs, ys) {
+    const out = new Float64Array(LUT_SIZE).fill(ys[ys.length - 1]);
+    for (let i = 1; i < xs.length; i++) {
+      const a = xs[i - 1], b = xs[i], d = ys[i] - ys[i - 1];
+      for (let r = a; r < b; r++) out[r] = ys[i - 1] + Math.trunc(d * (r - a) / (b - a));
+    }
+    return out;
+  }
+  // Monotone cubic through the knots (Fritsch–Carlson): never goes past a point, flat at peaks. Flat outside.
+  function monotoneCubic(xs, ys) {
+    const n = xs.length, h = [], d = [], m = new Array(n).fill(0), out = new Float64Array(LUT_SIZE);
+    for (let i = 0; i + 1 < n; i++) { h.push(xs[i + 1] - xs[i]); d.push((ys[i + 1] - ys[i]) / h[i]); }
+    for (let i = 1; i + 1 < n; i++) {
+      if (d[i - 1] * d[i] > 0) { const a = 2 * h[i] + h[i - 1], b = h[i] + 2 * h[i - 1]; m[i] = (a + b) / (a / d[i - 1] + b / d[i]); }
+    }
+    let i = 0;
+    for (let r = 0; r < LUT_SIZE; r++) {
+      if (r <= xs[0]) { out[r] = ys[0]; continue; }
+      if (r >= xs[n - 1]) { out[r] = ys[n - 1]; continue; }
+      while (r > xs[i + 1]) i++;
+      const t = (r - xs[i]) / h[i], t2 = t * t, t3 = t2 * t;
+      out[r] = ys[i] * (2 * t3 - 3 * t2 + 1) + h[i] * m[i] * (t3 - 2 * t2 + t) + ys[i + 1] * (3 * t2 - 2 * t3) + h[i] * m[i + 1] * (t3 - t2);
+    }
+    return out;
+  }
+  function wbLowWords(u, r) {
+    const [a, b, c, d] = WB_LOW;
+    if (!u || r <= a || r >= d) return 0;
+    const num = r < b ? r - a : r > c ? d - r : 1, den = (r < b ? b - a : r > c ? d - c : 1) * WB_WORD.low;
+    return Math.floor((2 * u * num + den) / (2 * den));
+  }
+  // What the layer makes of the base, as whole numbers that may lie outside 0…32767.
+  function wbRaw(base, wb) {
+    const out = new Int32Array(WORDS), xs = [0, ...wb.points.map(p => p.row)], curve = wb.ref.gamma === null ? null : gammaCurve(wb.ref.gamma);
+    for (let c = 0; c < 3; c++) {
+      const o = c * LUT_SIZE, n0 = wb.ref.n[c], n = n0 + wb.high[c] / (2 * WB_UNIT);
+      if (wb.shape === 'lg') {
+        const ys = [0, ...wb.points.map(p => { const w = wbPointWords(p.v[c] + p.v[3]), s = halfUp(Math.abs(w) * n / 192); return w < 0 ? -s : s; })];
+        const line = wholeLine(xs, ys), g0 = gain192(n0), g = gain192(n);
+        for (let r = 0; r < LUT_SIZE; r++) {
+          const v = base[o + r];
+          const s = n === n0 ? v : curve && scaleWord(curve[r], g0) === v ? scaleWord(curve[r], g) : halfUp(v * n / n0);
+          out[o + r] = s + line[r] + wbLowWords(wb.low[c], r);
+        }
+      } else {
+        const line = monotoneCubic(xs, [0, ...wb.points.map(p => wbPointWords(p.v[c], 'smooth') + wbPointWords(p.v[3], 'smooth') * n / 192)]);
+        const full = wb.low[c] / WB_WORD.low, low = monotoneCubic([...WB_LOW], [0, full, full, 0]);
+        for (let r = 0; r < LUT_SIZE; r++) out[o + r] = halfUp((n === n0 ? base[o + r] : base[o + r] * n / n0) + line[r] + low[r]);
+      }
+    }
+    return out;
+  }
+  // base + layer → a valid table: clamped, no channel falling where the base didn't, locked rows as in `hold` (the
+  // table they were locked in). Always worked out from the base, so a slider moved up and back gives the same words.
+  // clipped (over full), floored (below 0) and moved (by the non-decreasing rule) say what the limits did, up to
+  // lastRow: { channels, first, last, rows, most } in words, or null.
+  function wbCompose(base, wb, { locks = null, hold = base, lastRow = LUT_SIZE - 1 } = {}) {
+    checkWords(base);
+    if (!wb || !wb.on) return { words: base.slice(), clipped: null, floored: null, moved: null, stuck: 0 };
+    const raw = wbRaw(base, wb), want = new Uint16Array(WORDS);
+    for (let i = 0; i < WORDS; i++) want[i] = locks && locks[i % LUT_SIZE] ? hold[i] : clampWord(raw[i]);
+    const clampedTo = want.slice(), { words, stuck } = settle(want, base, { locks });
+    const report = (a, b, only) => {
+      const rows = new Set(), out = { channels: [false, false, false], first: 0, last: 0, rows: 0, most: 0 };
+      for (let c = 0; c < 3; c++) for (let r = 0; r <= lastRow; r++) {
+        const d = Math.abs(a[c * LUT_SIZE + r] - b[c * LUT_SIZE + r]);
+        if (!d || (locks && locks[r]) || (only && !only(c * LUT_SIZE + r))) continue;
+        rows.add(r); out.channels[c] = true; out.most = Math.max(out.most, d);
+      }
+      if (!rows.size) return null;
+      return { ...out, rows: rows.size, first: Math.min(...rows), last: Math.max(...rows) };
+    };
+    return { words, stuck, clipped: report(raw, clampedTo, i => raw[i] > SCALE), floored: report(raw, clampedTo, i => raw[i] < 0), moved: report(clampedTo, words) };
+  }
+  // How much of point i's value each row gets, 0…1.
+  function wbInfluence(wb, i) {
+    const xs = [0, ...wb.points.map(p => p.row)], ys = xs.map((_, j) => (j === i + 1 ? 1 : 0));
+    if (wb.shape === 'smooth') return monotoneCubic(xs, ys);
+    const w = new Float64Array(LUT_SIZE), p = xs[i + 1], a = xs[i], b = xs[i + 2] ?? null;
+    for (let r = 0; r < LUT_SIZE; r++) w[r] = r <= a ? 0 : r <= p ? (r - a) / (p - a) : b === null ? 1 : r < b ? (b - r) / (b - p) : 0;
+    return w;
+  }
+
   // ---- Edit history ----
   // A tree of table states (nothing is lost: an edit after an undo starts a branch) plus a chronological event list
   // for the timeline: { type: 'node' } when a state is made, 'upload' (state sent to the TV, with its backup),
   // 'read' (a TV read that matched a known state). Nodes keep their words in memory; serialize() writes roots and
-  // every 32nd generation whole (base64) and the rest as runs of changed words against the parent.
+  // every 32nd generation whole (base64) and the rest as runs of changed words against the parent (or whole too when
+  // that is shorter). A state with a white balance layer also has layer = { base, wb }: the table under it and its
+  // settings; words is still the finished table. States without one, and older files, have layer null.
+  const copyLayer = l => (l ? { base: checkWords(l.base).slice(), wb: wbCheck(l.wb) } : null);
   function diffRuns(a, b) {
     const runs = [];
     for (let i = 0; i < a.length; i++) {
@@ -667,10 +853,10 @@
     children(id) { return [...this.nodes.values()].filter(n => n.parent === id); }
 
     // A new state, child of `parent` (null: a root, e.g. a load). select: make it the current state.
-    add(words, { parent = this.current, kind = 'edit', label = '', meta = null, at = Date.now(), select = true } = {}) {
+    add(words, { parent = this.current, kind = 'edit', label = '', meta = null, layer = null, at = Date.now(), select = true } = {}) {
       checkWords(words);
       if (parent !== null && !this.nodes.has(parent)) throw new Error(`no history state ${parent}`);
-      const node = { id: this.nextId++, parent, kind, label, at, words: words.slice(), name: null, meta, lastChild: null };
+      const node = { id: this.nextId++, parent, kind, label, at, words: words.slice(), layer: copyLayer(layer), name: null, meta, lastChild: null };
       this.nodes.set(node.id, node);
       this.events.push({ type: 'node', id: node.id, at });
       if (select) {
@@ -689,11 +875,11 @@
       return !this.events.some(e => e.type !== 'node' && (e.backup === id || (e.id === id && !(e === last && isLiveOk(e)))));
     }
     lastRecord() { for (let i = this.events.length - 1; i >= 0; i--) if (this.events[i].type !== 'node') return this.events[i]; return null; }
-    amend(words, label) {
+    amend(words, label, layer = null) {
       if (!this.canAmend()) throw new Error('this state can no longer change');
       checkWords(words);
       const n = this.head;
-      n.words = words.slice();
+      n.words = words.slice(); n.layer = copyLayer(layer);
       if (label !== undefined) n.label = label;
       return n;
     }
@@ -776,7 +962,13 @@
         if (n.name) out.name = n.name;
         if (n.meta) out.meta = n.meta;
         if (n.lastChild !== null) out.lastChild = n.lastChild;
-        if (whole) out.w = wordsToBase64(n.words); else out.d = diffRuns(p.words, n.words);
+        const runs = whole ? null : diffRuns(p.words, n.words);
+        if (whole || JSON.stringify(runs).length > 8200) { out.w = wordsToBase64(n.words); depth.set(n.id, 0); } else out.d = runs;
+        if (n.layer) {   // the base is usually the parent's table or the parent's own base
+          const b = n.layer.base;
+          out.wb = n.layer.wb;
+          out.base = p && p.layer && wordsEqual(p.layer.base, b) ? 'base' : p && wordsEqual(p.words, b) ? 'words' : wordsToBase64(b);
+        }
         nodes.push(out);
       }
       return { format: 'lgweblut-history', version: 1, nextId: this.nextId, current: this.current, nodes, events: this.events.map(e => ({ ...e })) };
@@ -790,8 +982,15 @@
         if (s.parent !== null && !p) throw new Error(`history state ${s.id} has no parent ${s.parent}`);
         const words = typeof s.w === 'string' ? wordsFromBase64(s.w) : p && Array.isArray(s.d) ? applyRuns(p.words, s.d) : null;
         if (!words) throw new Error(`history state ${s.id} has no table`);
+        let layer = null;
+        if (s.wb) {   // a layer that can't be read is dropped; the finished table stays
+          try {
+            const base = s.base === 'base' ? p && p.layer && p.layer.base : s.base === 'words' ? p && p.words : wordsFromBase64(s.base);
+            if (base) layer = copyLayer({ base, wb: s.wb });
+          } catch { layer = null; }
+        }
         h.nodes.set(s.id, { id: s.id, parent: s.parent, kind: String(s.kind || 'edit'), label: String(s.label || ''), at: Number(s.at) || 0,
-                            words, name: s.name ? String(s.name) : null, meta: s.meta || null, lastChild: Number.isInteger(s.lastChild) ? s.lastChild : null });
+                            words, layer, name: s.name ? String(s.name) : null, meta: s.meta || null, lastChild: Number.isInteger(s.lastChild) ? s.lastChild : null });
       }
       for (const n of h.nodes.values()) if (n.lastChild !== null && !h.nodes.has(n.lastChild)) n.lastChild = null;
       h.events = (Array.isArray(obj.events) ? obj.events : []).filter(e => e && typeof e.type === 'string' && h.nodes.has(e.id));
@@ -818,6 +1017,11 @@
       identityWord, unityWords, wordsFromRows, rowsFromWords, wordsFromBase64, wordsToBase64, checkWords,
       wordsEqual, wordsHash, wordAt, driveAt, editWeights, settle, nudge, paint, line, revert,
       analyze, diffSummary, rowMapping, levelSteps, diffRuns, applyRuns,
+    },
+    wb: {
+      UNIT: WB_UNIT, MAX: WB_MAX, WORD: WB_WORD, LEVELS: WB_LEVELS, LOW_ROWS: WB_LOW, GAMMA: WB_GAMMA,
+      levelRow: wbLevelRow, colourGains, lgTable, ref: wbRef, create: wbNew, copy: wbCopy, check: wbCheck,
+      isZero: wbZero, isStandard: wbStandard, isLG: wbIsLG, pointWords: wbPointWords, raw: wbRaw, compose: wbCompose, influence: wbInfluence,
     },
     History,
   };
