@@ -292,6 +292,7 @@ const CSS = `
 #editor .ed-work { display: grid; grid-template-columns: minmax(0, 1fr) 584px; gap: 12px; align-items: start; margin-top: 4px; }
 #editor .ed-left { min-width: 0; }
 #editor .ed-right { position: sticky; top: 8px; display: flex; flex-direction: column; gap: 10px; max-height: calc(100vh - 16px); overflow: auto; min-width: 0; }
+#editor .ed-right > * { flex-shrink: 0; }   /* the column scrolls; without this the Rows | White balance switch shrinks to nothing */
 #editor .ed-side .ed-tablewrap { margin-top: 6px; }
 @media (max-width: 1180px) { #editor .ed-work { grid-template-columns: 1fr; } #editor .ed-right { position: static; max-height: none; } }
 #editor .ed-panel { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; min-width: 0; }
