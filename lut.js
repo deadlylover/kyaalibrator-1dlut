@@ -15,7 +15,8 @@
 //   edit.*             row editor core on the TV's words (Uint16Array 3072): nudge / paint / line / revert with
 //                      feathering and local monotone repair, analyze (step flags), input-code → row guide
 //   wb.*               white balance layer over a base table: LG's 2-point / 22-point rules (measured) or a smooth
-//                      shape, our own 220 points (one per 8-bit video level), compose (clamp, non-decreasing, locks), LG's own table from Gamma + Colour Temperature
+//                      shape, our own 220 points (one per 8-bit video level) and 877 points (one per 10-bit video
+//                      code), compose (clamp, non-decreasing, locks), LG's own table from Gamma + Colour Temperature
 //   History            edit history tree + timeline events, serialize / deserialize, compact
 (function (root) {
   const LUT_SIZE = 1024;
@@ -629,8 +630,9 @@
 
   // ---- White balance layer ----
   // LG's 2-point and 22-point white balance as a layer over an untouched base table, with finer steps and movable
-  // points, plus a 220-point set of our own: one point per 8-bit video level. All three add up. The rules are LG's, measured on one C4 (Filmmaker, SDR, Contrast 85 / Black Level 50), where the menu is
-  // baked into the 1D table:
+  // points, plus two sets of our own: 220-point (one point per 8-bit video level) and 877-point (one per 10-bit video
+  // code). All four add up. The rules are LG's, measured on one C4 (Filmmaker, SDR, Contrast 85 / Black Level 50), where
+  // the menu is baked into the 1D table:
   //   Gamma        base = round(32767 · (row/1023)^(power/2.2)), power 1.9 / 2.2 / 2.4; BT.1886 is 2.4 plus TOE
   //   Colour Temp  a gain of n/192 per channel, n in halves
   //   2-point High n + clicks/2
@@ -638,10 +640,11 @@
   //   22-point     straight lines between the points; 112/3 words a click to 30, then 24, then 32 past 50 (a colour
   //                slider plus Luminance), times n/192. A level's point is at row round(942 · level)
   // Settings { v, shape, on, ref: { gamma, n }, high, low, points: [{ row, level, v: [R, G, B, Luminance] }],
-  //   fine: [[level, R, G, B, Luminance], …] }. fine holds only the levels that aren't at zero, 16…235 in order.
+  //   fine: [[level, R, G, B, Luminance], …], codes: [[code, R, G, B, Luminance], …] }. fine and codes hold only the
+  //   points that aren't at zero (levels 16…235, codes 64…940), in order; settings from before them have none.
   //   220-point    level l sits on the row 10-bit code 4·l reads in video range (the exact mapping, whatever input the
-  //                guide is set to), straight lines to the levels next to it, flat above white, 112/3 words a click
-  //                all the way, times n/192, in both shapes
+  //   877-point    guide is set to); code c on the row c reads. A monotone cubic between the points, flat above white,
+  //                112/3 words a click all the way, times n/192, in both shapes
   // Slider values are whole units of 1/1120 click, so any run of steps that adds up to zero is exactly zero:
   // 0.1 click = 112 units and one word of a point = 30.
   //   shape 'lg'      rounds where the TV rounds, so whole clicks on LG's 22 points give LG's table word for word
@@ -707,7 +710,7 @@
   }
 
   const wbPoints = () => WB_LEVELS.map(level => ({ row: wbLevelRow(level), level, v: [0, 0, 0, 0] }));
-  const wbNew = (base, shape = 'lg') => ({ v: 1, shape, on: true, ref: wbRef(base), high: [0, 0, 0], low: [0, 0, 0], points: wbPoints(), fine: [] });
+  const wbNew = (base, shape = 'lg') => ({ v: 1, shape, on: true, ref: wbRef(base), high: [0, 0, 0], low: [0, 0, 0], points: wbPoints(), fine: [], codes: [] });
   const wbCopy = wb => JSON.parse(JSON.stringify(wb));
   // A checked copy of settings from a file or storage; throws if they can't be used.
   function wbCheck(o) {
@@ -724,18 +727,22 @@
       return { row: p.row, level: WB_LEVELS.includes(p.level) ? p.level : null, v: nums(p.v, 4, 'point') };
     });
     points.forEach((p, i) => { if (i && p.row <= points[i - 1].row) bad('point order'); });
-    const fine = [];   // missing in older settings
-    if (o.fine !== undefined && !Array.isArray(o.fine)) bad('220-point levels');
-    for (const f of o.fine || []) {
-      if (!Array.isArray(f) || f.length !== 5 || !Number.isInteger(f[0]) || f[0] < WB_FINE[0] || f[0] > WB_FINE[1] || (fine.length && f[0] <= fine[fine.length - 1][0])) bad('220-point level');
-      fine.push([f[0], ...nums(f.slice(1), 4, '220-point value')]);
-    }
-    return { v: 1, shape: o.shape, on: o.on !== false, ref: { gamma: ref.gamma, n: ref.n.slice() }, high: nums(o.high, 3, 'High'), low: nums(o.low, 3, 'Low'), points, fine };
+    const grid = g => {   // missing in older settings
+      const out = [], what = `${g.name} ${g.unit}`;
+      if (o[g.key] !== undefined && !Array.isArray(o[g.key])) bad(`${what}s`);
+      for (const f of o[g.key] || []) {
+        if (!Array.isArray(f) || f.length !== 5 || !Number.isInteger(f[0]) || f[0] < g.first || f[0] > g.last || (out.length && f[0] <= out[out.length - 1][0])) bad(what);
+        out.push([f[0], ...nums(f.slice(1), 4, `${g.name} value`)]);
+      }
+      return out;
+    };
+    return { v: 1, shape: o.shape, on: o.on !== false, ref: { gamma: ref.gamma, n: ref.n.slice() }, high: nums(o.high, 3, 'High'), low: nums(o.low, 3, 'Low'), points,
+             fine: grid(WB_GRIDS.fine), codes: grid(WB_GRIDS.codes) };
   }
-  const wbZero = wb => !wb.fine.length && [...wb.high, ...wb.low, ...wb.points.flatMap(p => p.v)].every(x => !x);
+  const wbZero = wb => !wb.fine.length && !wb.codes.length && [...wb.high, ...wb.low, ...wb.points.flatMap(p => p.v)].every(x => !x);
   const wbStandard = wb => wb.points.length === WB_LEVELS.length && wb.points.every((p, i) => p.row === wbLevelRow(WB_LEVELS[i]));
   // True when LG's own menu can be set to exactly this: LG's shape and points, whole clicks, on a table LG made.
-  const wbIsLG = wb => wb.shape === 'lg' && wb.ref.gamma !== null && wbStandard(wb) && !wb.fine.length
+  const wbIsLG = wb => wb.shape === 'lg' && wb.ref.gamma !== null && wbStandard(wb) && !wb.fine.length && !wb.codes.length
     && [...wb.high, ...wb.low, ...wb.points.flatMap(p => p.v)].every(x => x % WB_UNIT === 0);
 
   // A point's value in words before the channel's gain. LG: a raise rounds and a cut drops the fraction.
@@ -777,64 +784,76 @@
     return Math.floor((2 * u * num + den) / (2 * den));
   }
 
-  // The 220 points: 8-bit video levels 16 (black) to 235 (white).
-  const WB_FINE = Object.freeze([16, 235]);
-  const WB_FINE_ROWS = Object.freeze((m => Array.from({ length: WB_FINE[1] - WB_FINE[0] + 1 }, (_, i) => m.rowOfCode(4 * (WB_FINE[0] + i))))(rowMapping(MAPPINGS.video)));
-  const wbFineRow = l => WB_FINE_ROWS[l - WB_FINE[0]];
-  const wbFineValue = (wb, l) => { const f = wb.fine.find(x => x[0] === l); return f ? f.slice(1) : [0, 0, 0, 0]; };
-  // One value per level → every row: straight lines, flat above white.
-  function fineLine(ys) {
-    const out = new Float64Array(LUT_SIZE).fill(ys[ys.length - 1]);
-    for (let i = 1; i < ys.length; i++) {
-      const a = WB_FINE_ROWS[i - 1], b = WB_FINE_ROWS[i];
-      for (let r = a; r < b; r++) out[r] = ys[i - 1] + (ys[i] - ys[i - 1]) * (r - a) / (b - a);
+  // The fine grids, our own: 220-point (settings key `fine`) has one point per 8-bit video level, 16 (black) to 235
+  // (white); 877-point (`codes`) one per 10-bit video code, 64 to 940. Each point sits on the row its code reads in video
+  // range (the exact mapping, whatever input the guide is set to): levels 4 or 5 rows apart, codes 1 or 2.
+  const videoRow = rowMapping(MAPPINGS.video).rowOfCode;
+  const wbGridDef = (key, first, last, per, name, unit) => Object.freeze({ key, first, last, per, name, unit,
+    rows: Object.freeze(Array.from({ length: last - first + 1 }, (_, i) => videoRow(per * (first + i)))) });
+  const WB_GRIDS = Object.freeze({ fine: wbGridDef('fine', 16, 235, 4, '220-point', 'level'), codes: wbGridDef('codes', 64, 940, 1, '877-point', 'code') });
+  const WB_FINE = Object.freeze([WB_GRIDS.fine.first, WB_GRIDS.fine.last]);
+  const wbGrid = key => WB_GRIDS[key] || (() => { throw new Error(`no white balance grid ${key}`); })();
+  const wbGridRow = (key, x) => wbGrid(key).rows[x - wbGrid(key).first];
+  const wbFineRow = l => wbGridRow('fine', l);
+  const wbFineValue = (wb, x, key = 'fine') => { const f = wb[key].find(y => y[0] === x); return f ? f.slice(1) : [0, 0, 0, 0]; };
+  // One value per point → every row: a monotone cubic through the points (smooth, never past a point, flat at a peak
+  // or a dip), flat above white. A level moved on its own rises in an S to its row and comes back down the same way.
+  const gridLine = (g, ys) => monotoneCubic(g.rows, ys);
+  // Both grids' words for channel c at gain n, added up; null when neither has a point.
+  function wbFineWords(wb, c, n) {
+    let out = null;
+    for (const g of Object.values(WB_GRIDS)) {
+      if (!wb[g.key].length) continue;
+      const ys = g.rows.map(() => 0);
+      for (const f of wb[g.key]) ys[f[0] - g.first] = (f[1 + c] + f[4]) / WB_WORD.point * n / 192;
+      const line = gridLine(g, ys);
+      if (out) for (let r = 0; r < LUT_SIZE; r++) out[r] += line[r]; else out = line;
     }
     return out;
   }
-  function wbFineWords(wb, c, n) {
-    const ys = WB_FINE_ROWS.map(() => 0);
-    for (const f of wb.fine) ys[f[0] - WB_FINE[0]] = (f[1 + c] + f[4]) / WB_WORD.point * n / 192;
-    return fineLine(ys);
-  }
-  // How much of a change each level gets: 1 from lo to hi, fading over `spread` levels on each side. Black (level 16)
-  // is left out unless `black`: raising it lifts video black.
-  function wbFineWeights({ lo, hi = lo, spread = 0, black = false }) {
-    const out = [];
-    for (let l = Math.max(black ? WB_FINE[0] : WB_FINE[0] + 1, lo - spread); l <= Math.min(WB_FINE[1], hi + spread); l++) out.push([l, fade(Math.max(lo - l, l - hi, 0), spread)]);
+  // How much of a change each point gets: 1 from lo to hi, fading over `spread` points on each side. Black (level 16,
+  // code 64) is left out unless `black`: raising it lifts video black.
+  function wbFineWeights({ grid = 'fine', lo, hi = lo, spread = 0, black = false }) {
+    const g = wbGrid(grid), out = [];
+    for (let x = Math.max(black ? g.first : g.first + 1, lo - spread); x <= Math.min(g.last, hi + spread); x++) out.push([x, fade(Math.max(lo - x, x - hi, 0), spread)]);
     return out;
   }
-  // Slider k (R, G, B, Luminance) of level `at` (lo…hi) to `value`; the rest of lo…hi moves by the same amount and the
-  // spread by its share. A level's share is rounded from where `at` stands, not from the step, so a slider moved up and
-  // back with the same settings leaves every level where it was. null when a level would pass the end of its range, or `at` is black
-  // and black is left out.
-  function wbFineSet(wb, { lo, hi = lo, at = lo, k, value, spread = 0, black = false }) {
-    const old = wbFineValue(wb, at)[k], share = (w, u) => Math.sign(u) * Math.round(Math.abs(u) * w);
-    if (at < lo || at > hi || (at === WB_FINE[0] && !black)) return null;
-    const map = new Map(wb.fine.map(f => [f[0], f.slice()]));
-    for (const [l, w] of wbFineWeights({ lo, hi, spread, black })) {
-      const f = map.get(l) || [l, 0, 0, 0, 0];
+  // Slider k (R, G, B, Luminance) of point `at` (lo…hi) in a grid to `value`; the rest of lo…hi moves by the same amount
+  // and the spread by its share. A point's share is rounded from where `at` stands, not from the step, so a slider moved
+  // up and back with the same settings leaves every point where it was. null when a point would pass the end of its
+  // range, or `at` is black and black is left out.
+  function wbFineSet(wb, { grid = 'fine', lo, hi = lo, at = lo, k, value, spread = 0, black = false }) {
+    const g = wbGrid(grid), old = wbFineValue(wb, at, grid)[k], share = (w, u) => Math.sign(u) * Math.round(Math.abs(u) * w);
+    if (at < lo || at > hi || (at === g.first && !black)) return null;
+    const map = new Map(wb[grid].map(f => [f[0], f.slice()]));
+    for (const [x, w] of wbFineWeights({ grid, lo, hi, spread, black })) {
+      const f = map.get(x) || [x, 0, 0, 0, 0];
       f[k + 1] += share(w, value) - share(w, old);
       if (Math.abs(f[k + 1]) > WB_MAX) return null;
       f[k + 1] += 0;   // −0 → 0
-      map.set(l, f);
+      map.set(x, f);
     }
-    return { ...wbCopy(wb), fine: fineList(map) };
+    return { ...wbCopy(wb), [grid]: fineList(map) };
   }
   const fineList = map => [...map.values()].filter(f => f.slice(1).some(Boolean)).sort((a, b) => a[0] - b[0]);
-  // Levels lo…hi back to zero.
-  const wbFineClear = (wb, lo = WB_FINE[0], hi = WB_FINE[1]) => { const out = wbCopy(wb); out.fine = out.fine.filter(f => f[0] < lo || f[0] > hi); return out; };
+  // Points lo…hi of a grid back to zero (default: all of them).
+  function wbFineClear(wb, lo = null, hi = null, grid = 'fine') {
+    const g = wbGrid(grid), a = lo ?? g.first, b = hi ?? g.last, out = wbCopy(wb);
+    out[grid] = out[grid].filter(f => f[0] < a || f[0] > b);
+    return out;
+  }
   // How much of a change each row gets, 0…1.
   function wbFineInfluence(sel) {
-    const ys = WB_FINE_ROWS.map(() => 0);
-    for (const [l, w] of wbFineWeights(sel)) ys[l - WB_FINE[0]] = w;
-    return fineLine(ys);
+    const g = wbGrid(sel.grid || 'fine'), ys = g.rows.map(() => 0);
+    for (const [x, w] of wbFineWeights(sel)) ys[x - g.first] = w;
+    return gridLine(g, ys);
   }
 
   // What the layer makes of the base, as whole numbers that may lie outside 0…32767.
   function wbRaw(base, wb) {
     const out = new Int32Array(WORDS), xs = [0, ...wb.points.map(p => p.row)], curve = wb.ref.gamma === null ? null : gammaCurve(wb.ref.gamma);
     for (let c = 0; c < 3; c++) {
-      const o = c * LUT_SIZE, n0 = wb.ref.n[c], n = n0 + wb.high[c] / (2 * WB_UNIT), fine = wb.fine.length ? wbFineWords(wb, c, n) : null;
+      const o = c * LUT_SIZE, n0 = wb.ref.n[c], n = n0 + wb.high[c] / (2 * WB_UNIT), fine = wbFineWords(wb, c, n);
       if (wb.shape === 'lg') {
         const ys = [0, ...wb.points.map(p => { const w = wbPointWords(p.v[c] + p.v[3]), s = halfUp(Math.abs(w) * n / 192); return w < 0 ? -s : s; })];
         const line = wholeLine(xs, ys), g0 = gain192(n0), g = gain192(n);
@@ -854,7 +873,8 @@
   // base + layer → a valid table: clamped, no channel falling where the base didn't, locked rows as in `hold` (the
   // table they were locked in). Always worked out from the base, so a slider moved up and back gives the same words.
   // clipped (over full), floored (below 0) and moved (by the non-decreasing rule) say what the limits did, up to
-  // lastRow: { channels, first, last, rows, most } in words, or null.
+  // lastRow: { channels, first, last, rows, most } in words, or null. limited is the table before the non-decreasing
+  // rule (clamped, locks applied).
   function wbCompose(base, wb, { locks = null, hold = base, lastRow = LUT_SIZE - 1 } = {}) {
     checkWords(base);
     const raw = wb && wb.on ? wbRaw(base, wb) : base, want = new Uint16Array(WORDS);
@@ -870,7 +890,28 @@
       if (!rows.size) return null;
       return { ...out, rows: rows.size, first: Math.min(...rows), last: Math.max(...rows) };
     };
-    return { words, stuck, clipped: report(raw, clampedTo, i => raw[i] > SCALE), floored: report(raw, clampedTo, i => raw[i] < 0), moved: report(clampedTo, words) };
+    return { words, stuck, limited: clampedTo, clipped: report(raw, clampedTo, i => raw[i] > SCALE), floored: report(raw, clampedTo, i => raw[i] < 0), moved: report(clampedTo, words) };
+  }
+  // How far the non-decreasing rule moved each point of a grid, per channel: words at index c · (grid size) + i.
+  function wbGridRepairs(res, grid) {
+    const rows = wbGrid(grid).rows, out = new Int32Array(3 * rows.length);
+    for (let c = 0; c < 3; c++) rows.forEach((r, i) => { out[c * rows.length + i] = Math.abs(res.words[c * LUT_SIZE + r] - res.limited[c * LUT_SIZE + r]); });
+    return out;
+  }
+  // setFine for the panel: a point moves only as far as it can without the non-decreasing rule moving any point of the
+  // grid (picked or not; the spread moves neighbours on purpose, the rule never does). The rows between points may
+  // still be evened out. { wb, value } with the value it got to (the one asked for when nothing is in the way), or null
+  // when it can't move that way at all or a point would pass ±50 clicks. opts: compose's locks and hold.
+  function wbFineSetKept(base, wb, sel, opts = {}) {
+    const grid = sel.grid || 'fine', old = wbFineValue(wb, sel.at ?? sel.lo, grid)[sel.k], to = v => wbFineSet(wb, { ...sel, value: v });
+    const had = wbGridRepairs(wbCompose(base, wb, opts), grid);
+    const ok = next => !!next && wbGridRepairs(wbCompose(base, next, opts), grid).every((d, i) => d <= had[i]);
+    const want = to(sel.value);
+    if (!want) return null;
+    if (ok(want)) return { wb: want, value: sel.value };
+    let good = old, bad = sel.value;   // the furthest whole unit that is fine
+    while (Math.abs(bad - good) > 1) { const mid = good + Math.trunc((bad - good) / 2); if (ok(to(mid))) good = mid; else bad = mid; }
+    return good === old ? null : { wb: to(good), value: good };
   }
   // The other way: the base value that makes the layer give `v` at a row of channel c (before rounding and limits).
   function wbUnder(base, wb) {
@@ -1137,6 +1178,7 @@
       isZero: wbZero, isStandard: wbStandard, isLG: wbIsLG, pointWords: wbPointWords, raw: wbRaw, compose: wbCompose, under: wbUnder, influence: wbInfluence,
       addPoint: wbAddPoint, movePoint: wbMovePoint, removePoint: wbRemovePoint, placePoints: wbPlacePoints, room: wbRoom,
       FINE: WB_FINE, fineRow: wbFineRow, fineValue: wbFineValue, fineWeights: wbFineWeights, setFine: wbFineSet, clearFine: wbFineClear, fineInfluence: wbFineInfluence,
+      GRIDS: WB_GRIDS, grid: wbGrid, gridRow: wbGridRow, setFineKept: wbFineSetKept, gridRepairs: wbGridRepairs,
     },
     History,
   };

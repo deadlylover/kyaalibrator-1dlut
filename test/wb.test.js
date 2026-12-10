@@ -134,7 +134,8 @@ test('220-point: one point per 8-bit video level, on the row that level reads', 
   assert.deepStrictEqual(m.levelsForRow(W.fineRow(100)), [100]);
 });
 
-test('220-point: a level moves alone, straight to the next ones, both shapes; white stays flat above its row', () => {
+test('220-point: a level moves alone, in a smooth S to the next ones, both shapes; white stays flat above its row', () => {
+  const ease = t => t * t * (3 - 2 * t);   // the monotone cubic between a peak and two zeros: flat at all three
   for (const shape of ['lg', 'smooth']) {
     const base = unity(), zero = W.create(base, shape);
     for (const l of [17, 60, 128, 234]) {
@@ -142,7 +143,7 @@ test('220-point: a level moves alone, straight to the next ones, both shapes; wh
       const [a, p, b] = [l - 1, l, l + 1].map(W.fineRow);
       assert.deepStrictEqual([d(a), d(p), d(b)], [0, 75, 0]);   // 2 · 112/3 = 74.67
       for (let r = 0; r < N; r++) {
-        const want = r <= a || r >= b ? 0 : r <= p ? 224 / 3 * (r - a) / (p - a) : 224 / 3 * (b - r) / (b - p);
+        const want = r <= a || r >= b ? 0 : r <= p ? 224 / 3 * ease((r - a) / (p - a)) : 224 / 3 * ease((b - r) / (b - p));
         assert.ok(Math.abs(d(r) - want) <= 0.5 + 1e-9, `level ${l} row ${r}`);
         assert.ok(at(w, 0, r) === at(base, 0, r) && at(w, 2, r) === at(base, 2, r));
       }
@@ -201,10 +202,107 @@ test('220-point: influence matches what a change does; the non-decreasing rule i
   const base = unity(), zero = W.create(base), sel = { lo: 120, hi: 123, at: 121, spread: 4 };
   const inf = W.fineInfluence(sel), raw = W.raw(base, W.setFine(zero, { ...sel, k: 0, value: 30 * 100 }));
   for (let r = 0; r < N; r++) assert.ok(Math.abs(raw[r] - base[r] - 100 * inf[r]) < 0.6);
-  // On a straight table a level can move about 3½ clicks on its own before the rows next to it have to follow.
+  // On a straight table a level can move about 2½ clicks on its own before the rows next to it have to follow (the S
+  // is steeper in the middle than a straight line would be).
   const moved = c => W.compose(base, W.setFine(zero, { lo: 120, k: 0, value: c * U })).moved;
-  assert.ok(!moved(3) && !moved(-3) && moved(5) && moved(-5));
+  assert.ok(!moved(2.4) && !moved(-2.4) && moved(3) && moved(-3));
   assert.strictEqual(falls(words(base, W.setFine(zero, { lo: 120, k: 0, value: 20 * U }))), 0);
+});
+
+test('220-point and 877-point: between two points the change never goes past either, and never turns back', () => {
+  let seed = 11; const rnd = n => (seed = (seed * 48271) % 2147483647) % n;
+  const base = unity();
+  for (const [grid, g] of Object.entries(W.GRIDS)) {
+    let wb = W.create(base);
+    for (let i = 0; i < 30; i++) wb = W.setFine(wb, { grid, lo: g.first + 1 + rnd(g.last - g.first), k: rnd(4), value: rnd(4001) - 2000, spread: rnd(3) * 2 }) || wb;
+    const raw = W.raw(base, wb);
+    for (let c = 0; c < 3; c++) {
+      const d = r => raw[c * N + r] - base[c * N + r];
+      for (let i = 1; i < g.rows.length; i++) {
+        const a = g.rows[i - 1], b = g.rows[i], lo = Math.min(d(a), d(b)), hi = Math.max(d(a), d(b));
+        for (let r = a; r <= b; r++) {
+          assert.ok(d(r) >= lo - 1 && d(r) <= hi + 1, `${grid} row ${r} goes past its points`);   // ±1: rounding
+          if (r > a) assert.ok(Math.sign(d(r) - d(r - 1)) * Math.sign(d(b) - d(a)) >= 0 || Math.abs(d(r) - d(r - 1)) <= 1, `${grid} row ${r} turns back`);
+        }
+      }
+    }
+  }
+});
+
+test('877-point: one point per 10-bit video code, on the row it reads; the rows no code reads are filled in', () => {
+  const m = E.rowMapping(E.MAPPINGS.video), g = W.GRIDS.codes;
+  assert.deepStrictEqual([g.first, g.last, g.rows.length], [64, 940, 877]);
+  assert.ok(g.rows.every((r, i) => r === m.rowOfCode(64 + i) && (!i || [1, 2].includes(r - g.rows[i - 1]))));
+  assert.deepStrictEqual([W.gridRow('codes', 64), W.gridRow('codes', 940), W.gridRow('codes', 400)], [0, 941, m.rowOfCode(400)]);
+  assert.ok(Array.from({ length: 220 }, (_, i) => 16 + i).every(l => W.gridRow('codes', 4 * l) === W.fineRow(l)));
+  // Codes 300 and 301 a click up: the row between them (no code reads it) goes up with them, the rows around stay.
+  const base = unity(), zero = W.create(base), a = W.gridRow('codes', 300), b = W.gridRow('codes', 301);
+  assert.strictEqual(b - a, 2);
+  const w = W.raw(base, W.setFine(zero, { grid: 'codes', lo: 300, hi: 301, k: 1, value: U })), d = r => at(w, 1, r) - at(base, 1, r);
+  assert.deepStrictEqual([a - 1, a, a + 1, b, b + 1].map(d), [0, 37, 37, 37, 0]);   // raw: a full click is more than one
+  // row's rise here, so the finished table also lifts code 302's row by the non-decreasing rule
+  assert.ok(m.isUnread(a + 1));
+});
+
+test('877-point: adds to 220-point and the rest, comes back exactly, and keeps black locked', () => {
+  const base = W.lgTable('high2', -50), wb = W.create(base);
+  wb.high[2] = 3 * U; pointAt(wb, 30).v = [U, 0, 0, 0];
+  const fine = W.setFine(wb, { lo: 100, k: 3, value: 2 * U, spread: 4 });
+  const both = W.setFine(fine, { grid: 'codes', lo: 380, hi: 420, at: 400, k: 0, value: -2 * U, spread: 16 });
+  const codesOnly = W.setFine(wb, { grid: 'codes', lo: 380, hi: 420, at: 400, k: 0, value: -2 * U, spread: 16 });
+  const [r0, r1, r2, r3] = [wb, fine, codesOnly, both].map(x => W.raw(base, x));
+  for (let i = 0; i < 3 * N; i++) assert.ok(Math.abs((r3[i] - r0[i]) - (r1[i] - r0[i]) - (r2[i] - r0[i])) <= 1, `word ${i}`);
+  assert.ok(!W.isZero(codesOnly) && !W.isLG(codesOnly) && W.isLG(wb));
+  assert.deepStrictEqual(both.fine, fine.fine);   // each grid keeps to its own points
+  assert.ok(E.wordsEqual(words(base, W.setFine(both, { grid: 'codes', lo: 380, hi: 420, at: 400, k: 0, value: 0, spread: 16 })), words(base, fine)));
+  assert.ok(E.wordsEqual(words(base, W.clearFine(both, null, null, 'codes')), words(base, fine)));
+  assert.deepStrictEqual(W.clearFine(both).codes, both.codes);   // the default clears 220-point only
+  // Black: code 64 stays put unless asked; a spread from 65 doesn't reach it.
+  const zero = W.create(unity());
+  assert.strictEqual(W.setFine(zero, { grid: 'codes', lo: 64, k: 3, value: U }), null);
+  assert.deepStrictEqual(W.setFine(zero, { grid: 'codes', lo: 64, hi: 66, at: 65, k: 3, value: U, spread: 2 }).codes.map(f => f[0]), [65, 66, 67, 68]);
+  assert.strictEqual(at(words(unity(), W.setFine(zero, { grid: 'codes', lo: 65, k: 3, value: U, spread: 8 })), 0, 0), 0);
+  assert.strictEqual(at(words(unity(), W.setFine(zero, { grid: 'codes', lo: 64, k: 3, value: U, black: true })), 0, 0), 37);
+});
+
+test('the panel\'s move never shifts another point of its grid; it stops where the next one would have to move', () => {
+  const base = unity(), zero = W.create(base);
+  const others = (grid, wb, mine) => {   // points (not in `mine`) whose words differ from the base
+    const g = W.grid(grid), w = words(base, wb);
+    return g.rows.filter((r, i) => !mine.includes(g.first + i) && [0, 1, 2].some(c => at(w, c, r) !== at(base, c, r)));
+  };
+  for (const [grid, x, ask] of [['fine', 120, 10], ['fine', 120, -10], ['fine', 17, 10], ['fine', 235, -20], ['codes', 300, 5], ['codes', 301, -5], ['codes', 65, 3]]) {
+    const sel = { grid, lo: x, k: 0, value: ask * U }, r = W.setFineKept(base, zero, sel);
+    assert.ok(r && Math.abs(r.value) < Math.abs(ask * U) && Math.sign(r.value) === Math.sign(ask), `${grid} ${x} stops`);
+    assert.deepStrictEqual(others(grid, r.wb, [x]), [], `${grid} ${x}: no other point moves`);
+    assert.ok(others(grid, W.setFine(zero, { ...sel, value: r.value + Math.sign(ask) }), [x]).length > 0, `${grid} ${x}: one unit more would move one`);
+  }
+  // 220-point: the rows between levels may still be evened out; 877-point has only the rows no code reads.
+  const lv = W.setFineKept(base, zero, { lo: 120, k: 0, value: 10 * U });
+  assert.ok(W.compose(base, lv.wb).moved && W.compose(base, lv.wb).moved.first > W.fineRow(120));
+  // Nothing in the way: exactly what was asked, and with a spread the neighbours move as asked.
+  assert.deepStrictEqual(W.setFineKept(base, zero, { lo: 120, k: 0, value: U }), { wb: W.setFine(zero, { lo: 120, k: 0, value: U }), value: U });
+  const wide = W.setFineKept(base, zero, { grid: 'codes', lo: 300, k: 1, value: 4 * U, spread: 32 });
+  assert.strictEqual(wide.value, 4 * U);
+  // Against a neighbour already at its limit: no move at all that way, but the other way is fine.
+  const top = W.setFineKept(base, zero, { lo: 120, k: 2, value: 10 * U }).wb;
+  assert.strictEqual(W.setFineKept(base, top, { lo: 120, k: 2, value: 11 * U }), null);
+  assert.ok(W.setFineKept(base, top, { lo: 120, k: 2, value: 0 }));
+  // A point that is already off its place (a locked row next to it, an edit from before) doesn't block other moves.
+  const locks = new Uint8Array(N); locks[W.fineRow(121)] = 1;
+  const held = W.compose(base, zero, { locks }).words.slice(); held[W.fineRow(121)] -= 40;
+  assert.ok(W.setFineKept(base, zero, { lo: 60, k: 0, value: U }, { locks, hold: held }));
+});
+
+test('877-point settings: checked, and older ones without it load', () => {
+  const ok = W.setFine(W.create(unity()), { grid: 'codes', lo: 130, hi: 133, k: 1, value: 5 });
+  assert.deepStrictEqual(W.check(JSON.parse(JSON.stringify(ok))), ok);
+  const old = W.copy(ok); delete old.codes;
+  assert.deepStrictEqual(W.check(old).codes, []);
+  for (const codes of [{}, null, [[63, 1, 0, 0, 0]], [[941, 1, 0, 0, 0]], [[200, 1, 0, 0]], [[200, 0.5, 0, 0, 0]], [[201, 1, 0, 0, 0], [200, 1, 0, 0, 0]]]) {
+    assert.throws(() => W.check({ ...ok, codes }), /877-point/);
+  }
+  assert.throws(() => W.setFine(ok, { grid: 'nope', lo: 100, k: 0, value: 1 }), /no white balance grid/);
 });
 
 test('220-point settings: checked, and older ones without it load', () => {
