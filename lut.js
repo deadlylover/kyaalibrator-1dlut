@@ -18,6 +18,9 @@
 //                      shape, our own 220 points (one per 8-bit video level) and 877 points (one per 10-bit video
 //                      code), compose (clamp, non-decreasing, locks), LG's own table from Gamma + Colour Temperature
 //   History            edit history tree + timeline events, serialize / deserialize, compact
+//   itpg.*             LG's internal test pattern generator: window / gradation / show / off bodies and their checks,
+//                      patterns built on them (full field, patch on a background, ladder, step ramp), and the code a
+//                      row is assumed to be read from. Untested on a C4: see the comment above the code
 (function (root) {
   const LUT_SIZE = 1024;
   const SCALE = 32767;
@@ -1155,6 +1158,154 @@
     }
   }
 
+  // ---- LG's internal test pattern generator (iTPG) ----
+  // Three setExternalPqData commands draw a pattern over the input picture, as bscpylgtv sends them (all with
+  // programID 1, no CAL_START needed): PTN_SINGLE_WINBOX_ATTR defines a solid window, PTN_SINGLE_GRADATION_ATTR a
+  // stepped bar, PTN_CTRL shows the first numOfBox of them (ptnType 0 windows, 1 vertical bars, 2 horizontal bars) or
+  // turns the pattern off. Colours are 10-bit codes. Sizes are panel pixels (3840 × 2160 on a UHD set), window 0 is at
+  // the back. The limits checked here are bscpylgtv's, cut to a UHD panel; what a TV accepts or clips isn't known.
+  // NOT tried on a C4: whether its firmware takes these, which codes are black and white (64 / 940 assumed, as video
+  // range), whether the 1D LUT applies to the pattern and which row a code reads (the measured video-range formula is
+  // assumed), whether a pattern survives an input change or a closed connection. Every helper re-sends the whole
+  // pattern (its windows or bars, then PTN_CTRL), as bscpylgtv's own script does.
+  const ITPG = Object.freeze({ PANEL_W: 3840, PANEL_H: 2160, MAX_CODE: 1023, MIN_W: 100, MIN_H: 56, WINDOWS: 10, BARS: 4,
+                               MAX_STEP: 512, BLACK: 64, WHITE: 940, PROGRAM_ID: 1 });
+  const PTN = Object.freeze({ window: 'PTN_SINGLE_WINBOX_ATTR', bar: 'PTN_SINGLE_GRADATION_ATTR', ctrl: 'PTN_CTRL' });
+  const PTN_TYPES = Object.freeze({ windows: 0, vertical: 1, horizontal: 2 });
+  const PTN_KEYS = Object.freeze({
+    [PTN.window]: ['command', 'fillR', 'fillG', 'fillB', 'winId', 'width', 'height', 'startX', 'startY', 'programID'],
+    [PTN.bar]: ['command', 'barId', 'strideSize', 'startR', 'startG', 'startB', 'stepR', 'stepG', 'stepB', 'programID'],
+    [PTN.ctrl]: ['command', 'enable', 'numOfBox', 'ptnType', 'programID'],
+  });
+  const rgbOf = v => (Array.isArray(v) ? v.slice(0, 3) : [v, v, v]);
+  const intIn = (v, lo, hi, what) => {
+    if (!Number.isInteger(v) || v < lo || v > hi) throw new Error(`${what} must be a whole number ${lo}…${hi}, got ${v}`);
+    return v;
+  };
+  // One body, as it would be sent: the exact keys, whole numbers in range, a window inside the panel.
+  function itpgCheck(b) {
+    if (!b || typeof b !== 'object' || Array.isArray(b)) throw new Error('an iTPG body must be an object');
+    const keys = PTN_KEYS[b.command];
+    if (!keys) throw new Error(`not an iTPG command: ${b.command}`);
+    const got = Object.keys(b);
+    if (got.length !== keys.length || keys.some(k => !(k in b))) throw new Error(`${b.command} needs exactly ${keys.join(', ')}`);
+    if (b.programID !== ITPG.PROGRAM_ID) throw new Error(`${b.command}: programID must be 1`);
+    if (b.command === PTN.window) {
+      for (const k of ['fillR', 'fillG', 'fillB']) intIn(b[k], 0, ITPG.MAX_CODE, k);
+      intIn(b.winId, 0, ITPG.WINDOWS - 1, 'winId');
+      intIn(b.width, ITPG.MIN_W, ITPG.PANEL_W, 'width'); intIn(b.height, ITPG.MIN_H, ITPG.PANEL_H, 'height');
+      intIn(b.startX, 0, ITPG.PANEL_W - b.width, `startX (window ${b.width} wide)`);
+      intIn(b.startY, 0, ITPG.PANEL_H - b.height, `startY (window ${b.height} high)`);
+    } else if (b.command === PTN.bar) {
+      intIn(b.barId, 0, ITPG.BARS - 1, 'barId'); intIn(b.strideSize, 1, ITPG.PANEL_W, 'strideSize');
+      for (const k of ['startR', 'startG', 'startB']) intIn(b[k], 0, ITPG.MAX_CODE, k);
+      for (const k of ['stepR', 'stepG', 'stepB']) intIn(b[k], 0, ITPG.MAX_STEP, k);
+    } else {
+      const on = b.enable === 'true' || b.enable === true;
+      if (!on && b.enable !== 'false' && b.enable !== false) throw new Error('PTN_CTRL enable must be "true" / "false" (or a bool on older firmware)');
+      intIn(b.ptnType, 0, 2, 'ptnType');
+      if (!on) intIn(b.numOfBox, 0, 0, 'numOfBox when off');
+      else intIn(b.numOfBox, 1, b.ptnType === PTN_TYPES.windows ? ITPG.WINDOWS : ITPG.BARS, b.ptnType === PTN_TYPES.windows ? 'numOfBox (windows)' : 'numOfBox (bars)');
+    }
+    return b;
+  }
+  const itpgWindow = ({ id = 0, fill, x = 0, y = 0, w = ITPG.PANEL_W, h = ITPG.PANEL_H } = {}) => {
+    const [r, g, bl] = rgbOf(fill);
+    return itpgCheck({ command: PTN.window, fillR: r, fillG: g, fillB: bl, winId: id, width: w, height: h, startX: x, startY: y, programID: ITPG.PROGRAM_ID });
+  };
+  const itpgGradation = ({ id = 0, start, step = 1, stride } = {}) => {
+    const [r, g, bl] = rgbOf(start), [sr, sg, sb] = rgbOf(step);
+    return itpgCheck({ command: PTN.bar, barId: id, strideSize: stride, startR: r, startG: g, startB: bl, stepR: sr, stepG: sg, stepB: sb, programID: ITPG.PROGRAM_ID });
+  };
+  // bool: send enable as a bool, for older firmware (bscpylgtv: newer firmware wants the string).
+  const ptnType = t => (typeof t === 'string' ? PTN_TYPES[t] : t);
+  const itpgShow = ({ boxes = 1, type = 'windows', bool = false } = {}) =>
+    itpgCheck({ command: PTN.ctrl, enable: bool ? true : 'true', numOfBox: boxes, ptnType: ptnType(type), programID: ITPG.PROGRAM_ID });
+  const itpgOff = ({ bool = false } = {}) => itpgCheck({ command: PTN.ctrl, enable: bool ? false : 'false', numOfBox: 0, ptnType: 0, programID: ITPG.PROGRAM_ID });
+
+  // A whole pattern: its bodies, ending with PTN_CTRL. On: exactly the windows (or bars) 0…numOfBox−1, each once.
+  // → { on, type, windows: [body by winId], bars: [body by barId] }.
+  function itpgCheckPattern(bodies) {
+    if (!Array.isArray(bodies) || !bodies.length) throw new Error('a pattern is a list of bodies');
+    bodies.forEach(itpgCheck);
+    const ctrl = bodies[bodies.length - 1];
+    if (ctrl.command !== PTN.ctrl) throw new Error('a pattern ends with PTN_CTRL');
+    if (bodies.slice(0, -1).some(b => b.command === PTN.ctrl)) throw new Error('only one PTN_CTRL, at the end');
+    const on = ctrl.enable === 'true' || ctrl.enable === true, defs = bodies.slice(0, -1);
+    const out = { on, type: ctrl.ptnType, windows: [], bars: [] };
+    if (!on) { if (defs.length) throw new Error('nothing to define when turning the pattern off'); return out; }
+    const isWin = ctrl.ptnType === PTN_TYPES.windows, want = isWin ? PTN.window : PTN.bar, list = isWin ? out.windows : out.bars;
+    for (const b of defs) {
+      if (b.command !== want) throw new Error(`ptnType ${ctrl.ptnType} shows ${isWin ? 'windows' : 'bars'} only, got ${b.command}`);
+      const id = isWin ? b.winId : b.barId;
+      if (list[id]) throw new Error(`${isWin ? 'window' : 'bar'} ${id} is defined twice`);
+      list[id] = b;
+    }
+    if (defs.length !== ctrl.numOfBox || defs.some(b => (isWin ? b.winId : b.barId) >= ctrl.numOfBox))
+      throw new Error(`numOfBox ${ctrl.numOfBox} needs ${isWin ? 'windows' : 'bars'} 0…${ctrl.numOfBox - 1}, each once`);
+    return out;
+  }
+
+  // Patterns. Each → { kind, bodies, codes, pick }: codes left to right as they show, pick = index of the picked code.
+  const fullField = (code, { bool = false } = {}) =>
+    ({ kind: 'full', bodies: [itpgWindow({ id: 0, fill: code }), itpgShow({ boxes: 1, bool })], codes: [code], pick: 0 });
+  // A centred window with the screen's aspect covering `area` of it (0.10 = 10 %), as bscpylgtv's measuring script
+  // sizes its windows: 10 % → 1214 × 683 at 1313, 738.
+  function windowRect(area = 0.1) {
+    if (!(area > 0 && area <= 1)) throw new Error('window area must be above 0 and at most 1');
+    const h = Math.max(ITPG.MIN_H, Math.min(ITPG.PANEL_H, Math.round(ITPG.PANEL_H * Math.sqrt(area))));
+    const w = Math.max(ITPG.MIN_W, Math.min(ITPG.PANEL_W, Math.round(h * 16 / 9)));
+    return { w, h, x: Math.floor((ITPG.PANEL_W - w) / 2), y: Math.floor((ITPG.PANEL_H - h) / 2) };
+  }
+  // Patch first, then the background, as bscpylgtv's script sends them.
+  const patch = ({ code, background = ITPG.BLACK, area = 0.1, bool = false } = {}) =>
+    ({ kind: 'patch', bodies: [itpgWindow({ id: 1, fill: code, ...windowRect(area) }), itpgWindow({ id: 0, fill: background }), itpgShow({ boxes: 2, bool })],
+       codes: [code], pick: 0, background });
+  // Up to 9 square patches in a centred row on a full-screen background (window 0): the picked code and its
+  // neighbours `step` apart. The row shifts to stay within black…white when it can, so the pick isn't always in the
+  // middle. pickExtra makes the picked patch that much taller, so it can be told apart on the TV.
+  function ladder({ code, step = 4, count = 9, background = ITPG.BLACK, black = ITPG.BLACK, white = ITPG.WHITE, size = 400, gap = 20, pickExtra = 0, bool = false } = {}) {
+    intIn(code, 0, ITPG.MAX_CODE, 'code'); intIn(step, 1, ITPG.MAX_CODE, 'step'); intIn(count, 1, ITPG.WINDOWS - 1, 'count (patches)');
+    let k = Math.min(Math.floor((count - 1) / 2), Math.max(0, Math.floor((code - black) / step)));
+    k = Math.min(count - 1, Math.max(k, count - 1 - Math.max(0, Math.floor((white - code) / step))));
+    const codes = Array.from({ length: count }, (_, i) => Math.max(0, Math.min(ITPG.MAX_CODE, code + (i - k) * step)));
+    const x0 = Math.floor((ITPG.PANEL_W - (count * size + (count - 1) * gap)) / 2), y = Math.floor((ITPG.PANEL_H - size) / 2);
+    if (x0 < 0) throw new Error(`${count} patches of ${size} px don't fit on the panel`);
+    const bodies = [itpgWindow({ id: 0, fill: background })];
+    codes.forEach((c, i) => bodies.push(itpgWindow({ id: i + 1, fill: c, x: x0 + i * (size + gap), y, w: size, h: Math.min(ITPG.PANEL_H - y, size + (i === k ? pickExtra : 0)) })));
+    bodies.push(itpgShow({ boxes: count + 1, bool }));
+    return { kind: 'ladder', bodies, codes, pick: k, background, step };
+  }
+  // One bar of vertical stripes stepping left to right: start, start + step, … each `stride` px wide. bscpylgtv says
+  // the rest of the screen takes the last step's colour; codes past 1023 are taken to stop there (not known).
+  function rampBodies({ start, step = 1, stride, bool = false } = {}) {
+    const bodies = [itpgGradation({ id: 0, start, step, stride }), itpgShow({ boxes: 1, type: 'vertical', bool })];
+    const n = Math.ceil(ITPG.PANEL_W / stride);
+    return { kind: 'ramp', bodies, codes: Array.from({ length: n }, (_, i) => Math.min(ITPG.MAX_CODE, start + i * step)), pick: -1, step, stride };
+  }
+  // A ramp of `steps` steps `step` apart that holds the picked code. It starts at black and moves a page at a time
+  // (pages share one step), so picking another level on the same page doesn't move it.
+  function ramp({ code, step = 4, steps = 25, black = ITPG.BLACK, bool = false } = {}) {
+    intIn(code, 0, ITPG.MAX_CODE, 'code'); intIn(steps, 2, ITPG.PANEL_W, 'steps');
+    const page = (steps - 1) * step, start = code <= black ? Math.min(code, black) : black + Math.floor((code - black) / page) * page;
+    const r = rampBodies({ start: Math.min(start, ITPG.MAX_CODE), step, stride: Math.floor(ITPG.PANEL_W / steps), bool });
+    const i = r.codes.indexOf(code);
+    return { ...r, pick: i };
+  }
+  // The code that reads a row, assuming the pattern is read like an external video-range signal at Contrast 85 /
+  // Black Level 50 (measured for external video only). A row no code reads gets the code of the nearest row
+  // (exact: false), lower one on a tie.
+  const itpgMap = rowMapping(MAPPINGS.video);
+  function codeForRow(row) {
+    let best = ITPG.BLACK, bd = Infinity;
+    for (let c = ITPG.BLACK; c <= ITPG.WHITE; c++) {
+      const d = Math.abs(itpgMap.rowOfCode(c) - row);
+      if (d < bd) { bd = d; best = c; }
+      if (d === 0) break;
+    }
+    return { code: best, row: itpgMap.rowOfCode(best), exact: bd === 0 };
+  }
+
   root.LGLUT = {
     LUT_SIZE, SDR_MODES, HDR_MODES, ROW_SCALE,
     base64ToBytes, bytesToBase64, decode1DLUT, encode1DLUT, validate1DRows,
@@ -1181,5 +1332,10 @@
       GRIDS: WB_GRIDS, grid: wbGrid, gridRow: wbGridRow, setFineKept: wbFineSetKept, gridRepairs: wbGridRepairs,
     },
     History,
+    itpg: {
+      LIMITS: ITPG, COMMANDS: PTN, TYPES: PTN_TYPES, map: itpgMap, codeForRow,
+      window: itpgWindow, gradation: itpgGradation, show: itpgShow, off: itpgOff, check: itpgCheck, checkPattern: itpgCheckPattern,
+      windowRect, fullField, patch, ladder, rampBodies, ramp,
+    },
   };
 })(globalThis);
