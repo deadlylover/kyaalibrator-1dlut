@@ -9,6 +9,9 @@
 //     code by code. The strip under the chart shows each 8-bit level (or 10-bit code) at the row it reads and its
 //     output step: ≤ 0 means two levels merged (posterisation). Picking a level edits the row it reads, or with an
 //     approximate mapping the two rows around it, weighted by distance (raised cosine, feather ≥ 1).
+//   White balance: a layer over the table (LGLUT.wb), copying LG's 2-point / 22-point menu with finer steps and movable
+//     points. A state with a layer holds { base, wb }; row edits go to the base (under / over), sliders never do.
+//     Bypass flips between two states, Apply merges the layer into a plain state.
 //   TV: uploads only through LGApp.uploadRows (backup first, CAL_END always, read-back verify). Continuous upload (internally "live") is a calibration
 //     session (LGApp.startCalSession / calWrite / endCalSession): backup, one CAL_START (the TV's banner shows once),
 //     then each change is written ~0.15 s after the last one with no banner; every write first checks the screen
@@ -16,9 +19,9 @@
 //     ends (CAL_END) on Stop, the idle limit, a disconnect, another LUT loaded, or a failed check. Session autosaves to the parent's localStorage (lgweblut.editor.*) and exports to .json.
 (function () {
 'use strict';
-const L = globalThis.LGLUT, E = L && L.edit, App = globalThis.LGApp, host = document.getElementById('editor');
+const L = globalThis.LGLUT, E = L && L.edit, W = L && L.wb, App = globalThis.LGApp, host = document.getElementById('editor');
 if (!host) return;
-if (!E || !L.History || !App) {
+if (!E || !W || !L.History || !App) {
   host.innerHTML = '<h2>4 · Edit &amp; upload</h2><p class="bad">The editor needs a newer lut.js and app.html. Reload the page.</p>';
   return;
 }
@@ -58,6 +61,7 @@ const MODES = [
   { id: 'value', label: 'Value', name: 'Output value', desc: 'The table itself: what goes to the panel at each row. The dashed grey line is identity.' },
   { id: 'step', label: 'Step', name: 'Step from the row below', desc: 'How much each row rises over the one below; the dashed line is the step of an untouched table. Uneven steps are often on purpose: they even out the panel.' },
   { id: 'ref', label: 'Δ compare', name: 'Change from compare', desc: 'Each channel minus the compare state: exactly what differs from it.' },
+  { id: 'wb', label: 'WB change', name: 'White balance change', desc: 'What the white balance sliders add to or take from each row.' },
 ];
 // Inline icons (16 × 16, currentColor).
 const svg = (body, fill = false) => `<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" ${fill ? 'fill="currentColor" stroke="none"' : 'fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"'}>${body}</svg>`;
@@ -93,10 +97,19 @@ const MAPS = {
   direct: { label: 'Full-range RGB at Contrast 100', short: 'row = code', ...E.MAPPINGS.direct },
   custom: { label: 'Custom…', short: 'custom' },
 };
+const WB_STEPS = [
+  { id: 'click', label: '1 click', name: '1 click, as on the TV', title: 'One click of the TV\'s own menu: about 37 words at the point' },
+  { id: 'tenth', label: '0.1 click', name: '0.1 click', title: 'A tenth of a click: about 4 words at the point' },
+  { id: 'word', label: '1 word', name: '1 word', title: 'The smallest change the table can hold' },
+];
+const WB_NAMES = ['Red', 'Green', 'Blue', 'Luminance'], WB_DARK = W.levelRow(10);   // points up to here have their own, finer step
+const GAMMAS = { high2: 'BT.1886', high1: '2.4', medium: '2.2', low: '1.9' };
+const tempName = k => (k ? `${k < 0 ? 'Warm' : 'Cool'} ${Math.abs(k)}` : '0');
 const DEFAULT_PREFS = {
   mode: 'delta', units: 'words', step: 'w32', feather: 8, channels: [1, 1, 1], show: [1, 1, 1], tool: 'select',
   view: { x0: -0.5, x1: 160 }, mapping: 'full', custom: { blackCode: 0, whiteCode: 1023, whiteRow: 941 }, bits: 8, tab: 'rows',
   tview: 'rows', tdelta: 'id',     // Table tab: one line per row or per input level; Δ columns from identity or compare
+  panel: 'rows', wbTab: '22', wbStep: 'click', wbStepDark: 'tenth', wbShape: 'lg',
   calIdle: 5, v: 2,
 };
 const CAL_IDLE = [2, 5, 10, 20, 30];   // minutes without activity before live ends calibration mode
@@ -150,6 +163,7 @@ const S = {
   tv: null,                  // { words, at, mode, unverified } — what the editor last saw on the TV
   run: null,                 // a run of nudges: { key, base, baseNode, total, node }
   stroke: null,              // a pointer gesture in progress
+  wb: { i: 11, k: 1, part: 'high', hover: null },   // white balance panel: point (50 %), slider, 2-point group
   hover: null, space: false,
   prefs: clone(DEFAULT_PREFS), map: null,
   live: { on: false, busy: false, again: false, timer: 0, mode: null, backup: null, used: false },
@@ -381,9 +395,41 @@ const CSS = `
 #editor #ed-find { width: 70px; }
 #editor kbd { font: 11px ui-monospace, Menlo, monospace; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; background: var(--bg); }
 #editor .ed-empty .row { margin: 10px 0; }
+#editor #ed-panels { display: flex; }
+#editor #ed-panels > button { flex: 1; padding: 7px 10px; font-weight: 600; }
+#editor .ed-wbtop { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#editor #ed-wblevel { font-size: 13px; height: 30px; }
+#editor .ed-wbreach { font-size: 12.5px; line-height: 1.5; margin: 4px 0 8px; min-height: 38px; }
+#editor .wbs { display: grid; grid-template-columns: 78px 32px minmax(80px, 1fr) 32px 62px; gap: 6px; align-items: center; padding: 3px 6px; border-radius: 8px; border: 1px solid transparent; --c: var(--fg); }
+#editor .wbs.cR { --c: #e0443e; } #editor .wbs.cG { --c: #2fa84f; } #editor .wbs.cB { --c: #3b7dd8; }
+#editor .wbs.on { border-color: var(--c); }
+#editor .wbs .wbn { color: var(--c); font-weight: 600; font-size: 13px; cursor: default; }
+#editor .wbs input[type=range] { width: 100%; margin: 0; height: 22px; -webkit-appearance: none; appearance: none; cursor: pointer;
+  background: linear-gradient(var(--muted), var(--muted)) center / 2px 12px no-repeat, linear-gradient(var(--line), var(--line)) center / 100% 4px no-repeat; }
+#editor .wbs input[type=range]::-webkit-slider-runnable-track { height: 22px; background: none; }
+#editor .wbs input[type=range]::-moz-range-track { height: 22px; background: none; }
+#editor .wbs input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: 3px; border-radius: 50%; border: 2px solid var(--bg); background: var(--c); box-sizing: border-box; }
+#editor .wbs input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--bg); background: var(--c); box-sizing: border-box; }
+#editor .wbs input[type=range]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
+#editor .wbs button { height: 28px; padding: 0; font-size: 18px; line-height: 1; }
+#editor .wbs input[type=text] { text-align: right; font-size: 13px; width: 100%; box-sizing: border-box; font-variant-numeric: tabular-nums; color: var(--fg); }
+#editor .wbs.zero input[type=text] { color: var(--muted); }
+#editor .ed-wbg { font-size: 12px; font-weight: 600; color: var(--muted); margin: 8px 0 2px 6px; }
+#editor .ed-wbvals { font-size: 12px; margin: 6px 0 2px 6px; font-variant-numeric: tabular-nums; }
+#editor .ed-wbline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 9px 0 0; font-size: 12px; }
+#editor .ed-wbline > button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+#editor .ed-wbwarn { font-size: 12px; line-height: 1.45; margin: 9px 0 0; padding: 6px 9px; border-radius: 6px; border-left: 3px solid var(--try); background: color-mix(in srgb, var(--try) 9%, transparent); }
+#editor .ed-wbfoot { font-size: 12px; color: var(--muted); line-height: 1.45; margin: 9px 0 0; }
+#editor #ed-undernote { margin-bottom: 6px; color: var(--accent); }
+#editor #ed-chart.handle { cursor: ew-resize; }
 #editor .legend label { margin: 0 2px 0 0; gap: 3px; font-size: 12px; font-weight: 600; }
 `;
 
+const wbSlider = (part, k) => `<div class="wbs c${k < 3 ? CH[k] : 'W'}" data-part="${part}" data-k="${k}">
+  <span class="wbn" title="Double-click to set it to 0">${WB_NAMES[k]}</span><button data-d="-1" aria-label="${WB_NAMES[k]} down" title="Down one step (⇧ ×10)">−</button>
+  <input type="range" min="${-W.MAX}" max="${W.MAX}" step="1" value="0" aria-label="${WB_NAMES[k]} ${part === 'point' ? '' : part}">
+  <button data-d="1" aria-label="${WB_NAMES[k]} up" title="Up one step (⇧ ×10)">+</button><input type="text" value="0" aria-label="${WB_NAMES[k]} clicks" title="Clicks, −50 to 50. Type a number and press Enter">
+</div>`;
 function build() {
   const style = document.createElement('style');
   style.textContent = CSS;
@@ -498,7 +544,36 @@ function build() {
       <div class="ed-tl"><canvas id="ed-timeline"></canvas><div id="ed-tltip" class="tip" hidden></div></div>
     </div>
     <div class="ed-right">
+    <span class="seg" id="ed-panels"><button data-panel="rows" title="Edit single rows of the table">Rows</button><button data-panel="wb" title="LG's white balance menu with finer steps, on top of the table">White balance<span id="ed-wbon"></span></button></span>
+    <div class="ed-panel" id="ed-wb" hidden>
+      <div class="ed-titlerow"><h3 id="ed-wbtitle" class="ed-seltitle"></h3>
+        <span class="seg" id="ed-wbtabs"><button data-wbtab="2" class="small">2-point</button><button data-wbtab="22" class="small">22-point</button></span>
+        <span class="ed-movebtns" id="ed-wbmove"><button data-wbmove="-1" title="Previous point (←)">‹</button><button data-wbmove="1" title="Next point (→)">›</button></span></div>
+      <div id="ed-wbreach" class="ed-wbreach"></div>
+      <div id="ed-wb22">${[0, 1, 2, 3].map(k => wbSlider('point', k)).join('')}</div>
+      <div id="ed-wb2" hidden><div class="ed-wbg">High: bright end</div>${[0, 1, 2].map(k => wbSlider('high', k)).join('')}<div class="ed-wbg">Low: lower middle</div>${[0, 1, 2].map(k => wbSlider('low', k)).join('')}</div>
+      <div id="ed-wbvals" class="ed-wbvals"></div>
+      <div class="ed-wbline">Step <span class="seg" id="ed-wbstep">${WB_STEPS.map(s => `<button data-wbstep="${s.id}" class="small" title="${esc(s.title)}. Points up to 10 % keep their own step, finer to start with (, and .)">${s.label}</button>`).join('')}</span>
+        <span class="grow"></span>Shape <span class="seg" id="ed-wbshape"><button data-wbshape="lg" class="small" title="As the TV does it: straight lines between the points, and clicks that get smaller past 30">LG</button><button data-wbshape="smooth" class="small" title="A rounded curve through the points that never goes past one, with even clicks">Smooth</button></span></div>
+      <div class="ed-wbline" id="ed-wbpts">Point <select id="ed-wblevel" aria-label="Point"></select> at row <input id="ed-wbrow" type="number" step="1" title="Type a row to move this point, or drag its handle along the bottom of the chart">
+        <button id="ed-wbadd" class="small" title="Add a point halfway to the next one, on the curve as it is">+ Add point</button><button id="ed-wbremove" class="small" title="Remove this point: its neighbours join up">Remove</button>
+        <details class="menu" id="ed-wbplacemenu"><summary class="small">Points ▾</summary><div class="menu-body right rich">
+          <button id="ed-wblg"><b>Put back LG's 22 points</b><span class="d">At the rows the TV uses, row = 942 × level. Added points go; the other values stay.</span></button>
+          <button id="ed-wbinput"><b>Line up with the input signal</b><span class="d">Each level moves to the row that level of your source reads. Use it if Contrast isn't 85: LG's rows were only measured there.</span></button>
+        </div></details></div>
+      <div class="ed-wbline">Chart <span class="seg" id="ed-wbchart"><button data-wbchart="table" class="small" title="The whole table, as set in ⚙ Chart">Table</button><button data-wbchart="wb" class="small" title="Only what white balance adds or takes away">WB change</button></span><button id="ed-wbfit" class="small" title="Zoom the chart to the rows this slider changes (F)">Zoom to these rows</button></div>
+      <div id="ed-wbwarn" class="ed-wbwarn" hidden><span id="ed-wbwarntext"></span> <button id="ed-wbinstead" class="small" title="Takes the same amount off all three, so the colour change stays and nothing is cut off">Lower the other two instead</button></div>
+      <div class="ed-wbline"><button id="ed-wbbypass" title="Switch between the table with and without white balance (X)">Bypass</button><button id="ed-wbreset">Reset point</button><button id="ed-wbresetall" title="Every slider to 0, and LG's own 22 points">Reset all</button><span class="grow"></span><button id="ed-wbapply" title="Make white balance part of the table and set the sliders to 0. Undo brings them back">Apply to table</button></div>
+      <div class="ed-wbfoot"><span id="ed-wbbase"></span> <span id="ed-wbmatch"></span> Set the TV's Contrast and Black Level first: changing them later shifts every point.</div>
+      <div class="ed-wbline"><details class="menu" id="ed-wbbasemenu"><summary class="small" title="Start from the table the TV makes for a Gamma and Colour Temperature">Start from LG's own table ▾</summary><div class="menu-body rich">
+          <p class="d">An uploaded 1D LUT greys out the TV's Gamma and White Balance. This makes the table those settings would give.</p>
+          <div class="line">Gamma <select id="ed-wbgamma">${Object.entries(GAMMAS).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select></div>
+          <div class="line">Colour Temperature <input id="ed-wbtemp" type="range" min="-50" max="50" step="1" value="-50" aria-label="Colour Temperature"> <b id="ed-wbtempname"></b></div>
+          <button id="ed-wbload"><b>Load it…</b><span class="d">Asks first. The table you have now stays in the history.</span></button>
+        </div></details></div>
+    </div>
     <div class="ed-panel" id="ed-insp">
+      <div id="ed-undernote" class="small" hidden></div>
       <div class="ed-titlerow"><h3 id="ed-seltitle" class="ed-seltitle">No rows selected</h3>
         <span class="ed-movebtns" id="ed-movebtns"><button data-move="-1" title="Previous row (←). ⇧ extends the selection, ⌥ steps by level">‹</button><button data-move="1" title="Next row (→). ⇧ extends the selection, ⌥ steps by level">›</button></span></div>
       <div id="ed-selreads" class="small muted"></div>
@@ -588,6 +663,7 @@ function build() {
 <li><b>Show a test pattern</b> on the TV, such as near-black steps. (The Practice TV shows one above the chart.)</li>
 <li><b>Pick a step that looks wrong on the TV:</b> click its number in the strip under the chart (on the Practice TV, click the step on its screen), or a row in the <b>Table</b>. Go by the screen, not the numbers: a good table often has uneven steps, because it evens out the panel.</li>
 <li><b>Fix it</b> with the <b>+ / −</b> buttons on the right. <b>White</b> moves all three channels (brightness); <b>Red</b>, <b>Green</b> and <b>Blue</b> change the tint. <b>Step</b> is how far one press goes; <b>Feather</b> blends the change into the rows around it.</li>
+<li><b>Or use White balance</b> (top right), like the TV's own menu: pick a level, then move Red, Green, Blue or Luminance. It shows which rows and input levels each slider reaches. It sits on top of the table, so any slider can go back to 0; <b>Bypass</b> compares with and without, and <b>Apply to table</b> makes it permanent.</li>
 <li><b>Keep what you like.</b> <b>★ Save state</b> names a version. <b>Undo</b> goes back step by step, and nothing is ever lost: History and the timeline under the chart keep every step.</li>
 <li><b>Finish.</b> Stop continuous upload. Every upload backs up what the TV had first: <b>Open ▾</b> and the <b>Uploads</b> tab take you back to it.</li>
 </ol>
@@ -604,9 +680,10 @@ function build() {
 <tr><td><kbd>L</kbd></td><td>Lock / unlock the selected rows</td></tr>
 <tr><td><kbd>⌘Z</kbd> <kbd>⇧⌘Z</kbd></td><td>Undo / redo (Ctrl+Z / Ctrl+Y). Nothing is lost: undo then edit starts a branch, still on the timeline</td></tr>
 <tr><td><kbd>⌘S</kbd></td><td>Save state (name the current state)</td></tr>
-<tr><td><kbd>M</kbd></td><td>What the chart shows: change from identity → value → step → change from compare</td></tr>
+<tr><td><kbd>M</kbd></td><td>What the chart shows: change from identity → value → step → change from compare → white balance change</td></tr>
 <tr><td><kbd>1</kbd>…<kbd>5</kbd> <kbd>F</kbd> <kbd>0</kbd> <kbd>=</kbd> <kbd>−</kbd></td><td>Zoom: black, shadows, low, all, top · fit the selection · fit all · in / out</td></tr>
 <tr><td><kbd>Home</kbd> <kbd>End</kbd></td><td>Row 0 / the last row an input reaches</td></tr>
+<tr><td>White balance</td><td><kbd>←</kbd> <kbd>→</kbd> previous / next point · <kbd>R</kbd> <kbd>G</kbd> <kbd>B</kbd> <kbd>W</kbd> pick a slider (W: Luminance) · <kbd>↑</kbd> <kbd>↓</kbd> move it (<kbd>⇧</kbd> ×10) · <kbd>,</kbd> <kbd>.</kbd> step · <kbd>X</kbd> bypass</td></tr>
 <tr><td><kbd>U</kbd></td><td>Back up, then upload (asks first)</td></tr>
 <tr><td><kbd>Esc</kbd></td><td>Clear the selection, close this</td></tr>
 </table>
@@ -658,6 +735,10 @@ function sanitizePrefs(p) {
   if (!['history', 'states', 'uploads'].includes(p.tab)) p.tab = d.tab;   // 'session' moved to the title bar
   if (p.tview !== 'levels') p.tview = 'rows';
   if (p.tdelta !== 'cmp') p.tdelta = 'id';
+  if (p.panel !== 'wb') p.panel = 'rows';
+  if (p.wbTab !== '2') p.wbTab = '22';
+  for (const k of ['wbStep', 'wbStepDark']) if (!WB_STEPS.some(s => s.id === p[k])) p[k] = d[k];
+  if (p.wbShape !== 'smooth') p.wbShape = 'lg';
   if (!CAL_IDLE.includes(p.calIdle)) p.calIdle = d.calIdle;
   return p;
 }
@@ -731,9 +812,10 @@ function revealSel() {
   if (hi - lo + 6 > span) setView(lo - 3, hi + 3);
   else { const c = (lo + hi) / 2; setView(c - span / 2, c + span / 2); }
 }
-function fitSel() { if (S.sel) { const pad = Math.max(3, (S.sel.hi - S.sel.lo) * 0.25 + S.prefs.feather); setView(S.sel.lo - pad, S.sel.hi + pad, { animate: true }); } }
-function select(sel, { reveal = true, scroll = true } = {}) {
+function fitSel() { if (wbOpen()) wbFit(); else if (S.sel) { const pad = Math.max(3, (S.sel.hi - S.sel.lo) * 0.25 + S.prefs.feather); setView(S.sel.lo - pad, S.sel.hi + pad, { animate: true }); } }
+function select(sel, { reveal = true, scroll = true, wb = true } = {}) {
   S.sel = sel;
+  if (sel && wb && S.ready && wbPointsOpen()) wbPickNear(sel.code ? sel.code.x : (sel.lo + sel.hi) / 2);
   if (sel && reveal) revealSel();
   if (sel && scroll) scrollTableToSel();
   renderSoon();
@@ -798,10 +880,12 @@ function after(res, label, { edited = true } = {}) {
   note(msg, res && res.stuck ? 'bad' : '');
   renderSoon();
 }
+// res: an edit of under(), the table below white balance (the table itself when there is none).
 function commitEdit(res, label) {
-  if (E.wordsEqual(res.words, cur())) { note(`${label}: no change${res.stuck ? ' (locked rows hold it)' : ''}`); return false; }
+  if (E.wordsEqual(res.words, under())) { note(`${label}: no change${res.stuck ? ' (locked rows hold it)' : ''}`); return false; }
   S.run = null;
-  S.hist.add(res.words, { label });
+  const out = over(res.words, layer());
+  S.hist.add(out.words, { label, layer: out.layer });
   after(res, label);
   return true;
 }
@@ -816,21 +900,22 @@ function nudge(dir, { mult = 1, channels = S.prefs.channels } = {}) {
   const key = JSON.stringify([sel.lo, sel.hi, sel.code ? sel.code.x : null, channels, S.prefs.feather, st.mode, S.lockVer]);
   const r = S.run;
   const cont = !!r && r.key === key && S.hist.current === (r.node ?? r.baseNode) && (r.node === null || S.hist.canAmend());
-  const base = cont ? r.base : cur(), baseNode = cont ? r.baseNode : S.hist.current;
+  const base = cont ? r.base : under(), ly = cont ? r.ly : layer(), shown = cont ? r.shown : cur(), baseNode = cont ? r.baseNode : S.hist.current;
   const total = cont ? round6(r.total + amount) : amount;
   const res = E.nudge(base, { ...selOpts(sel), feather: S.prefs.feather, channels, mode: st.mode, amount: total, locks: S.locks });
   const label = `${chName(channels)} ${amountText(st.mode, total)} · ${where(sel)}`;
   if (E.wordsEqual(res.words, base)) {
     const had = cont && r.node !== null;
     if (had) S.hist.drop();
-    S.run = { key, base, baseNode, total, node: null };
+    S.run = { key, base, ly, shown, baseNode, total, node: null };
     const why = !total ? 'back where this run started'
       : st.mode === 'percent' ? 'rounds to no change yet (a small % of a dark row is under one word)' : 'no change (locked rows hold it)';
     after(null, `${label}: ${why}`, { edited: had });
     return;
   }
-  if (cont && r.node !== null) { S.hist.amend(res.words, label); r.total = total; }
-  else { S.hist.add(res.words, { label }); S.run = { key, base, baseNode, total, node: S.hist.current }; }
+  const out = over(res.words, ly, shown);
+  if (cont && r.node !== null) { S.hist.amend(out.words, label, out.layer); r.total = total; }
+  else { S.hist.add(out.words, { label, layer: out.layer }); S.run = { key, base, ly, shown, baseNode, total, node: S.hist.current }; }
   after(res, label);
 }
 function toolLine(fromBlack) {
@@ -839,14 +924,14 @@ function toolLine(fromBlack) {
   if (!fromBlack && hi - lo < 2) return note('Select at least 3 rows: the end rows stay and the rows between become a straight line.');
   if (fromBlack && hi < 2) return note('Select a row above 1: rows 0…that row become a straight line from black.');
   const label = fromBlack ? `Line from black to row ${hi}${ch.every(Boolean) ? ' (keeps its R:G:B)' : ` (${chName(ch)})`}` : `Line ${chName(ch)} · ${rowsText(lo, hi)}`;
-  commitEdit(E.line(cur(), { lo, hi, fromBlack, channels: ch, locks: S.locks }), label);
+  commitEdit(E.line(under(), { lo, hi, fromBlack, channels: ch, locks: S.locks }), label);
 }
 function toolRevert() {
   if (!needSel()) return;
   const c = cmpInfo();
   if (!c) return note('Nothing to compare with yet.');
   const { lo, hi } = S.sel;
-  commitEdit(E.revert(cur(), c.words, { lo, hi, feather: S.prefs.feather, channels: S.prefs.channels, locks: S.locks }),
+  commitEdit(E.revert(under(), cmpUnder(c), { lo, hi, feather: S.prefs.feather, channels: S.prefs.channels, locks: S.locks }),
     `Revert ${chName(S.prefs.channels)} · ${rowsText(lo, hi)} → ${c.label}`);
 }
 function toolLock() {
@@ -870,7 +955,16 @@ function setValue(row, c, text) {
   if (S.locks[row]) { note(`Row ${row} is locked (select it and press L to unlock).`, 'bad'); return; }
   if (w === cur()[c * N + row]) return;
   const ch = [0, 1, 2].map(i => (i === c ? 1 : 0));
-  commitEdit(E.paint(cur(), { lo: row, hi: row, channels: ch, locks: S.locks, value: () => w }), `Set ${CH[c]} row ${row} = ${fmtW(w)}`);
+  // Through white balance: find the value under it that shows as w (a gain can skip a word, so it may land one off).
+  const ly = layer(), i = c * N + row;
+  let v = ly ? W.under(ly.base, ly.wb)(row, c, w) : w, res, shown;
+  for (let k = 0; k < 4; k++) {
+    res = E.paint(under(), { lo: row, hi: row, channels: ch, locks: S.locks, value: () => v });
+    shown = over(res.words, ly).words[i];
+    if (shown === w) break;
+    v += w - shown;
+  }
+  if (commitEdit(res, `Set ${CH[c]} row ${row} = ${fmtW(shown)}`) && shown !== w) note(`Set ${CH[c]} row ${row} to ${fmtW(shown)}: white balance can't reach exactly ${fmtW(w)} here`);
 }
 function setFeather(v) { setPref('feather', Math.max(0, Math.min(64, Math.round(v)))); S.run = null; note(`Feather ${S.prefs.feather} row${S.prefs.feather === 1 ? '' : 's'}${S.prefs.feather ? ' (the change fades out over these rows each side)' : ' (hard edges)'}`); }
 function stepBy(d) {
@@ -878,6 +972,391 @@ function stepBy(d) {
   setPref('step', STEPS[i].id); note(`Step ${STEPS[i].label}`);
 }
 function solo(c) { setPref('channels', c === 'w' ? [1, 1, 1] : [0, 1, 2].map(i => (i === c ? 1 : 0))); note(`Arrow keys move ${c === 'w' ? 'all channels (W)' : CH[c]}`); }
+
+// ---------------------------------------------------------------- white balance panel
+
+// LG's 2-point / 22-point menu as a layer over the table (LGLUT.wb). A state with a layer keeps the table under it, so
+// sliders always start from untouched words. With no layer yet the panel shows a draft: all zero, not in the history.
+const layer = () => (S.hist.head && S.hist.head.layer) || null;
+const under = () => { const l = layer(); return l ? l.base : cur(); };   // what row edits work on
+function over(base, ly, hold = cur()) {
+  return ly ? { words: W.compose(base, ly.wb, { locks: S.locks, hold }).words, layer: { base, wb: ly.wb } } : { words: base, layer: null };
+}
+const cmpUnder = c => (layer() && c.id !== null && S.hist.get(c.id) && S.hist.get(c.id).layer ? S.hist.get(c.id).layer.base : c.words);
+function wbNow() {
+  const l = layer();
+  if (l) return l.wb;
+  const key = `${S.hist.current}|${S.ver}|${S.prefs.wbShape}`;
+  if (S.wb.draftKey !== key) { S.wb.draft = W.create(cur(), S.prefs.wbShape); S.wb.draftKey = key; }
+  return S.wb.draft;
+}
+const wbOpen = () => S.prefs.panel === 'wb' && S.hist.size > 0;
+const wbPointsOpen = () => wbOpen() && S.prefs.wbTab === '22';
+const wbI = () => (S.wb.i = Math.max(0, Math.min(S.wb.i, wbNow().points.length - 1)));
+const wbPart = () => (S.prefs.wbTab === '22' ? 'point' : S.wb.part);
+const pointName = p => (p.level === null ? `row ${p.row}` : `${p.level} %`);
+const clicks = u => trimZeros((Math.abs(u) / W.UNIT).toFixed(2)).replace(/^/, u > 0 ? '+' : u < 0 ? '−' : '');
+const wbDark = () => wbPart() === 'point' && wbNow().points[wbI()].row <= WB_DARK;
+const wbStepId = () => (wbDark() ? S.prefs.wbStepDark : S.prefs.wbStep);
+function wbStepUnits(part, k) {
+  const id = wbStepId(), wb = wbNow();
+  if (id !== 'word') return id === 'click' ? W.UNIT : W.UNIT / 10;
+  if (part !== 'point') return W.WORD[part];
+  const n = wb.shape === 'smooth' && k < 3 ? 192 : wb.ref.n[k === 3 ? 1 : k] + wb.high[k === 3 ? 1 : k] / (2 * W.UNIT);   // Luminance: one word of green
+  return Math.round(W.WORD.point * 192 / n);
+}
+// What the open slider reaches: { lo, hi, row (the peak), w (0…1 per row), name }.
+function wbTarget() {
+  const wb = wbNow(), part = wbPart();
+  const key = `${part}|${part === 'point' ? `${wbI()}|${wb.shape}|${wb.points.map(p => p.row)}` : ''}|${S.map.lastRow}`;
+  if (S.wb.targetKey === key) return S.wb.target;
+  let w, row, name;
+  if (part === 'point') { w = W.influence(wb, wbI()); row = wb.points[wbI()].row; name = pointName(wb.points[wbI()]); }
+  else if (part === 'low') {
+    const [a, b, c, d] = W.LOW_ROWS;
+    w = Float64Array.from({ length: N }, (_, r) => (r <= a || r >= d ? 0 : r < b ? (r - a) / (b - a) : r > c ? (d - r) / (d - c) : 1)); row = Math.round((b + c) / 2); name = 'Low';
+  } else { w = Float64Array.from({ length: N }, (_, r) => r / (N - 1)); row = S.map.lastRow; name = 'High'; }
+  let lo = 0, hi = N - 1;
+  while (lo < N - 1 && !(w[lo] > 0)) lo++;
+  while (hi > lo && !(w[hi] > 0)) hi--;
+  S.wb.targetKey = key;
+  return (S.wb.target = { lo, hi, row, w, name });
+}
+// First and last input level that reads rows lo…hi; the level whose row is nearest to `row`.
+function levelSpan(lo, hi, bits) {
+  const m = S.map, [a, b] = m.levelRange(bits);
+  let f = null, l = null;
+  for (let v = a; v <= b; v++) { const x = m.rowOfCode(codeOfLevel(v, bits)); if (m.exact ? x >= lo && x <= hi : x > lo - 1 && x < hi + 1) { f ??= v; l = v; } }
+  return f === null ? null : [f, l];
+}
+function nearestLevel(row, bits) {
+  const m = S.map, [a, b] = m.levelRange(bits);
+  let best = a, bd = Infinity;
+  for (let v = a; v <= b; v++) { const d = Math.abs(m.rowOfCode(codeOfLevel(v, bits)) - row); if (d < bd) { bd = d; best = v; } }
+  return best;
+}
+// What the strip, the overview and the Practice TV outline: the picked rows, or what the open slider reaches.
+function markSel() {
+  if (!wbOpen()) return S.sel;
+  const t = wbTarget(), bits = S.prefs.bits, level = nearestLevel(t.row, bits), code = codeOfLevel(level, bits);
+  return { lo: t.lo, hi: t.hi, code: { code, bits, level, x: S.map.rowOfCode(code) }, wb: true };
+}
+function wbLimits() {
+  const l = layer();
+  if (!l) return { clipped: null, floored: null, moved: null, stuck: 0 };
+  const key = `${S.ver}|${S.lockVer}|${S.map.lastRow}`;
+  if (S.wb.limKey !== key) { S.wb.lim = W.compose(l.base, l.wb, { locks: S.locks, hold: cur(), lastRow: S.map.lastRow }); S.wb.limKey = key; }
+  return S.wb.lim;
+}
+
+// New settings → the history. Changes with the same key are one step, like a run of nudges, and it disappears if the
+// sliders come back to where the run started.
+function wbCommit(next, label, key = null) {
+  if (!S.hist.size || (S.stroke && S.stroke.kind !== 'wbpoint')) return;
+  const r = S.run, cont = !!(key && r && r.key === key && r.lockVer === S.lockVer && S.hist.current === (r.node ?? r.baseNode) && (r.node === null || S.hist.canAmend()));
+  const start = cont ? r.start : { words: cur(), base: under(), layer: layer() }, baseNode = cont ? r.baseNode : S.hist.current;
+  const back = start.layer && !start.layer.wb.on;
+  const wb = { ...next, on: true }, res = W.compose(start.base, wb, { locks: S.locks, hold: start.words });
+  const ly = W.isZero(wb) && W.isStandard(wb) ? null : { base: start.base, wb };
+  if (!ly && S.prefs.wbShape !== wb.shape) { S.prefs.wbShape = wb.shape; savePrefsSoon(); }
+  const keep = node => { S.run = key ? { key, lockVer: S.lockVer, start, baseNode, node } : null; };
+  if (E.wordsEqual(res.words, start.words) && JSON.stringify(ly && ly.wb) === JSON.stringify(start.layer && start.layer.wb)) {
+    const had = cont && r.node !== null;
+    if (had) S.hist.drop();
+    keep(null);
+    after(null, `${label}: back where it started`, { edited: had });
+    return;
+  }
+  if (cont && r.node !== null) { S.hist.amend(res.words, label, ly); keep(r.node); }
+  else { S.hist.add(res.words, { label, layer: ly }); keep(S.hist.current); }
+  after(null, `${label}${back ? ' · Bypass is off again' : ''}`);
+}
+const wbValue = (wb, part, k) => (part === 'point' ? wb.points[wbI()].v[k] : wb[part][k]);
+function wbSet(part, k, units) {
+  const now = wbNow(), u = Math.max(-W.MAX, Math.min(W.MAX, Math.round(units)));
+  S.wb.k = k; if (part !== 'point') S.wb.part = part;
+  if (wbValue(now, part, k) === u) {
+    if (Math.abs(units) > W.MAX) note('±50 clicks is the end of the slider, as on the TV.');
+    renderSoon(); return;
+  }
+  const wb = W.copy(now), p = part === 'point' ? wb.points[wbI()] : null;
+  if (p) p.v[k] = u; else wb[part][k] = u;
+  wbCommit(wb, `WB ${p ? pointName(p) : part === 'high' ? 'High' : 'Low'} · ${WB_NAMES[k]} ${clicks(u)}`, `wb:${part}:${p ? p.row : ''}:${k}`);
+}
+const wbNudge = (part, k, dir, mult = 1) => wbSet(part, k, wbValue(wbNow(), part, k) + dir * mult * wbStepUnits(part, k));
+function wbSetStep(id) {
+  setPref(wbDark() ? 'wbStepDark' : 'wbStep', id);
+  note(`White balance step: ${WB_STEPS.find(s => s.id === id).name}${wbDark() ? ' (for points up to 10 %, which keep their own step)' : ''}`);
+}
+function wbPick(i, { reveal = true } = {}) {
+  S.wb.i = Math.max(0, Math.min(wbNow().points.length - 1, i));
+  if (reveal) {
+    const { row, lo, hi } = wbTarget(), v = viewGoal();
+    if (row < v.x0 + 1 || row > v.x1 - 1) { const half = Math.max((v.x1 - v.x0) / 2, (hi - lo) * 0.7); setView(row - half, row + half, { animate: true }); }
+  }
+  renderSoon();
+}
+function wbPickNear(row) {
+  const ps = wbNow().points;
+  wbPick(ps.reduce((best, p, i) => (Math.abs(p.row - row) < Math.abs(ps[best].row - row) ? i : best), 0), { reveal: false });
+}
+function wbFit() { const { lo, hi } = wbTarget(), pad = Math.max(4, (Math.min(hi, N - 1) - lo) * 0.15); setView(lo - pad, hi + pad, { animate: true }); }
+function wbBypass() {
+  const l = layer();
+  if (!l) { note('Nothing to bypass: every white balance slider is at 0.'); return; }
+  const on = !l.wb.on, only = wb => JSON.stringify({ ...wb, on: null }), head = S.hist.head;
+  const twin = n => !!(n && n.layer && n.layer.wb.on === on && only(n.layer.wb) === only(l.wb) && E.wordsEqual(n.layer.base, l.base));
+  // Flipping back and forth goes between the same two states, so it doesn't fill the history.
+  const to = [S.hist.get(head.parent), ...S.hist.children(head.id)].find(twin), label = on ? 'White balance on' : 'White balance bypassed';
+  S.run = null;
+  if (to) S.hist.jump(to.id);
+  else { const ly = { base: l.base, wb: { ...l.wb, on } }; S.hist.add(over(l.base, ly).words, { label, layer: ly }); }
+  after(null, on ? 'White balance is on again' : 'White balance bypassed: this is the table without it');
+}
+function wbApply() {
+  const l = layer();
+  if (!l) { note('Nothing to apply: every white balance slider is at 0.'); return; }
+  if (!l.wb.on) { note('White balance is bypassed. Turn Bypass off, then apply it.'); return; }
+  S.run = null; S.prefs.wbShape = l.wb.shape; savePrefsSoon();
+  S.hist.add(cur(), { label: 'White balance applied to the table' });
+  after(null, 'White balance is now part of the table, and the sliders are back at 0. Undo brings them back.');
+}
+function wbReset(all) {
+  const wb = W.copy(wbNow());
+  if (all) { wb.high = [0, 0, 0]; wb.low = [0, 0, 0]; wb.points = W.create(under()).points; wbCommit(wb, 'WB reset'); wbI(); return; }
+  if (wbPart() === 'point') { const p = wb.points[wbI()]; p.v = [0, 0, 0, 0]; wbCommit(wb, `WB ${pointName(p)} reset`); }
+  else { wb.high = [0, 0, 0]; wb.low = [0, 0, 0]; wbCommit(wb, 'WB 2-point reset'); }
+}
+function wbShape(shape) {
+  if (wbNow().shape === shape) return;
+  S.prefs.wbShape = shape; savePrefsSoon();
+  if (layer()) wbCommit({ ...W.copy(wbNow()), shape }, `WB shape ${shape === 'lg' ? 'LG' : 'Smooth'}`);
+  else { note(`White balance shape: ${shape === 'lg' ? 'LG, straight lines as the TV does it' : 'Smooth, rounded curves with even steps'}`); renderSoon(); }
+}
+function wbMoveTo(row, key = null) {
+  const wb = wbNow(), i = wbI(), [a, b] = W.room(wb, i);
+  if (!Number.isFinite(row)) return;
+  const next = W.movePoint(wb, i, row), p = next.points[i];
+  if (p.row === wb.points[i].row) { if (Math.round(row) !== p.row) note(`This point can sit at rows ${a}–${b}: between its neighbours.`); renderSoon(); return; }
+  wbCommit(next, `WB point moved to row ${p.row}`, key);
+}
+function wbAdd() {
+  const wb = wbNow(), i = wbI(), ps = wb.points, at = ps[i].row, up = i + 1 < ps.length ? ps[i + 1].row : N, down = i ? ps[i - 1].row : 0;
+  const row = up - at > 1 && i + 1 < ps.length ? Math.round((at + up) / 2) : Math.round((at + down) / 2), next = W.addPoint(wb, row);
+  if (!next) { note('No room for another point here.'); return; }
+  wbCommit(next, `WB point added at row ${row}`);
+  S.wb.i = next.points.findIndex(p => p.row === row);
+  note(`Added a point at row ${row}. Drag its handle on the chart, or type a row, to move it.`);
+}
+function wbRemove() {
+  const wb = wbNow(), p = wb.points[wbI()], next = W.removePoint(wb, wbI());
+  if (!next) { note('The last point stays.'); return; }
+  wbCommit(next, `WB point ${pointName(p)} removed`); wbI();
+}
+function wbPlace(input) {
+  const m = S.map, wb = wbNow();
+  const next = W.placePoints(wb, input ? l => Math.round(m.rowOfCode(Math.round(m.blackCode + (m.whiteCode - m.blackCode) * l / 100))) : undefined);
+  if (!next) { note('The points don\'t fit this input signal.', 'bad'); return; }
+  wbCommit(next, input ? `WB points lined up with ${MAPS[S.prefs.mapping].short}` : 'WB points back on LG\'s rows'); wbI();
+}
+// A channel raised past full scale: take the same amount off all three instead, so the balance is kept in range.
+function wbInstead() {
+  const cl = wbLimits().clipped, wb = wbNow(), part = wbPart() === 'low' ? 'high' : wbPart();
+  if (!cl || !wb.on) return null;
+  const v = part === 'point' ? wb.points[wbI()].v : wb.high, most = Math.max(...[0, 1, 2].map(c => (cl.channels[c] ? v[c] : 0)));
+  if (!(most > 0) || [0, 1, 2].some(c => v[c] - most < -W.MAX)) return null;
+  return () => {
+    const next = W.copy(wb), t = part === 'point' ? next.points[wbI()].v : next.high;
+    for (let c = 0; c < 3; c++) t[c] -= most;
+    wbCommit(next, `WB ${part === 'point' ? pointName(next.points[wbI()]) : 'High'} · lowered the others instead`);
+  };
+}
+async function loadLGTable() {
+  const gamma = $('ed-wbgamma').value, k = Math.round(Number($('ed-wbtemp').value)) || 0;
+  $('ed-wbbasemenu').open = false;
+  const name = `${GAMMAS[gamma]} · ${tempName(k)}`;
+  if (!(await askText(`Load LG's own table for Gamma ${GAMMAS[gamma]}, Colour Temperature ${tempName(k)}?\nIt is worked out from the rules measured on one C4 (Filmmaker, SDR, Contrast 85 / Black Level 50), not read from your TV. It replaces the table you are editing; that one stays in the history.\n\nUploading it replaces whatever calibration the TV has (the TV's LUT is still backed up first).`, { ok: 'Load it' }))) return;
+  load(W.lgTable(gamma, k), `LG table · ${name}`, { lgTable: true });
+}
+
+function wbReachText(t) {
+  const m = S.map, ten = levelSpan(t.lo, t.hi, 10), eight = levelSpan(t.lo, t.hi, 8), hi = Math.min(t.hi, m.lastRow);
+  const reads = ten ? ` · read by codes ${m.exact ? '' : '≈ '}${ten[0]}–${ten[1]}${eight ? ` · 8-bit ${eight[0]}–${eight[1]}` : ''}` : ' · above white: no input level reaches them';
+  if (wbPart() === 'high') return `<b>High</b> scales every row by the same share: most at white (row ${m.lastRow}), nothing at black.`;
+  if (wbPart() === 'low') return `<b>Low</b> changes rows ${t.lo}–${t.hi}, in full from ${W.LOW_ROWS[1]} to ${W.LOW_ROWS[2]}${reads}. It leaves near black alone; use the 22-point levels there.`;
+  let peak;
+  const c10 = nearestLevel(t.row, 10), c8 = nearestLevel(t.row, 8), r8 = m.rowOfCode(m.code8(c8));
+  const near8 = `8-bit ${c8}${m.exact && r8 === t.row ? '' : ` is nearest (row ${rowText(r8)})`}`;
+  if (t.row > m.lastRow) peak = t.w[m.lastRow] > 0 ? `just above white. White reads row ${m.lastRow} and gets ${Math.round(t.w[m.lastRow] * 100)} % of it` : 'above white: no input level reads it';
+  else if (m.isUnread(t.row)) {
+    const a = nearestLevel(t.row - 1, 10), b = nearestLevel(t.row + 1, 10);
+    peak = `no video code reads this row itself; codes ${a} (row ${m.rowOfCode(a)}) and ${b} (row ${m.rowOfCode(b)}) are next to it`;
+  } else peak = `read by code ${m.exact ? '' : '≈ '}${c10} · ${near8}`;
+  return `<b>Peak: row ${t.row}</b> · ${peak}<br><b>Changes rows ${t.lo}–${hi}</b>${reads}`;
+}
+function renderWB() {
+  const open = wbOpen(), l = layer(), wb = wbNow();
+  for (const b of $('ed-panels').children) b.classList.toggle('on', b.dataset.panel === S.prefs.panel);
+  $('ed-wbon').textContent = !l ? '' : l.wb.on ? ' · on' : ' · bypassed';
+  $('ed-insp').hidden = open; $('ed-wb').hidden = !open;
+  $('ed-undernote').hidden = !l;
+  $('ed-undernote').textContent = l ? `White balance is ${l.wb.on ? 'on' : 'bypassed'}. Row edits go into the table under it.` : '';
+  if (!open) return;
+  const two = S.prefs.wbTab === '2', i = wbI(), p = wb.points[i], t = wbTarget(), base = under(), now = cur(), m = S.map;
+  for (const b of $('ed-wbtabs').children) b.classList.toggle('on', b.dataset.wbtab === S.prefs.wbTab);
+  $('ed-wb2').hidden = !two; $('ed-wb22').hidden = $('ed-wbpts').hidden = two;
+  $('ed-wbtitle').textContent = two ? (S.wb.part === 'high' ? 'High' : 'Low') : pointName(p);
+  $('ed-wbmove').hidden = two;
+  $('ed-wbreach').innerHTML = wbReachText(t);
+  const opts = wb.points.map((q, j) => `<option value="${j}">${pointName(q)}${q.v.some(Boolean) ? ' •' : ''}</option>`).join('');
+  if (opts !== S.wb.optKey && document.activeElement !== $('ed-wblevel')) { $('ed-wblevel').innerHTML = opts; S.wb.optKey = opts; }
+  $('ed-wblevel').value = String(i);
+  for (const el of $('ed-wb').querySelectorAll('.wbs')) {
+    const part = el.dataset.part, k = +el.dataset.k;
+    if ((part === 'point') === two) continue;
+    const u = wbValue(wb, part, k), [range, num] = [el.querySelector('input[type=range]'), el.querySelector('input[type=text]')];
+    range.value = u;
+    range.setAttribute('aria-valuetext', `${clicks(u)} clicks`);
+    if (document.activeElement !== num) num.value = clicks(u);
+    el.classList.toggle('on', part === wbPart() && k === S.wb.k);
+    el.classList.toggle('zero', !u);
+  }
+  // Row values at the peak, or at white / the middle for 2-point.
+  const row = Math.min(t.row, m.lastRow);
+  $('ed-wbvals').innerHTML = `Row ${row} now: ${CH.map((c, j) => `<b class="c${c}">${c}</b> ${fmtW(now[j * N + row])} (${fmtD(now[j * N + row] - base[j * N + row])})`).join(' · ')} <span class="muted">${esc(UNITS[S.prefs.units].label)}</span>`;
+  const sid = wbStepId();
+  for (const b of $('ed-wbstep').children) b.classList.toggle('on', b.dataset.wbstep === sid);
+  for (const b of $('ed-wbshape').children) b.classList.toggle('on', b.dataset.wbshape === wb.shape);
+  for (const b of $('ed-wbchart').children) b.classList.toggle('on', (b.dataset.wbchart === 'wb') === (S.prefs.mode === 'wb'));
+  if (document.activeElement !== $('ed-wbrow')) $('ed-wbrow').value = p.row;
+  [$('ed-wbrow').min, $('ed-wbrow').max] = W.room(wb, i);
+  $('ed-wbremove').disabled = wb.points.length < 2;
+  $('ed-wbbypass').disabled = $('ed-wbapply').disabled = $('ed-wbresetall').disabled = !l;
+  $('ed-wbapply').disabled = !l || !l.wb.on;
+  $('ed-wbbypass').classList.toggle('on', !!l && !l.wb.on);
+  $('ed-wbbypass').textContent = l && !l.wb.on ? 'Bypassed: turn back on' : 'Bypass';
+  $('ed-wbreset').textContent = two ? 'Reset 2-point' : 'Reset point';
+  $('ed-wbreset').disabled = two ? ![...wb.high, ...wb.low].some(Boolean) : !p.v.some(Boolean);
+  // What the limits did, and whether the TV's own menu could do the same.
+  const lim = l && l.wb.on ? wbLimits() : { clipped: null, floored: null, moved: null }, warn = [];
+  const chans = x => CH.map((c, j) => (x.channels[j] ? ['Red', 'Green', 'Blue'][j] : null)).filter(Boolean).join(' and ');
+  if (lim.clipped) warn.push(`${chans(lim.clipped)} would go past full scale: ${rowsText(lim.clipped.first, lim.clipped.last)} stop there (up to ${fmtW(lim.clipped.most)} ${UNITS[S.prefs.units].label} cut off).`);
+  if (lim.floored) warn.push(`${chans(lim.floored)} would go below 0: ${rowsText(lim.floored.first, lim.floored.last)} stay at 0.`);
+  if (lim.moved) warn.push(`${chans(lim.moved)}: ${plural(lim.moved.rows, 'row')} between ${lim.moved.first} and ${lim.moved.last} moved by up to ${fmtW(lim.moved.most)} ${UNITS[S.prefs.units].label}, so the table never falls.`);
+  $('ed-wbwarn').hidden = !warn.length;
+  $('ed-wbwarntext').textContent = warn.join(' ');
+  $('ed-wbinstead').hidden = !wbInstead();
+  if (S.wb.srcBase !== base) { S.wb.srcBase = base; S.wb.src = W.lgSource(base); }
+  const src = S.wb.src, srcName = src ? `${GAMMAS[src.gamma]}, ${tempName(src.temperatures[0])}` : '';
+  $('ed-wbbase').textContent = src ? `Under it: LG's own table (Gamma ${srcName}).` : 'Under it: the table you loaded or edited.';
+  $('ed-wbmatch').textContent = wb.shape === 'smooth' ? 'Smooth is our own shape; the TV\'s menu can\'t make it.'
+    : !W.isStandard(wb) ? 'LG\'s shape, with points the TV\'s menu doesn\'t have.'
+    : [...wb.high, ...wb.low, ...wb.points.flatMap(q => q.v)].some(u => u % W.UNIT) ? 'LG\'s shape, with finer steps than the TV\'s menu has.'
+    : src && W.isLG(wb) && !warn.length ? 'The same numbers in the TV\'s own menu make this exact table (checked on one C4: Filmmaker, SDR, Contrast 85 / Black Level 50).'
+    : 'LG\'s shape and whole clicks.';
+}
+// Chart: how much of the slider each row gets, the peak, and the points as handles along the bottom.
+const WB_HANDLE_Y = 9;
+function drawWBReach(g, w, ph, r0, r1, th) {
+  const t = wbTarget();
+  for (let r = Math.max(r0, t.lo); r <= Math.min(r1, t.hi); r++) {
+    g.fillStyle = `rgba(${th.sel},${(0.03 + 0.19 * t.w[r]).toFixed(3)})`;
+    g.fillRect(xOf(r - 0.5, w), PAD.t, Math.max(1, xOf(r + 0.5, w) - xOf(r - 0.5, w)), ph);
+  }
+  if (wbPart() !== 'point') return;
+  g.strokeStyle = th.accent; g.lineWidth = 1.5; g.setLineDash([5, 3]);
+  g.beginPath(); g.moveTo(xOf(t.row, w), PAD.t); g.lineTo(xOf(t.row, w), PAD.t + ph); g.stroke(); g.setLineDash([]);
+}
+function drawWBHandles(g, w, ph, th) {
+  const wb = wbNow(), y = PAD.t + ph - WB_HANDLE_Y, sel = wbI();
+  g.lineWidth = 1.5; g.font = '11px -apple-system, BlinkMacSystemFont, sans-serif'; g.textBaseline = 'middle';
+  wb.points.forEach((p, i) => {
+    const x = xOf(p.row, w);
+    if (i === sel || x < PAD.l - 8 || x > w - PAD.r + 8) return;
+    g.beginPath(); g.arc(x, y, S.wb.hover === i ? 5.5 : 4, 0, 7);
+    g.fillStyle = p.v.some(Boolean) ? th.accent : th.bg; g.fill(); g.strokeStyle = th.accent; g.stroke();
+  });
+  const p = wb.points[sel], x = xOf(p.row, w), text = pointName(p), tw = g.measureText(text).width + 12;
+  if (x < PAD.l - 8 || x > w - PAD.r + 8) return;
+  const bx = Math.max(PAD.l, Math.min(w - PAD.r - tw, x - tw / 2));
+  g.fillStyle = th.accent; g.beginPath(); g.roundRect(bx, y - 8, tw, 16, 8); g.fill();
+  g.fillStyle = th.bg; g.textAlign = 'center'; g.fillText(text, bx + tw / 2, y + 0.5);
+}
+function wbHandleAt(px, py) {
+  if (!wbPointsOpen() || Math.abs(py - (S.geo.h - PAD.b - WB_HANDLE_Y)) > 11) return null;
+  let best = null, bd = 10;
+  const sel = wbI();
+  wbNow().points.forEach((p, i) => { const d = Math.max(0, Math.abs(xOf(p.row, S.geo.w) - px) - (i === sel ? 14 : 0)); if (d < bd) { bd = d; best = i; } });
+  return best;
+}
+function setPanel(id) {
+  if (id === S.prefs.panel) return;
+  setPref('panel', id);
+  if (id !== 'wb') { S.wb.hover = null; if (S.prefs.mode === 'wb') setPref('mode', S.wb.prevMode || 'delta'); return; }
+  wbStart();
+}
+// Start on a point the chart is already showing.
+function wbStart() {
+  const v = viewGoal(), row = wbNow().points[wbI()].row;
+  if (row < v.x0 || row > v.x1) wbPickNear(S.sel && S.sel.hi >= v.x0 && S.sel.lo <= v.x1 ? (S.sel.lo + S.sel.hi) / 2 : (v.x0 + v.x1) / 2);
+}
+function wireWB() {
+  $('ed-panels').addEventListener('click', e => { const b = e.target.closest('button[data-panel]'); if (b) setPanel(b.dataset.panel); });
+  $('ed-wbtabs').addEventListener('click', e => { const b = e.target.closest('button[data-wbtab]'); if (b) { if (b.dataset.wbtab === '2' && S.wb.k > 2) S.wb.k = 0; setPref('wbTab', b.dataset.wbtab); } });
+  $('ed-wblevel').addEventListener('change', e => { wbPick(+e.target.value); e.target.blur(); });
+  $('ed-wbmove').addEventListener('click', e => { const b = e.target.closest('button[data-wbmove]'); if (b) wbPick(wbI() + +b.dataset.wbmove); });
+  const box = $('ed-wb'), of = e => { const el = e.target.closest('.wbs'); return el && { part: el.dataset.part, k: +el.dataset.k }; };
+  const focus = s => { S.wb.k = s.k; if (s.part !== 'point') S.wb.part = s.part; renderSoon(); };
+  box.addEventListener('pointerdown', e => { const s = of(e); if (!s) return; focus(s); if (e.target.type === 'range') S.run = null; });   // each drag is its own step
+  box.addEventListener('focusin', e => { const s = of(e); if (s) focus(s); });
+  box.addEventListener('input', e => {
+    const s = of(e);
+    if (!s || e.target.type !== 'range') return;
+    const st = wbStepUnits(s.part, s.k);
+    wbSet(s.part, s.k, Math.round(Number(e.target.value) / st) * st);
+  });
+  box.addEventListener('click', e => { const s = of(e), b = e.target.closest('button[data-d]'); if (s && b) wbNudge(s.part, s.k, +b.dataset.d, e.shiftKey ? 10 : 1); });
+  box.addEventListener('dblclick', e => { const s = of(e); if (s && e.target.closest('.wbn')) wbSet(s.part, s.k, 0); });
+  const typed = (s, inp) => {
+    const text = inp.value.trim().replace(/[−–]/g, '-').replace(',', '.'), v = Number(text);
+    if (inp.value === clicks(wbValue(wbNow(), s.part, s.k))) return;   // not changed: keep what rounding hides
+    if (!text || !Number.isFinite(v)) { note(`"${inp.value}" isn't a number of clicks`, 'bad'); renderSoon(); return; }
+    S.run = null; wbSet(s.part, s.k, v * W.UNIT);
+  };
+  box.addEventListener('keydown', e => {
+    const s = of(e);
+    if (!s) return;
+    const d = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[e.key];
+    if (e.target.type === 'range' && d && !e.metaKey && !e.ctrlKey) { e.preventDefault(); e.stopPropagation(); wbNudge(s.part, s.k, d, e.shiftKey ? 10 : 1); }
+    else if (e.target.type === 'text') {
+      if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); }
+      else if (e.key === 'Escape') { e.target.value = clicks(wbValue(wbNow(), s.part, s.k)); e.target.blur(); }
+      else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); typed(s, e.target); wbNudge(s.part, s.k, d, e.shiftKey ? 10 : 1); e.target.value = clicks(wbValue(wbNow(), s.part, s.k)); }
+      e.stopPropagation();
+    }
+  });
+  box.addEventListener('change', e => { const s = of(e); if (s && e.target.type === 'text') typed(s, e.target); });
+  $('ed-wbstep').addEventListener('click', e => { const b = e.target.closest('button[data-wbstep]'); if (b) wbSetStep(b.dataset.wbstep); });
+  $('ed-wbshape').addEventListener('click', e => { const b = e.target.closest('button[data-wbshape]'); if (b) wbShape(b.dataset.wbshape); });
+  $('ed-wbchart').addEventListener('click', e => {
+    const b = e.target.closest('button[data-wbchart]');
+    if (!b) return;
+    if (b.dataset.wbchart !== 'wb') { if (S.prefs.mode === 'wb') setPref('mode', S.wb.prevMode || 'delta'); }
+    else if (S.prefs.mode !== 'wb') { S.wb.prevMode = S.prefs.mode; setPref('mode', 'wb'); }
+  });
+  $('ed-wbfit').onclick = wbFit;
+  $('ed-wbbypass').onclick = wbBypass; $('ed-wbapply').onclick = wbApply;
+  $('ed-wbreset').onclick = () => wbReset(false); $('ed-wbresetall').onclick = () => wbReset(true);
+  $('ed-wbadd').onclick = wbAdd; $('ed-wbremove').onclick = wbRemove;
+  $('ed-wbrow').addEventListener('change', e => wbMoveTo(e.target.value === '' ? NaN : Number(e.target.value)));
+  $('ed-wbrow').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur(); e.stopPropagation(); });
+  $('ed-wblg').onclick = () => { $('ed-wbplacemenu').open = false; wbPlace(false); };
+  $('ed-wbinput').onclick = () => { $('ed-wbplacemenu').open = false; wbPlace(true); };
+  $('ed-wbinstead').onclick = () => { const f = wbInstead(); if (f) f(); };
+  const temp = () => { $('ed-wbtempname').textContent = tempName(Number($('ed-wbtemp').value)); };
+  $('ed-wbtemp').addEventListener('input', temp); temp();
+  $('ed-wbload').onclick = loadLGTable;
+}
 
 // ---------------------------------------------------------------- history navigation
 
@@ -927,7 +1406,7 @@ function load(words, label, meta = {}) {
   S.run = null; S.flip = null;
   S.hist.add(words, { parent: null, kind: 'load', label, meta });
   if (S.live.on) pauseLive('a different LUT was loaded; start it again to upload that one');
-  if (!S.sel) select({ lo: 0, hi: 0, anchor: 0, code: null }, { reveal: false });
+  if (!S.sel) select({ lo: 0, hi: 0, anchor: 0, code: null }, { reveal: false, wb: false });
   after(null, `Loaded ${label}${App.practice && !S.live.on ? '. Press ● Continuous upload to Practice TV (top right): every edit then shows on the simulated screen above the chart as you make it' : ''}`);
 }
 function loadRecord(rec, what) {
@@ -974,8 +1453,8 @@ async function splicePreset(preset, name) {
   if (!S.hist.size) throw new Error('load the LUT to splice into first');
   const top = preset.top, blend = preset.blendRows ?? 12;
   for (let r = 0; r <= Math.min(N - 1, top + blend); r++) if (S.locks[r]) throw new Error(`row ${r} is locked; unlock rows 0–${top + blend} to splice`);
-  if (!(await askText(`Splice the shadow preset "${name}"?\nRows 0–${top} come from the preset, blended over ${blend} rows into the current state.\n\n⚠ A shadow preset only fits the OLED Light, contrast, black level and picture mode it was solved on. Turn off any other near-black lift, or the shadows lift twice.`, { ok: 'Splice' }))) return;
-  const rows = L.shadow.spliceShadowPreset(preset, E.rowsFromWords(cur())).map(r => r.map(v => Math.min(1, Math.max(0, v))));
+  if (!(await askText(`Splice the shadow preset "${name}"?\nRows 0–${top} come from the preset, blended over ${blend} rows into the current state.${layer() ? ' White balance stays on top of it.' : ''}\n\n⚠ A shadow preset only fits the OLED Light, contrast, black level and picture mode it was solved on. Turn off any other near-black lift, or the shadows lift twice.`, { ok: 'Splice' }))) return;
+  const rows = L.shadow.spliceShadowPreset(preset, E.rowsFromWords(under())).map(r => r.map(v => Math.min(1, Math.max(0, v))));
   commitEdit({ words: E.wordsFromRows(rows), moved: 0, stuck: 0 }, `Splice shadow preset ${name} (rows 0–${top} + ${blend} blend)`);
 }
 async function loadFile(file) {
@@ -1047,6 +1526,14 @@ App.on('storage-error', e => {
   }
 });
 
+// Upload questions: say when the table didn't come from a TV or a file, and when white balance is left out.
+function originText(node) {
+  const r = rootOf(node.id), m = (r && r.meta) || {}, out = [];
+  if (m.unity) out.push('', '⚠ This state started from unity (identity), not from a TV read or a file.');
+  if (m.lgTable) out.push('', "⚠ This state started from LG's own table as worked out here, not from a TV read or a file.");
+  if (node.layer && !node.layer.wb.on) out.push('', 'White balance is bypassed: the table without it is uploaded.');
+  return out;
+}
 function confirmText(node, mode, chosen) {
   const lines = [`Upload "${node.name || node.label}" to the ${mode} 1D LUT?`, ''];
   if (chosen) lines.push(`⚠ This TV doesn't report its picture mode; ${mode} is the one picked in section 2. Check the TV is showing ${mode}: otherwise another mode's LUT is overwritten, with no backup.`, '');
@@ -1056,8 +1543,7 @@ function confirmText(node, mode, chosen) {
   } else lines.push("The editor hasn't seen the TV's LUT yet.");
   const m = modeOf(node.id);
   if (m && m !== mode) lines.push('', `⚠ This state was loaded from ${m}; the TV is in ${mode}.`);
-  const r = rootOf(node.id);
-  if (r && r.meta && r.meta.unity) lines.push('', '⚠ This state started from unity (identity), not from a TV read or a file.');
+  lines.push(...originText(node));
   lines.push('', "The TV's current LUT is read and kept as a backup first.");
   return lines.join('\n');
 }
@@ -1187,6 +1673,7 @@ async function toggleLive() {
       } else lines.push("The editor hasn't seen the TV's LUT yet; the current state is written right away.");
       const m = modeOf(S.hist.current);
       if (m && m !== mode) lines.push('', `⚠ This state was loaded from ${m}; the TV is in ${mode}.`);
+      lines.push(...originText(S.hist.head));
       if (!App.practice) lines.push('', "The TV's current LUT is read and kept as a backup first.");
       return askText(lines.join('\n'), { ok: '● Start continuous upload' });
     },
@@ -1330,6 +1817,7 @@ function seriesVal(words, c, r, ref, mode) {
   if (mode === 'value') return v * k;
   if (mode === 'step') return r ? (v - words[c * N + r - 1]) * k : null;
   if (mode === 'ref') return ref ? (v - ref[c * N + r]) * k : null;
+  if (mode === 'wb') return (v - under()[c * N + r]) * k;
   return (v - E.identityWord(r)) * k;
 }
 function yRange(words, ref, r0, r1, mode) {
@@ -1339,7 +1827,7 @@ function yRange(words, ref, r0, r1, mode) {
     for (let c = 0; c < 3; c++) {
       if (!S.prefs.show[c]) continue;
       take(seriesVal(words, c, r, ref, mode));
-      if (ref && mode !== 'ref') take(seriesVal(ref, c, r, null, mode));
+      if (ref && mode !== 'ref' && mode !== 'wb') take(seriesVal(ref, c, r, null, mode));
     }
   }
   const k = unitK();
@@ -1368,7 +1856,8 @@ function drawChart() {
   if (S.map.lastRow < N - 1) { g.fillStyle = th.head; g.fillRect(xOf(S.map.lastRow + 0.5, w), PAD.t, w, ph); }
   g.fillStyle = th.lock;
   for (let r = r0; r <= r1; r++) if (S.locks[r]) g.fillRect(xOf(r - 0.5, w), PAD.t, Math.max(1, xOf(r + 0.5, w) - xOf(r - 0.5, w)), ph);
-  if (S.sel) {
+  if (wbOpen()) drawWBReach(g, w, ph, r0, r1, th);
+  else if (S.sel) {
     for (const [r, wt] of E.editWeights({ ...selOpts(S.sel), feather: S.prefs.feather })) {
       if (r < r0 - 1 || r > r1 + 1) continue;
       g.fillStyle = `rgba(${th.sel},${(0.06 + 0.16 * wt).toFixed(3)})`;
@@ -1420,7 +1909,7 @@ function drawChart() {
     }
     g.globalAlpha = 1;
   };
-  if (ref && mode !== 'ref') for (let c = 0; c < 3; c++) if (S.prefs.show[c]) curve(ref, c, true);
+  if (ref && mode !== 'ref' && mode !== 'wb') for (let c = 0; c < 3; c++) if (S.prefs.show[c]) curve(ref, c, true);
   for (let c = 0; c < 3; c++) if (S.prefs.show[c]) curve(words, c, false);
   // step flags along the top
   for (let r = r0; r <= r1; r++) {
@@ -1430,6 +1919,7 @@ function drawChart() {
     const x = xOf(r, w);
     g.fillRect(x - Math.max(1, Math.min(3, pw / (r1 - r0 + 1) / 2)), PAD.t, Math.max(2, Math.min(6, pw / (r1 - r0 + 1))), 4);
   }
+  if (wbPointsOpen()) drawWBHandles(g, w, ph, th);
   // hover
   if (S.hover && !S.stroke?.yr) {
     const x = xOf(S.hover.row, w);
@@ -1479,7 +1969,7 @@ function drawStrip() {
   const steps = E.levelSteps(cur(), m, { bits, from: cells[0], to: cells[cells.length - 1] });
   g.save(); g.beginPath(); g.rect(PAD.l, 0, w - PAD.l - PAD.r, h); g.clip();
   g.textAlign = 'center';
-  const gap = cellW >= 4 ? 1 : 0, isPicked = l => S.sel && S.sel.code && S.sel.code.bits === bits && S.sel.code.level === l;
+  const gap = cellW >= 4 ? 1 : 0, sel = markSel(), isPicked = l => sel && sel.code && sel.code.bits === bits && sel.code.level === l;
   let tLo = null, tHi = null;   // touched cells, outlined as one range when they're too thin to outline each
   cells.forEach((l, i) => {
     const s = steps[i], ideal = l > minL ? (rowL(l) - rowL(l - 1)) * CW : 0;
@@ -1490,7 +1980,7 @@ function drawStrip() {
     const [xa, xb] = edges(l), x0 = xa + gap / 2, cw = Math.max(one ? 0.6 : 1, xb - xa - gap);
     g.fillRect(x0, 3, cw + (gap || one ? 0 : 0.6), h - 6);
     const picked = isPicked(l);
-    const touches = S.sel && !picked && rowL(l) > S.sel.lo - 1 && rowL(l) < S.sel.hi + 1;
+    const touches = sel && !picked && rowL(l) > sel.lo - 1 && rowL(l) < sel.hi + 1;
     if (touches) { tLo ??= x0; tHi = x0 + cw; }
     if (cellW >= 6 && (picked || touches)) { g.strokeStyle = th.accent; g.lineWidth = picked ? 2 : 1; g.strokeRect(x0 + 0.5, 3.5, cw - 1, h - 7); }
   });
@@ -1567,8 +2057,9 @@ function drawNav() {
     g.stroke();
   }
   g.globalAlpha = 1;
-  if (S.sel) {
-    const a = navX(S.sel.lo - 0.5, w), b = navX(S.sel.hi + 0.5, w);
+  const sel = markSel();
+  if (sel) {
+    const a = navX(sel.lo - 0.5, w), b = navX(sel.hi + 0.5, w);
     g.fillStyle = th.accent; g.fillRect(a, bot - 3, Math.max(2, b - a), 3);
   }
   g.restore();
@@ -1971,15 +2462,16 @@ function renderTop() {
 function syncPractice() {
   const P = globalThis.LGPractice;
   if (!P || !P.onPick) return;
-  const on = !!(App.practice && S.hist.size), sel = S.sel, m = S.map;
-  const key = on ? [sel ? `${sel.lo}|${sel.hi}|${sel.code ? `${sel.code.bits}:${sel.code.level}` : ''}` : '-', m.blackCode, m.whiteCode, m.whiteRow, m.exact].join('|') : 'off';
+  const on = !!(App.practice && S.hist.size), sel = markSel(), m = S.map, peak = sel && sel.wb ? nearestLevel(wbTarget().row, 8) : null;
+  const key = on ? [sel ? `${sel.lo}|${sel.hi}|${sel.code ? `${sel.code.bits}:${sel.code.level}` : ''}` : '-', peak, m.blackCode, m.whiteCode, m.whiteRow, m.exact].join('|') : 'off';
   if (key === S.prKey) return;
   S.prKey = key;
   if (P.setInput) P.setInput(S.map);
   P.onPick(on ? l => { pickLevel(l, 8); note(`Picked 8-bit ${l} from the Practice TV screen`); } : null);
   P.setMark(on ? l => {
-    const s = S.sel;
+    const s = sel;
     if (!s) return 0;
+    if (s.wb) { const r = m.rowOfCode(m.code8(l)); return l === peak ? 2 : r >= s.lo && r <= s.hi ? 1 : 0; }
     if (s.code && s.code.bits === 8) return s.code.level === l ? 2 : 0;
     const r = S.map.rowOfCode(S.map.code8(l));
     return r > s.lo - 1 && r < s.hi + 1 ? 1 : 0;
@@ -1992,7 +2484,7 @@ function chText(ch) {
 }
 function renderToolHint() {
   const t = S.prefs.tool, f = S.prefs.feather, ch = S.prefs.channels, cmp = cmpInfo(), mode = chartMode();
-  const key = [t, f, ch, cmp && cmp.label, mode, App.practice].join('|');
+  const key = [t, f, ch, cmp && cmp.label, mode, App.practice, wbOpen(), S.prefs.wbTab, !!layer()].join('|');
   if (key === S.hintKey) return;
   S.hintKey = key;
   const chs = chText(ch), all = ch.every(Boolean), fade = f ? `over ${plural(f, 'row')} each side` : 'with hard edges (feather 0)';
@@ -2001,11 +2493,14 @@ function renderToolHint() {
   if (t === 'adjust') h = `<b>Raise / lower:</b> drag up or down on the chart to move the picked rows (hold ⇧ for fine steps). Moves ${chs}, fading out ${fade}.${where}`;
   else if (t === 'pencil') {
     h = `<b>Draw:</b> drag across the chart to draw a new curve. Draws ${chs}${all ? ', which move together and keep their colour balance' : ''}, fading into the rows around it ${fade}.${where}`;
-    if (mode === 'step') h += ' <span class="bad">The chart shows steps: switch it under ⚙ Chart to draw.</span>';
+    if (mode === 'step' || mode === 'wb') h += ' <span class="bad">The chart shows ' + (mode === 'wb' ? 'the white balance change' : 'steps') + ': switch it under ⚙ Chart to draw.</span>';
   } else if (t === 'eraser') {
     h = cmp ? `<b>Restore:</b> brush across the chart to put rows back as they are in <b>${esc(cmp.label)}</b> (the dashed lines). Restores ${chs}, fading ${fade}.${where}`
       : '<b>Restore:</b> there is nothing to restore to yet.';
-  } else h = `<b>Select:</b> click a row on the chart, or drag across several (⇧-click extends). Then raise or lower it with the <b>+ / −</b> buttons on the right, or ↑ ↓. ${App.practice ? 'Or click a step on the Practice TV screen to pick that level.' : 'Click a level in the strip under the chart to pick what a test pattern shows.'}`;
+  } else if (wbPointsOpen()) h = '<b>White balance:</b> click the chart, or a level in the strip under it, to pick the nearest point. Drag a handle along the bottom of the chart to move its point. The shading shows how much of the slider each row gets.';
+  else if (wbOpen()) h = '<b>White balance, 2-point:</b> the shading shows how much of the slider each row gets. High changes the bright end most; Low changes the lower middle.';
+  else h = `<b>Select:</b> click a row on the chart, or drag across several (⇧-click extends). Then raise or lower it with the <b>+ / −</b> buttons on the right, or ↑ ↓. ${App.practice ? 'Or click a step on the Practice TV screen to pick that level.' : 'Click a level in the strip under the chart to pick what a test pattern shows.'}`;
+  if (layer() && t !== 'select') h += ' Goes into the table under white balance.';
   $('ed-toolhint').innerHTML = h;
 }
 function renderBars() {
@@ -2015,7 +2510,7 @@ function renderBars() {
   for (const b of $('ed-bits').children) b.classList.toggle('on', +b.dataset.bits === S.prefs.bits);
   for (const b of $('ed-legend').querySelectorAll('input')) b.checked = !!S.prefs.show[+b.dataset.show];
   const chart = $('ed-chart');
-  chart.className = `t-${S.prefs.tool}${S.space ? ' panning' : ''}`;
+  chart.className = `t-${S.prefs.tool}${S.space ? ' panning' : S.wb.hover !== null ? ' handle' : ''}`;
   for (const b of $('ed-units').children) b.classList.toggle('on', b.dataset.units === S.prefs.units);
   // compare options
   const named = [...S.hist.nodes.values()].filter(n => n.name);
@@ -2138,7 +2633,7 @@ function render() {
   if (!S.hist.size) return;
   renderBars();
   drawChart(); drawStrip(); drawNav(); drawTimeline();
-  renderInspector(); renderSide(); renderTable();   // side first: it shows the Table pane, which renderTable measures
+  renderWB(); renderInspector(); renderSide(); renderTable();   // side first: it shows the Table pane, which renderTable measures
 }
 
 // ---------------------------------------------------------------- tooltips
@@ -2173,9 +2668,10 @@ function chartPt(e) {
 // One gesture = one history step: the first change adds it, later moves rewrite it, returning to the start removes it.
 function strokeCommit(res, label) {
   const st = S.stroke, mine = st.node !== null && S.hist.current === st.node && S.hist.canAmend();
+  const out = over(res.words, st.ly, st.shown);
   if (E.wordsEqual(res.words, st.base)) { if (mine) { S.hist.drop(); st.node = null; } }
-  else if (mine) S.hist.amend(res.words, label);
-  else { S.hist.add(res.words, { label }); st.node = S.hist.current; }
+  else if (mine) S.hist.amend(out.words, label, out.layer);
+  else { S.hist.add(out.words, { label, layer: out.layer }); st.node = S.hist.current; }
   st.res = res; st.label = label;
   S.ver++;
   renderSoon();
@@ -2199,7 +2695,8 @@ function applyStroke() {
   const cmp = cmpInfo(), ref = cmp && cmp.words, mode = chartMode();
   let value, label;
   if (st.kind === 'eraser') {
-    value = (r, c) => (st.pts.has(r) ? ref[c * N + r] : st.base[c * N + r]);
+    const to = cmpUnder(cmp);
+    value = (r, c) => (st.pts.has(r) ? to[c * N + r] : st.base[c * N + r]);
     label = `Erase ${chName(ch)} → ${cmp.label} · ${rowsText(lo, hi)}`;
   } else {
     // The active channels' average follows the pointer and each keeps its offset from the others (white balance);
@@ -2207,8 +2704,8 @@ function applyStroke() {
     const act = [0, 1, 2].filter(c => ch[c]);
     value = (r, c) => {
       if (!st.pts.has(r)) return st.base[c * N + r];
-      const mean = act.reduce((s, a) => s + seriesVal(st.base, a, r, ref, mode), 0) / act.length / k;
-      return st.base[c * N + r] + st.pts.get(r) / k - mean;
+      const mean = act.reduce((s, a) => s + seriesVal(st.shown, a, r, ref, mode), 0) / act.length / k;
+      return st.conv(r, c, st.shown[c * N + r] + st.pts.get(r) / k - mean);
     };
     label = `Pencil ${chName(ch)} · ${rowsText(lo, hi)}`;
   }
@@ -2225,7 +2722,8 @@ function onChartDown(e) {
   }
   if (e.button !== 0) return;
   cv.setPointerCapture(e.pointerId);
-  const tool = S.prefs.tool, yr = [S.geo.y0, S.geo.y1];
+  const tool = S.prefs.tool, yr = [S.geo.y0, S.geo.y1], handle = wbHandleAt(p.px, p.py);
+  if (handle !== null) { wbPick(handle, { reveal: false }); S.run = null; S.stroke = { kind: 'wbpoint', px: p.px, off: p.row - wbNow().points[handle].row, moved: false }; return; }
   if (tool === 'select') {
     if (e.shiftKey && S.sel && !S.sel.code) selRows(S.sel.anchor, p.r, S.sel.anchor); else selRows(p.r, p.r, p.r);
     S.stroke = { kind: 'select', anchor: S.sel.anchor };
@@ -2236,12 +2734,13 @@ function onChartDown(e) {
   if (tool === 'adjust') {
     const f = S.prefs.feather + 1;
     if (!S.sel || p.r < S.sel.lo - f || p.r > S.sel.hi + f) selRows(p.r, p.r, p.r);
-    S.stroke = { kind: 'adjust', py: p.py, base: cur(), node: null, yr, amount: 0 };
+    S.stroke = { kind: 'adjust', py: p.py, base: under(), ly: layer(), shown: cur(), node: null, yr, amount: 0 };
     return;
   }
-  if (tool === 'pencil' && chartMode() === 'step') { note('Draw sets values: switch the chart (⚙ Chart) to Change from identity, Output value or Change from compare.'); return; }
+  if (tool === 'pencil' && ['step', 'wb'].includes(chartMode())) { note('Draw sets values: switch the chart (⚙ Chart) to Change from identity, Output value or Change from compare.'); return; }
   if (tool === 'eraser' && !cmpInfo()) { note('Nothing to erase back to yet.'); return; }
-  S.stroke = { kind: tool, base: cur(), node: null, yr, pts: new Map(), last: null };
+  const ly = layer();
+  S.stroke = { kind: tool, base: under(), ly, shown: cur(), conv: W.under(under(), ly && ly.wb), node: null, yr, pts: new Map(), last: null };
   strokeAdd(p); applyStroke();
 }
 function onChartMove(e) {
@@ -2252,6 +2751,9 @@ function onChartMove(e) {
     if (st.kind === 'pan') {
       const dr = (p.px - st.x) / (S.geo.w - PAD.l - PAD.r) * (st.view.x1 - st.view.x0);
       setView(st.view.x0 - dr, st.view.x1 - dr);
+    } else if (st.kind === 'wbpoint') {
+      if (Math.abs(p.px - st.px) > 4) st.moved = true;
+      if (st.moved) wbMoveTo(Math.max(1, Math.min(N - 1, Math.round(p.row - st.off))), 'wb:move');
     } else if (st.kind === 'select') {
       if (!S.sel || S.sel.hi !== Math.max(st.anchor, p.r) || S.sel.lo !== Math.min(st.anchor, p.r)) selRows(st.anchor, p.r, st.anchor);
     } else if (st.kind === 'adjust') {
@@ -2262,6 +2764,7 @@ function onChartMove(e) {
       if (amount !== st.amount) { st.amount = amount; applyAdjust(); }
     } else { strokeAdd(p); applyStroke(); }
   }
+  if (!st) S.wb.hover = wbHandleAt(p.px, p.py);
   chartTip(p);
   renderSoon();
 }
@@ -2270,7 +2773,8 @@ function onChartUp(e) {
   if (!st) return;
   S.stroke = null;
   try { $('ed-chart').releasePointerCapture(e.pointerId); } catch { /* already released */ }
-  if (st.kind !== 'pan' && st.kind !== 'select') {
+  if (st.kind === 'wbpoint') { S.run = null; scheduleLive(); }
+  else if (st.kind !== 'pan' && st.kind !== 'select') {
     if (st.node !== null) after(st.res, st.label);
     else note(st.kind === 'adjust' ? 'Drag up or down to raise or lower the selection.' : 'No change.');
   }
@@ -2288,14 +2792,15 @@ function onChartWheel(e) {
 // ---------------------------------------------------------------- wiring
 
 function wire() {
+  wireWB();
   const chart = $('ed-chart');
   chart.addEventListener('pointerdown', onChartDown);
   chart.addEventListener('pointermove', onChartMove);
   chart.addEventListener('pointerup', onChartUp);
   chart.addEventListener('pointercancel', onChartUp);
-  chart.addEventListener('pointerleave', () => { if (!S.stroke) { S.hover = null; $('ed-tip').hidden = true; renderSoon(); } });
+  chart.addEventListener('pointerleave', () => { if (!S.stroke) { S.hover = null; S.wb.hover = null; $('ed-tip').hidden = true; renderSoon(); } });
   chart.addEventListener('wheel', onChartWheel, { passive: false });
-  chart.addEventListener('dblclick', () => (S.sel ? fitSel() : setView(VIEWS[1].x0, VIEWS[1].x1)));
+  chart.addEventListener('dblclick', () => (S.sel || wbOpen() ? fitSel() : setView(VIEWS[1].x0, VIEWS[1].x1)));
 
   // Overview: drag the window to pan, its edges to zoom, drag outside it to draw a new window, click to jump there,
   // double-click for all rows. Wheel zooms around the pointer; sideways or ⇧ wheel pans.
@@ -2632,7 +3137,7 @@ function startAction(what, key) {
 function onKey(e) {
   if ($('ed-main').hidden || document.querySelector('dialog[open]')) return;
   const t = e.target;
-  if (t && t.closest && t.closest('input, select, textarea, [contenteditable="true"]')) return;
+  if (t && t.closest && t.closest('input:not([type=range]), select, textarea, [contenteditable="true"]')) return;
   if (e.key === 'Escape' && !$('ed-helpbox').hidden) { $('ed-helpbox').hidden = true; return; }
   const mod = e.metaKey || e.ctrlKey, k = e.key;
   if (mod && (k === 'z' || k === 'Z')) { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
@@ -2641,6 +3146,19 @@ function onKey(e) {
   if (mod) return;
   const lower = k.length === 1 ? k.toLowerCase() : k;
   const handled = () => e.preventDefault();
+  if (wbOpen()) {
+    const two = S.prefs.wbTab === '2', part = wbPart(), steps = WB_STEPS.map(s => s.id);
+    switch (lower) {
+      case 'ArrowUp': case 'ArrowDown': handled(); wbNudge(part, S.wb.k, k === 'ArrowUp' ? 1 : -1, e.shiftKey ? 10 : 1); return;
+      case 'ArrowLeft': case 'ArrowRight': handled(); if (!two) wbPick(wbI() + (k === 'ArrowRight' ? 1 : -1)); return;
+      case 'r': case 'g': case 'b': handled(); S.wb.k = 'rgb'.indexOf(lower); note(`↑ ↓ move ${WB_NAMES[S.wb.k]}`); renderSoon(); return;
+      case 'w': handled(); if (two) note('2-point has no Luminance slider.'); else { S.wb.k = 3; note('↑ ↓ move Luminance'); renderSoon(); } return;
+      case ',': case '<': handled(); wbSetStep(steps[Math.min(2, steps.indexOf(wbStepId()) + 1)]); return;
+      case '.': case '>': handled(); wbSetStep(steps[Math.max(0, steps.indexOf(wbStepId()) - 1)]); return;
+      case 'x': handled(); wbBypass(); return;
+      case '[': case ']': return;
+    }
+  }
   switch (lower) {
     case 'ArrowUp': case 'ArrowDown': handled(); nudge(k === 'ArrowUp' ? 1 : -1, { mult: e.shiftKey ? 10 : 1 }); return;
     case 'ArrowLeft': case 'ArrowRight': handled(); moveSel(k === 'ArrowRight' ? 1 : -1, e); return;
@@ -2698,6 +3216,7 @@ App.storeReady.then(() => {
     }
   }
   S.ready = true;
+  if (wbPointsOpen()) wbStart();
   if (S.pendingRead) { const rec = S.pendingRead; S.pendingRead = null; onTVRead(rec, E.wordsFromBase64(rec.data)); }
   renderGuideFind();
   renderSoon();
