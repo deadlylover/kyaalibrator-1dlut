@@ -72,7 +72,7 @@ test('straight table keeps the knee chroma and the rows above', () => {
   assert.deepStrictEqual(straight.slice(150), original.slice(150));
 });
 
-// Simulated WOLED panel (same as the Swift test): nothing below a gate, then power 2.4 to white at value 940/1023.
+// Simulated WOLED panel: nothing below a gate, then power 2.4 to white at value 940/1023.
 const black = 0.0024, white = 59.28, gate = 0.012, topV = 940 / 1023;
 const panel = (v, gain = 1) => black + gain * white * (Math.max(v - gate, 0) / (topV - gate)) ** 2.4;
 const bt = L.targets.bt1886({ white, black });
