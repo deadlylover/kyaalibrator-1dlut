@@ -168,9 +168,9 @@
     if (st) { st.className = 'bad'; st.textContent = msg; }
   });
 </script>
-<script src="lut.js?v=12"></script>
+<script src="lut.js?v=13"></script>
 <script src="practice-c4.js?v=1"></script>
-<script src="practice.js?v=6"></script>
+<script src="practice.js?v=7"></script>
 <script>
 if (!globalThis.LGLUT) throw new Error('lut.js did not load (stale cache?) — reload the page');
 const { decode1DLUT, cube1DText, upload1DBody, calStartBody, calEndBody, calPictureMode } = globalThis.LGLUT;
@@ -849,10 +849,219 @@ async function endCalSession(reason = 'stopped') {
 }
 
 // Best effort when the page goes away: the socket may still get this out. Whatever is missed is ended on next connect.
+// The LG test pattern goes off first, then calibration mode ends.
 window.addEventListener('pagehide', () => {
-  if (!cal.open || !ws) return;
-  try { ws.send(JSON.stringify({ id: `req_${++counter}`, type: 'request', uri: 'ssap://externalpq/setExternalPqData', payload: calEndBody() })); } catch {}
+  if (!ws) return;
+  const send = payload => { try { ws.send(JSON.stringify({ id: `req_${++counter}`, type: 'request', uri: 'ssap://externalpq/setExternalPqData', payload })); } catch {} };
+  if (pat.shown || pat.sending) send(patOffBody());
+  if (cal.open) send(calEndBody());
 });
+
+// ---- LG test pattern (iTPG) ----
+// LG's internal test pattern generator draws a pattern over the input picture (LGLUT.itpg builds the bodies). NOT
+// tried on a C4 yet: whether its firmware takes the commands, which codes are black and white (64 / 940 assumed),
+// whether the 1D LUT applies to the pattern, which row a code reads (the video-range formula is assumed), whether it
+// survives an input change or a closed connection. Each command is a TV write, so only with canWrite().
+// It goes off (PTN_CTRL "false") on Disconnect, on pagehide (best effort), after the idle limit (the same as continuous
+// upload's), and before every CAL_START: a one-shot upload or the start of continuous upload turns it off first and
+// puts it back once done, because nobody knows what calibration mode does to it. Writes inside continuous upload leave
+// it on (that is the point: the edit shows in the pattern). Table reads don't need the input picture and leave it on.
+// A pattern left on (page closed, dropped socket) is marked per TV and turned off on the next connect.
+// Changes are debounced and sent one pattern at a time, never while another request (upload, write, read) is running.
+const PAT_MARK = 'lgweblut.itpgOpen.', PAT_DEBOUNCE = 250;
+const pat = { want: null, shown: null, sending: false, paused: 0, chain: Promise.resolve(), timer: 0, lastActivity: 0, bool: false, error: null, idleOff: null };
+const patOffBody = () => LGLUT.itpg.off({ bool: pat.bool });
+const patKey = p => (p ? JSON.stringify(p.bodies) : 'off');
+const patInfo = () => ({ want: pat.want, shown: pat.shown, sending: pat.sending, paused: pat.paused > 0, error: pat.error, idleOff: pat.idleOff });
+function patEmit() { emit('pattern', patInfo()); renderPattern(); }
+const markPattern = () => store.set(PAT_MARK + $('host').value.trim(), JSON.stringify({ at: new Date().toISOString() }));
+const clearPatternMark = () => store.remove(PAT_MARK + $('host').value.trim());
+// One body. PTN_CTRL is first sent with enable as a string (newer firmware); if the TV refuses that, once more as a
+// bool (older firmware, per bscpylgtv), and the bool form is kept for this connection.
+async function patSend(b) {
+  const send = body => request('externalpq/setExternalPqData', body, 8000);
+  if (b.command !== 'PTN_CTRL') return send(b);
+  const on = b.enable === 'true' || b.enable === true;
+  if (pat.bool) return send({ ...b, enable: on });
+  try { return await send({ ...b, enable: on ? 'true' : 'false' }); }
+  catch (e) {
+    log(`PTN_CTRL refused with enable as a string (${e.message}); trying a bool`);
+    const r = await send({ ...b, enable: on });
+    pat.bool = true; log('PTN_CTRL took enable as a bool: using that on this connection');
+    return r;
+  }
+}
+// Runs on pat.chain: puts pat.want on the TV, or turns it off. Never throws.
+async function patApply() {
+  if (pat.paused || !ws) return;
+  const want = pat.want;
+  if (patKey(want) === patKey(pat.shown)) return;
+  pat.sending = true; patEmit();
+  try {
+    if (!want) {
+      await patSend(patOffBody());
+      pat.shown = null; clearPatternMark(); log('LG test pattern off');
+    } else {
+      if (!canWrite()) throw new Error('writing to a real TV is off (open the page with ?write=1)');
+      markPattern();
+      for (const b of want.bodies) await patSend(b).catch(e => { throw new Error(`${b.command}: ${e.message}`); });
+      pat.shown = want; pat.error = null;
+      log(`LG test pattern: ${patDescribe(want)} (${want.bodies.length} commands)`);
+    }
+  } catch (e) {
+    pat.error = e.message; log(`LG test pattern failed: ${e.message}`);
+    if (want) {   // half a pattern is worse than none: turn it off, and stop following the pick
+      pat.want = null; pat.shown = null; patUI.kind = 'off';
+      try { await patSend(patOffBody()); clearPatternMark(); } catch (e2) { log(`PTN_CTRL off failed: ${e2.message}`); }
+    }
+  } finally { pat.sending = false; patEmit(); }
+}
+const patQueue = fn => (pat.chain = pat.chain.then(fn).catch(e => log(`LG test pattern: ${e.message}`)));
+function patSchedule(ms = PAT_DEBOUNCE) {
+  clearTimeout(pat.timer);
+  pat.timer = setTimeout(() => {
+    if (pat.paused) return;                       // put back by patResume
+    if (busy) { patSchedule(100); return; }       // never in the middle of an upload, write or read
+    patQueue(patApply);
+  }, ms);
+}
+function setPattern(p) {
+  if (p) LGLUT.itpg.checkPattern(p.bodies);
+  pat.want = p || null; pat.idleOff = null; pat.lastActivity = Date.now();
+  if (!p) pat.error = null;
+  patSchedule(p ? PAT_DEBOUNCE : 0);
+  patEmit();
+}
+// Turn it off now. Resolves when the TV has answered (or there was nothing to turn off).
+function patternOff(reason) {
+  clearTimeout(pat.timer);
+  const had = !!(pat.want || pat.shown);
+  pat.want = null; patUI.kind = 'off';
+  if (had && reason) log(`LG test pattern off: ${reason}`);
+  return patQueue(patApply);
+}
+// Off while something needs the input picture or must not meet a pattern (CAL_START); patResume puts it back.
+// Nests. Resolves once the TV has answered the off.
+async function patPause() {
+  pat.paused++; clearTimeout(pat.timer);
+  if (!pat.shown) return;
+  await patQueue(async () => {
+    if (!pat.shown || !ws) return;
+    pat.sending = true; patEmit();
+    try { await patSend(patOffBody()); pat.shown = null; clearPatternMark(); log('LG test pattern off for a moment (calibration mode next)'); }
+    catch (e) { log(`PTN_CTRL off failed: ${e.message}`); }
+    finally { pat.sending = false; patEmit(); }
+  });
+}
+function patResume() {
+  pat.paused = Math.max(0, pat.paused - 1);
+  if (!pat.paused && pat.want) patQueue(patApply);
+  patEmit();
+}
+// The socket closed: nothing can be sent. A pattern still on the TV is turned off on the next connect (the mark stays).
+function patLost() {
+  clearTimeout(pat.timer);
+  const was = !!pat.shown;
+  Object.assign(pat, { want: null, shown: null, sending: false, paused: 0, bool: false });
+  patUI.kind = 'off';
+  if (was) { pat.error = 'the TV disconnected with the pattern on: the next connect turns it off'; log(`LG test pattern: ${pat.error}`); }
+  patEmit();
+}
+async function endLeftoverPattern(host) {
+  if (!store.get(PAT_MARK + host)) return;
+  try { await patSend(patOffBody()); store.remove(PAT_MARK + host); log('PTN_CTRL off sent: an earlier page left the LG test pattern on'); }
+  catch (e) { log(`turning off a leftover LG test pattern failed: ${e.message}`); }
+}
+// Idle limit: the same as continuous upload's (TV ▾). Bright static windows are a burn-in risk on OLED.
+['pointerdown', 'keydown', 'wheel'].forEach(t => document.addEventListener(t, () => { pat.lastActivity = Date.now(); }, { capture: true, passive: true }));
+setInterval(() => {
+  if (!(pat.want || pat.shown) || pat.paused || Date.now() - pat.lastActivity < cal.idleMs) return;
+  patternOff(`no activity for ${Math.round(cal.idleMs / 60000)} min`);
+  pat.idleOff = Math.round(cal.idleMs / 60000);
+  patEmit();
+}, 1000);
+
+// The control ("Pattern on the TV"): editor.js mounts it and tells it what is picked (a row, and 8-bit or 10-bit
+// steps). The pattern follows the pick. The code for a row assumes the video-range formula (LGLUT.itpg.codeForRow).
+const PAT_KINDS = [
+  { id: 'off', name: 'Off', title: 'Show the input picture again' },
+  { id: 'full', name: 'Full field', title: 'The whole screen at the picked level' },
+  { id: 'ladder', name: 'Ladder', title: 'The picked level and its neighbours as nine patches on black. The picked one is taller' },
+  { id: 'ramp', name: 'Ramp', title: 'Steps from black up, one level each, holding the picked level' },
+];
+const patUI = { el: null, kind: 'off', pick: null, asked: false };
+function patDescribe(p) {
+  if (!p) return 'off';
+  const c = p.codes[p.pick] ?? p.codes[0];
+  if (p.kind === 'full') return `full field at code ${c}`;
+  if (p.kind === 'patch') return `window at code ${c} on ${p.background}`;
+  if (p.kind === 'ladder') return `codes ${p.codes[0]}…${p.codes[p.codes.length - 1]} every ${p.step} on ${p.background}, ${c} taller`;
+  return `ramp from code ${p.codes[0]}, ${p.step} a step${p.pick >= 0 ? `, ${c} is step ${p.pick + 1}` : ''}`;
+}
+function patBuild() {
+  const T = LGLUT.itpg, k = patUI.kind, pick = patUI.pick;
+  if (k === 'off' || !pick) return null;
+  const { code } = T.codeForRow(pick.row), step = pick.bits === 10 ? 1 : 4;
+  return k === 'full' ? T.fullField(code) : k === 'ladder' ? T.ladder({ code, step, pickExtra: 120 }) : T.ramp({ code, step });
+}
+function patRefresh() {
+  const p = patBuild();
+  if (patKey(p) !== patKey(pat.want)) setPattern(p);
+  if (practice && globalThis.LGPractice && LGPractice.setPatternMark) LGPractice.setPatternMark(p ? p.codes[p.pick] ?? null : null);
+  renderPattern();
+}
+async function patChoose(kind) {
+  if (kind === patUI.kind) return;
+  if (kind !== 'off' && !practice && !patUI.asked) {
+    const yes = await ask({ title: "Show LG's test pattern on the TV?", ok: 'Show it', text: [
+      "This uses the TV's own test pattern generator (LG calls it iTPG). This page has not tried it on a real TV yet. The pattern covers the input picture until you press Off, Disconnect or close the page, or after " + `${Math.round(cal.idleMs / 60000)} min with no activity.`,
+      'Not known yet: whether your firmware accepts it, whether black and white are codes 64 and 940, whether the 1D LUT applies to the pattern, and which row a code reads (the editor assumes the same as a video-range input).',
+      'Other tools report a short pink or green flash at each change. Before every upload it goes off for a moment and comes back after.',
+      '⚠ If it stays on: press Off again, or switch the TV input and back.',
+    ].join('\n\n') });
+    if (!yes) return;
+    patUI.asked = true;
+  }
+  patUI.kind = kind;
+  pat.lastActivity = Date.now();
+  if (kind === 'off') { patternOff('Off pressed'); if (practice && LGPractice.setPatternMark) LGPractice.setPatternMark(null); renderPattern(); }
+  else patRefresh();
+}
+function mountPattern(el) {
+  patUI.el = el;
+  el.innerHTML = `<div class="patbar"><b title="LG's internal test pattern generator (iTPG): the TV draws the pattern itself, no pattern source needed">Pattern on the TV</b>
+    <span class="seg" id="pat-kinds">${PAT_KINDS.map(k => `<button class="small" data-pat="${k.id}" title="${k.title}">${k.name}</button>`).join('')}</span>
+    <span id="pat-info" class="small muted"></span></div>`;
+  el.querySelector('#pat-kinds').onclick = e => { const b = e.target.closest('button[data-pat]'); if (b) patChoose(b.dataset.pat); };
+  renderPattern();
+}
+function followPattern(pick) {
+  const same = pick && patUI.pick && pick.row === patUI.pick.row && pick.bits === patUI.pick.bits;
+  patUI.pick = pick ? { row: pick.row, bits: pick.bits } : null;
+  if (!same) { pat.lastActivity = Date.now(); if (patUI.kind !== 'off') patRefresh(); else renderPattern(); }
+}
+function renderPattern() {
+  const el = patUI.el;
+  if (!el) return;
+  const show = !!ws && canWrite();
+  el.hidden = !show;
+  if (!show) return;
+  for (const b of el.querySelectorAll('button[data-pat]')) b.classList.toggle('on', b.dataset.pat === patUI.kind);
+  const info = el.querySelector('#pat-info'), T = LGLUT.itpg, pick = patUI.pick;
+  let t = '', cls = 'small muted';
+  if (pick) {
+    const c = T.codeForRow(pick.row), l8 = c.code % 4 ? '' : ` (8-bit ${c.code / 4})`;
+    t = `code ${c.exact ? '' : '≈ '}${c.code}${l8} → row ${c.row}${c.exact ? '' : ` (row ${pick.row} is read by no code)`}`;
+  }
+  const where = practice ? 'the Practice TV' : 'the TV';
+  if (pat.error) { t = `${t ? `${t} · ` : ''}⚠ ${pat.error}`; cls = 'small bad'; }
+  else if (pat.paused && pat.want) t += ` · off during the upload, back after`;
+  else if (pat.sending) t += ` · sending…`;
+  else if (pat.shown) t += ` · on ${where}`;
+  else if (pat.idleOff) t += ` · went off after ${pat.idleOff} min with no activity`;
+  if (patUI.kind !== 'off' && !pat.error) t += practice ? ' · the code → row is assumed, as on a real TV' : ' · untested on a real TV: assumes video range';
+  info.className = cls; info.textContent = t;
+}
 
 function drawPlot(rows) {
   const c = $('plot'); c.hidden = false;
