@@ -125,6 +125,98 @@ test('limits: clipping and the non-decreasing rule are reported; locked rows win
   assert.ok(falls(c.words) === 0 && at(c.words, 1, 480) > at(base, 1, 480));
 });
 
+test('220-point: one point per 8-bit video level, on the row that level reads', () => {
+  const m = E.rowMapping(E.MAPPINGS.video), levels = Array.from({ length: 220 }, (_, i) => 16 + i);
+  assert.deepStrictEqual(W.FINE, [16, 235]);
+  assert.deepStrictEqual([16, 17, 18, 19, 20, 235].map(W.fineRow), [0, 4, 9, 13, 17, 941]);
+  assert.ok(levels.every(l => W.fineRow(l) === m.rowOfCode(4 * l) && W.fineRow(l) === (4399 * (4 * l - 64) + 2048) >> 12));
+  assert.ok(levels.slice(1).every(l => [4, 5].includes(W.fineRow(l) - W.fineRow(l - 1))));
+  assert.deepStrictEqual(m.levelsForRow(W.fineRow(100)), [100]);
+});
+
+test('220-point: a level moves alone, straight to the next ones, both shapes; white stays flat above its row', () => {
+  for (const shape of ['lg', 'smooth']) {
+    const base = unity(), zero = W.create(base, shape);
+    for (const l of [17, 60, 128, 234]) {
+      const w = words(base, W.setFine(zero, { lo: l, k: 1, value: 2 * U })), d = r => at(w, 1, r) - at(base, 1, r);
+      const [a, p, b] = [l - 1, l, l + 1].map(W.fineRow);
+      assert.deepStrictEqual([d(a), d(p), d(b)], [0, 75, 0]);   // 2 · 112/3 = 74.67
+      for (let r = 0; r < N; r++) {
+        const want = r <= a || r >= b ? 0 : r <= p ? 224 / 3 * (r - a) / (p - a) : 224 / 3 * (b - r) / (b - p);
+        assert.ok(Math.abs(d(r) - want) <= 0.5 + 1e-9, `level ${l} row ${r}`);
+        assert.ok(at(w, 0, r) === at(base, 0, r) && at(w, 2, r) === at(base, 2, r));
+      }
+      assert.strictEqual(falls(w), 0);
+    }
+    const white = words(base, W.setFine(zero, { lo: 235, k: 3, value: -3 * U }));
+    for (const c of [0, 1, 2]) for (const r of [941, 942, 1000, 1023]) assert.strictEqual(at(white, c, r) - at(base, c, r), -112);
+  }
+  // On LG's own table a click is worth less in the colours it holds back, as in the 22-point menu.
+  const lg = W.lgTable('high2', -50), blue = words(lg, W.setFine(W.create(lg), { lo: 150, k: 3, value: 3 * U }));
+  assert.deepStrictEqual([0, 1, 2].map(c => at(blue, c, W.fineRow(150)) - at(lg, c, W.fineRow(150))), [112, 105, 90]);
+});
+
+test('220-point: adds to the other two, and is gone without a trace at zero', () => {
+  const base = W.lgTable('high2', -50), wb = W.create(base);
+  wb.high[0] = -2 * U; wb.low[2] = 3 * U; pointAt(wb, 50).v = [0, U, 0, 2 * U];
+  const before = words(base, wb), one = W.setFine(wb, { lo: 100, k: 1, value: U });
+  assert.ok(W.isLG(wb) && !W.isLG(one) && !W.isZero(W.setFine(W.create(base), { lo: 100, k: 1, value: 1 })));
+  assert.strictEqual(at(words(base, one), 1, W.fineRow(100)) - at(before, 1, W.fineRow(100)), 35);   // 37.33 · 180/192
+  assert.ok(E.wordsEqual(words(base, W.setFine(one, { lo: 100, k: 1, value: 0 })), before));
+  assert.ok(E.wordsEqual(words(base, W.clearFine(one)), before));
+  assert.deepStrictEqual(wb.fine, []);   // the settings handed in are never changed
+});
+
+test('220-point: range and spread come back exactly, whatever the steps', () => {
+  let wb = W.create(unity());
+  wb = W.setFine(wb, { lo: 40, k: 0, value: 777 });
+  wb = W.setFine(wb, { lo: 43, k: 0, value: -1234 });
+  const start = JSON.stringify(wb);
+  let seed = 7; const rnd = n => (seed = (seed * 48271) % 2147483647) % n;
+  for (const sel of [{ lo: 41, hi: 45, at: 43 }, { lo: 42, at: 42, spread: 5 }, { lo: 38, hi: 41, at: 40, spread: 3 }, { lo: 17, spread: 4 }, { lo: 16, spread: 2, black: true }]) {
+    const at0 = sel.at ?? sel.lo, v0 = W.fineValue(wb, at0)[0];
+    let w = wb;
+    for (let i = 0; i < 40; i++) w = W.setFine(w, { ...sel, k: 0, value: rnd(20001) - 10000 });
+    assert.notStrictEqual(JSON.stringify(w), start);
+    assert.strictEqual(JSON.stringify(W.setFine(w, { ...sel, k: 0, value: v0 })), start);
+  }
+  // Spread: half way down a raised cosine; the range itself moves as one.
+  const s = W.setFine(W.create(unity()), { lo: 100, hi: 102, at: 101, k: 2, value: 1000, spread: 1 });
+  assert.deepStrictEqual(s.fine.map(f => [f[0], f[3]]), [[99, 500], [100, 1000], [101, 1000], [102, 1000], [103, 500]]);
+});
+
+test('220-point: black only moves when asked, and no level passes the end of its range', () => {
+  const zero = W.create(unity());
+  assert.strictEqual(W.setFine(zero, { lo: 16, k: 3, value: U }), null);
+  assert.deepStrictEqual(W.setFine(zero, { lo: 16, hi: 18, at: 17, k: 3, value: U, spread: 4 }).fine.map(f => f[0]), [17, 18, 19, 20, 21, 22]);
+  const w = words(unity(), W.setFine(zero, { lo: 17, k: 3, value: 3 * U, spread: 6 }));
+  assert.strictEqual(at(w, 0, 0), 0);
+  assert.strictEqual(at(words(unity(), W.setFine(zero, { lo: 16, k: 3, value: U, black: true })), 0, 0), 37);
+  const near = W.setFine(zero, { lo: 90, k: 0, value: W.MAX });
+  assert.strictEqual(W.setFine(near, { lo: 91, k: 0, value: U, spread: 2 }), null);
+  assert.ok(W.setFine(near, { lo: 91, k: 0, value: U }));
+});
+
+test('220-point: influence matches what a change does; the non-decreasing rule is reported', () => {
+  const base = unity(), zero = W.create(base), sel = { lo: 120, hi: 123, at: 121, spread: 4 };
+  const inf = W.fineInfluence(sel), raw = W.raw(base, W.setFine(zero, { ...sel, k: 0, value: 30 * 100 }));
+  for (let r = 0; r < N; r++) assert.ok(Math.abs(raw[r] - base[r] - 100 * inf[r]) < 0.6);
+  // On a straight table a level can move about 3½ clicks on its own before the rows next to it have to follow.
+  const moved = c => W.compose(base, W.setFine(zero, { lo: 120, k: 0, value: c * U })).moved;
+  assert.ok(!moved(3) && !moved(-3) && moved(5) && moved(-5));
+  assert.strictEqual(falls(words(base, W.setFine(zero, { lo: 120, k: 0, value: 20 * U }))), 0);
+});
+
+test('220-point settings: checked, and older ones without it load', () => {
+  const ok = W.setFine(W.create(unity()), { lo: 30, hi: 33, k: 1, value: 5 });
+  assert.deepStrictEqual(W.check(JSON.parse(JSON.stringify(ok))), ok);
+  const old = W.copy(ok); delete old.fine;
+  assert.deepStrictEqual(W.check(old).fine, []);
+  for (const fine of [{}, null, [[15, 1, 0, 0, 0]], [[236, 1, 0, 0, 0]], [[20, 1, 0, 0]], [[20, 0.5, 0, 0, 0]], [[21, 1, 0, 0, 0], [20, 1, 0, 0, 0]], [[20, W.MAX + 1, 0, 0, 0]]]) {
+    assert.throws(() => W.check({ ...ok, fine }), /220-point/);
+  }
+});
+
 test('which settings LG\'s menu could copy', () => {
   const wb = W.create(W.lgTable());
   wb.high[1] = -3 * U; pointAt(wb, 20).v[2] = 7 * U;
