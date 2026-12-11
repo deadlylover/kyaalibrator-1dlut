@@ -172,7 +172,7 @@ const S = {
   stroke: null,              // a pointer gesture in progress
   // White balance panel: 22-point index (50 %), slider, 2-point group, the 220-point levels and 877-point codes picked
   // (at: the one the sliders show; black: level 16 / code 64 may move, until the page is reloaded).
-  wb: { i: 11, k: 1, part: 'high', hover: null, picks: { fine: { lo: 126, hi: 126, at: 126, anchor: 126 }, codes: { lo: 504, hi: 504, at: 504, anchor: 504 } }, black: false },
+  wb: { i: 11, k: 3, part: 'high', hover: null, picks: { fine: { lo: 126, hi: 126, at: 126, anchor: 126 }, codes: { lo: 504, hi: 504, at: 504, anchor: 504 } }, black: false },
   hover: null, space: false,
   prefs: clone(DEFAULT_PREFS), map: null,
   live: { on: false, busy: false, again: false, timer: 0, mode: null, backup: null, used: false },
@@ -1169,7 +1169,11 @@ function wbSet(part, k, units) {
   if (p) p.v[k] = u; else wb[part][k] = u;
   wbCommit(wb, `WB ${p ? pointName(p) : part === 'high' ? 'High' : 'Low'} · ${WB_NAMES[k]} ${clicks(u)}`, `wb:${part}:${p ? p.row : ''}:${k}`);
 }
-const wbNudge = (part, k, dir, mult = 1) => wbSet(part, k, wbValue(wbNow(), part, k) + dir * mult * wbStepUnits(part, k));
+// A step that would cross zero stops on zero first (roon: easy to find "no change" again); the next step goes on past it.
+const wbNudge = (part, k, dir, mult = 1) => {
+  const v = wbValue(wbNow(), part, k), to = v + dir * mult * wbStepUnits(part, k);
+  wbSet(part, k, v !== 0 && Math.sign(to) !== Math.sign(v) ? 0 : to);
+};
 function wbSetStep(id) {
   setPref(wbStepPref(), id);
   note(`White balance step: ${WB_STEPS.find(s => s.id === id).name}${{ wbStepFine: ' (for 220-point and 877-point)', wbStepDark: ' (for points up to 10 %, which keep their own step)' }[wbStepPref()] || ''}`);
