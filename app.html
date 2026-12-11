@@ -367,7 +367,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=44';
+  s.src = 'editor.js?v=45';
   s.onerror = () => { ed.innerHTML = '<h2>Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }
@@ -1259,7 +1259,7 @@ function mountPattern(el) {
     <p>Esc turns the pattern off, and so do a few minutes with nothing happening on the page. Which table row a code
     reads was measured on one LG C4.</p></div>
     <canvas id="pat-view" width="1600" height="150" hidden></canvas>
-    <div class="patfoot small"><a id="pat-phone" target="_blank" rel="noopener" hidden title="Opens a page that draws these levels the way a correctly set up TV shows them (BT.1886), for a phone or tablet held next to the TV. Open it on the phone: share or AirDrop the link">📱 Open these bars on another phone</a></div>`;
+    <div class="patfoot small"><a id="pat-phone" target="_blank" rel="noopener" hidden title="Opens a page that draws these levels for a phone or tablet held next to the TV. Open it on the phone: share or AirDrop the link">📱 Open these bars on another phone</a></div>`;
   el.querySelector('#pat-kinds').onclick = e => { const b = e.target.closest('button[data-pat]'); if (b) patChoose(b.dataset.pat); };
   const mk = el.querySelector('#pat-mark');
   mk.checked = patUI.mark;

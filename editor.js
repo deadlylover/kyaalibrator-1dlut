@@ -109,6 +109,7 @@ const WB_STEPS = [
 // 220-point / 877-point: the grid each tab edits, and the points on each side that may follow (a level is 4 codes).
 const WB_GRID_TAB = { 220: 'fine', 877: 'codes' };
 const WB_SPREADS = { fine: [0, 1, 2, 4, 8, 16], codes: [0, 4, 8, 16, 32, 64] }, WB_SPREAD_PREF = { fine: 'wbSpread', codes: 'wbSpreadCodes' };
+const WB_ORDER = [3, 0, 1, 2];   // Luminance first: it is the slider used most, so it sits right under ‹ level ›
 const WB_FINE_MAX = 12 * W.UNIT, WB_NAMES = ['Red', 'Green', 'Blue', 'Luminance'], WB_DARK = W.levelRow(10);   // points up to here have their own, finer step
 const GAMMAS = { high2: 'BT.1886', high1: '2.4', medium: '2.2', low: '1.9' };
 const tempName = k => (k ? `${k < 0 ? 'Warm' : 'Cool'} ${Math.abs(k)}` : '0');
@@ -328,6 +329,9 @@ const CSS = `
 #editor .ed-ba > button[data-ba="1"].on { background: var(--accent); }
 #editor .ed-beforebar { margin: 2px 0 6px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--bg)); font-size: 12.5px; }
 #editor.before .ed-right { opacity: .55; }
+#editor .ed-resume { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 0 6px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); font-size: 12.5px; }
+#editor .ed-resume[hidden] { display: none; }
+#editor .ed-resume > span { flex: 1 1 auto; }
 #editor .ed-msg { min-height: 18px; margin: 2px 0 4px; font-size: 12.5px; color: var(--muted); }
 #editor .ed-msg.ok { color: var(--ok); }
 #editor .ed-msg.bad { color: var(--bad); }
@@ -424,7 +428,7 @@ html.cmp-open, html.cmp-open body { overflow: hidden; background: #000; }
   #editor #ed-wb .wbs input[type=range]::-moz-range-track { height: 44px; }
   #editor #ed-wb .wbs input[type=range]::-webkit-slider-thumb { width: 26px; height: 26px; margin-top: 9px; border-width: 3px; }
   #editor #ed-wb .wbs input[type=range]::-moz-range-thumb { width: 26px; height: 26px; border-width: 3px; }
-  #editor .ed-cmpsub, #editor #ed-wbvals, #editor #ed-wbchartline, #editor #ed-livehint, #editor #ed-tvbar .sep, #editor #ed-tvbar .grow, #editor #ed-tvbar .lbl { display: none; }
+  #editor .ed-cmpsub, #editor #ed-src, #editor #ed-wbvals, #editor #ed-livehint, #editor #ed-tvbar .sep, #editor #ed-tvbar .grow, #editor #ed-tvbar .lbl { display: none; }
   #editor #ed-tvbar { gap: 6px; flex-wrap: wrap; align-items: stretch; }
   #editor #ed-tvbar > * { flex: 1 1 auto; }
   #editor #ed-tvbar > button, #editor #ed-tvbar > details > summary { min-width: 44px; min-height: 40px; box-sizing: border-box; padding: 0 8px; display: flex; align-items: center; justify-content: center; }
@@ -629,6 +633,7 @@ function build() {
     </div></details>
   </div>
   <div id="ed-calbar" class="ed-msg" hidden><span id="ed-calstate"></span> <button id="ed-calkeep" class="small" hidden>Keep going</button></div>
+  <div id="ed-resume" class="ed-resume" hidden><span id="ed-resumetext"></span> <button id="ed-resumenew" class="small">New session…</button><button id="ed-resumeok" class="small" title="Hide this">Keep going</button></div>
   <div id="ed-msg" class="ed-msg"></div>
   <div id="ed-beforebar" class="ed-beforebar" hidden><b>Before</b> <span id="ed-beforetext"></span> <button id="ed-beforeback" class="small">Back to After (X)</button></div>
   <div id="ed-cmpview" hidden>
@@ -638,7 +643,7 @@ function build() {
       <div id="ed-cmprow">
         <span class="grp"><button id="ed-cmpclose" title="Back to the editor (Esc)">✕</button></span>
         <span class="grp"><button id="ed-cmpprev" title="Previous level (←)">‹</button><span id="ed-cmplv"></span><button id="ed-cmpnext" title="Next level (→)">›</button></span>
-        <span class="grp seg" id="ed-cmpk"><button data-k="0">R</button><button data-k="1">G</button><button data-k="2">B</button><button data-k="3">Lum</button></span>
+        <span class="grp seg" id="ed-cmpk"><button data-k="3">Lum</button><button data-k="0">R</button><button data-k="1">G</button><button data-k="2">B</button></span>
         <span class="grp"><button id="ed-cmpdown" title="Down one step (↓). Hold to repeat">−</button><span id="ed-cmpval"></span><button id="ed-cmpup" title="Up one step (↑). Hold to repeat">+</button></span>
         <span class="grp"><button id="ed-cmplive"></button></span>
         <span class="grp">TV <span class="seg" id="ed-cmppat"><button data-pat="off">Off</button><button data-pat="ladder">Bars</button></span></span>
@@ -728,30 +733,30 @@ function build() {
         <b>Blue</b> change its tint. A level never moves the ones next to it.</p>
         <p>Set the TV's Contrast and Black Level first: changing them later shifts every point. Keys: ← → level, ↑ ↓ value, R G B W pick the slider.</p></div>
       <div id="ed-wbreach" class="ed-wbreach"></div>
-      <div class="ed-wbline" id="ed-cmpline"><button id="ed-cmpopen" title="Fills this screen with what the TV's bars should look like, with the controls at the bottom: hold the phone next to the TV and match by eye. Match the phone's brightness to the TV on a full field first">◐ Reference bars, full screen</button></div>
       <div class="ed-wbnote" id="ed-wbinputnote" hidden><span></span> <button class="small" id="ed-wbtovideo">Switch to video range</button></div>
       <div class="ed-wbline adv-ranges" id="ed-wbfine" hidden><span id="ed-wbspreadbox">Spread <span class="seg" id="ed-wbspread"></span></span></div>
+      <div id="ed-wbgrid" hidden>${WB_ORDER.map(k => wbSlider('fine', k)).join('')}</div>
+      <div id="ed-wb22">${WB_ORDER.map(k => wbSlider('point', k)).join('')}</div>
       <div class="ed-wbnote" id="ed-wbblack" hidden><span></span> <button class="small" id="ed-wbunlock"></button></div>
-      <div id="ed-wbgrid" hidden>${[0, 1, 2, 3].map(k => wbSlider('fine', k)).join('')}</div>
-      <div id="ed-wb22">${[0, 1, 2, 3].map(k => wbSlider('point', k)).join('')}</div>
       <div id="ed-wb2" hidden><div class="ed-wbg">High: bright end</div>${[0, 1, 2].map(k => wbSlider('high', k)).join('')}<div class="ed-wbg">Low: lower middle</div>${[0, 1, 2].map(k => wbSlider('low', k)).join('')}</div>
       <div id="ed-wbvals" class="ed-wbvals adv-rows"></div>
-      <div class="ed-wbline">Step size <span class="seg" id="ed-wbstep">${WB_STEPS.map(s => `<button data-wbstep="${s.id}" class="small" title="${esc(s.title)}. 220-point, 877-point and points up to 10 % keep their own step, finer to start with (, and .)">${s.label}</button>`).join('')}</span>
-        <span class="grow"></span><span id="ed-wbshapes">Shape <span class="seg" id="ed-wbshape"><button data-wbshape="lg" class="small" title="As the TV does it: straight lines between the points, and clicks that get smaller past 30">LG</button><button data-wbshape="smooth" class="small" title="A rounded curve through the points that never goes past one, with even clicks">Smooth</button></span></span></div>
+      <div class="ed-wbline" id="ed-wbshapes">Shape <span class="seg" id="ed-wbshape"><button data-wbshape="lg" class="small" title="As the TV does it: straight lines between the points, and clicks that get smaller past 30">LG</button><button data-wbshape="smooth" class="small" title="A rounded curve through the points that never goes past one, with even clicks">Smooth</button></span></div>
       <div class="ed-wbline" id="ed-wbpts">Point <select id="ed-wblevel" aria-label="Point"></select> at row <input id="ed-wbrow" type="number" step="1" title="Type a row to move this point, or drag its handle along the bottom of the chart">
         <button id="ed-wbadd" class="small" title="Add a point halfway to the next one, on the curve as it is">+ Add point</button><button id="ed-wbremove" class="small" title="Remove this point: its neighbours join up">Remove</button>
         <details class="menu" id="ed-wbplacemenu"><summary class="small">Points ▾</summary><div class="menu-body right rich">
           <button id="ed-wblg"><b>Put back LG's 22 points</b><span class="d">At the rows the TV uses, row = 942 × level. Added points go; the other values stay.</span></button>
           <button id="ed-wbinput"><b>Line up with the input signal</b><span class="d">Each level moves to the row that level of your source reads. Use it if Contrast isn't 85: LG's rows were only measured there.</span></button>
         </div></details></div>
-      <div class="ed-wbline" id="ed-wbchartline">Chart <span class="seg" id="ed-wbchart"><button data-wbchart="table" class="small" title="The whole table, as set in ⚙ Chart">Table</button><button data-wbchart="wb" class="small" title="Only what white balance adds or takes away">WB change</button></span><button id="ed-wbfit" class="small" title="Zoom the chart to the rows this slider changes (F)">Zoom to these rows</button></div>
       <div id="ed-wbpush" class="ed-wbpush" hidden></div>
       <div id="ed-wbwarn" class="ed-wbwarn" hidden><span id="ed-wbwarntext"></span> <button id="ed-wbinstead" class="small" title="Takes the same amount off all three, so the colour change stays and nothing is cut off">Lower the other two instead</button></div>
-      <div class="ed-wbline"><details class="menu" id="ed-wbresetmenu"><summary title="Put white balance sliders back to 0. Only white balance: the table underneath stays">Reset ▾</summary><div class="menu-body rich">
-          <button id="ed-wbbypass"></button>
+      <div class="ed-wbline ed-wbstepline">Step <span class="seg" id="ed-wbstep">${WB_STEPS.map(s => `<button data-wbstep="${s.id}" class="small" title="${esc(s.title)}. 220-point, 877-point and points up to 10 % keep their own step, finer to start with (, and .)">${s.label}</button>`).join('')}</span>
+        <span class="grow"></span><details class="menu" id="ed-wbresetmenu"><summary title="Sliders back to 0. Only white balance: the table underneath stays">Reset ▾</summary><div class="menu-body right rich">
           <button id="ed-wbreset"></button><button id="ed-wbresetfine" hidden></button>
-          <button id="ed-wbresetall"><b>Reset all white balance</b><span class="d">Every slider in all four tabs back to 0, and LG's 22 points back on their own rows. The table underneath stays as it is.</span></button>
-          <p class="d">Undo (⌘Z) brings back anything reset here.</p></div></details><span class="grow"></span><button id="ed-wbapply" title="Make white balance part of the table and set the sliders to 0. Undo brings them back">Apply to table</button></div>
+          <button id="ed-wbresetall"><b>Reset all white balance</b><span class="d">Every slider in every tab back to 0, and LG's 22 points back on their own rows. The table underneath stays.</span></button>
+          <button id="ed-wbbypass"></button>
+          <button id="ed-wbapply"><b>Apply to table</b><span class="d">The table takes on what the sliders do, and they go back to 0. Nothing changes on screen.</span></button>
+          <p class="d">Undo (⌘Z) brings back anything done here.</p></div></details></div>
+      <div class="ed-wbline"><button id="ed-cmpopen" class="small" title="Fills this screen with what the TV's bars should look like, with the controls at the bottom: hold the phone next to the TV and match by eye. Match the phone's brightness to the TV on a full field first">◐ Reference bars on this screen</button></div>
       <div class="ed-wbfoot"><span id="ed-wbbase"></span> <span id="ed-wbmatch" class="adv-lg"></span></div>
       <div class="ed-wbline adv-lg"><details class="menu" id="ed-wbbasemenu"><summary class="small" title="Start from the table the TV makes for a Gamma and Colour Temperature">Start from LG's own table ▾</summary><div class="menu-body rich">
           <p class="d">An uploaded 1D LUT greys out the TV's Gamma and White Balance. This makes the table those settings would give.</p>
@@ -851,7 +856,7 @@ function build() {
 <li><b>Show a test pattern</b> on the TV, such as near-black steps: <b>TV test pattern (iTPG)</b> above the chart draws one with no pattern source. (The Practice TV shows its screen there.)</li>
 <li><b>Pick a level that looks wrong on the TV:</b> click it in the strip under the chart or on the chart, or step with <b>‹ ›</b> on either side of the level number (← →). Go by the screen, not the numbers: a good table often has uneven steps, because it evens out the panel.</li>
 <li><b>Fix it</b> with the sliders on the right. <b>Luminance</b> makes the level brighter or darker; <b>Red</b>, <b>Green</b> and <b>Blue</b> change its tint. <b>Step</b> is how far one press goes. A level never moves the ones next to it. <b>877-point</b> works the same, with one point for every 10-bit code.</li>
-<li><b>Before / After</b> (X, above the chart): Before is the table as it was before any of your edits, where they began (the first TV read). It is a view, not a step: editing anything goes back to After. With continuous upload on, the TV shows it too. <b>Reset ▾</b> puts sliders back to 0. White balance sits on top of the table, so the table under it never changes; <b>Apply to table</b> makes it part of the table.</li>
+<li><b>Before / After</b> (X, above the chart): Before is the table as it was before any of your edits, where they began (the first TV read). It is a view, not a step: editing anything goes back to After. With continuous upload on, the TV shows it too. <b>Reset ▾</b> puts sliders back to 0. White balance sits on top of the table, so the table under it never changes; <b>Apply to table</b> (in Reset ▾) makes it part of the table.</li>
 <li><b>Keep what you like.</b> <b>★ Save state</b> names a version. <b>Undo</b> goes back step by step, and nothing is ever lost: History and the timeline under the chart keep every step.</li>
 <li><b>Finish.</b> Stop continuous upload. Every upload backs up what the TV had first: <b>Open ▾</b> and the <b>Uploads</b> tab take you back to it.</li>
 </ol>
@@ -1069,7 +1074,7 @@ function needSel() {
 }
 // Bookkeeping after the history head changed (edit, undo, jump, load).
 function after(res, label, { edited = true } = {}) {
-  if (edited) { S.ver++; S.flip = null; saveSoon(); scheduleLive(); }
+  if (edited) { $('ed-resume').hidden = true; S.ver++; S.flip = null; saveSoon(); scheduleLive(); }
   let msg = label;
   if (S.before) { S.before = null; msg += ' · back to After'; }
   if (res && res.moved) msg += ` · ${plural(res.moved, 'row')} nearby moved to stay monotone`;
@@ -1570,7 +1575,6 @@ function renderWB() {
   const sid = wbStepId();
   for (const b of $('ed-wbstep').children) b.classList.toggle('on', b.dataset.wbstep === sid);
   for (const b of $('ed-wbshape').children) b.classList.toggle('on', b.dataset.wbshape === wb.shape);
-  for (const b of $('ed-wbchart').children) b.classList.toggle('on', (b.dataset.wbchart === 'wb') === (S.prefs.mode === 'wb'));
   if (document.activeElement !== $('ed-wbrow')) $('ed-wbrow').value = p.row;
   [$('ed-wbrow').min, $('ed-wbrow').max] = W.room(wb, i);
   $('ed-wbremove').disabled = wb.points.length < 2;
@@ -1771,16 +1775,9 @@ function wireWB() {
   box.addEventListener('change', e => { const s = of(e); if (s && e.target.type === 'text') typed(s, e.target); });
   $('ed-wbstep').addEventListener('click', e => { const b = e.target.closest('button[data-wbstep]'); if (b) wbSetStep(b.dataset.wbstep); });
   $('ed-wbshape').addEventListener('click', e => { const b = e.target.closest('button[data-wbshape]'); if (b) wbShape(b.dataset.wbshape); });
-  $('ed-wbchart').addEventListener('click', e => {
-    const b = e.target.closest('button[data-wbchart]');
-    if (!b) return;
-    if (b.dataset.wbchart !== 'wb') { if (S.prefs.mode === 'wb') setPref('mode', S.wb.prevMode || 'delta'); }
-    else if (S.prefs.mode !== 'wb') { S.wb.prevMode = S.prefs.mode; setPref('mode', 'wb'); }
-  });
-  $('ed-wbfit').onclick = wbFit;
   $('ed-wbbypass').onclick = wbBypass;
   for (const b of $('ed-ba').children) b.onclick = () => setBefore(b.dataset.ba === '1');
-  $('ed-beforeback').onclick = () => setBefore(false); $('ed-wbapply').onclick = wbApply;
+  $('ed-beforeback').onclick = () => setBefore(false); $('ed-wbapply').onclick = () => { $('ed-wbresetmenu').open = false; wbApply(); };
   $('ed-wbreset').onclick = () => { $('ed-wbresetmenu').open = false; wbReset(false); };
   $('ed-wbresetall').onclick = () => { $('ed-wbresetmenu').open = false; wbReset(true); };
   $('ed-wbadd').onclick = wbAdd; $('ed-wbremove').onclick = wbRemove;
@@ -2209,7 +2206,7 @@ async function importSession(obj, name) {
   const h = L.History.deserialize(obj.history);   // validate before asking
   if (S.hist.size && !(await askText(`Replace the current session?\nThe current one (${plural(S.hist.size, 'step')}) is replaced by ${name} (${plural(h.size, 'step')}). Export the current one first if you want to keep it.`, { ok: 'Replace', danger: true }))) return;
   applySession(obj);
-  saveNow();
+  saveNow(); $('ed-resume').hidden = true;
   note(`Imported session ${name}: ${plural(S.hist.size, 'step')}.`, 'ok');
   renderSoon();
 }
@@ -2219,7 +2216,7 @@ async function newSession() {
   S.hist = new L.History(); S.locks = new Uint8Array(N); S.lockVer++; S.cmp = 'tv';
   S.sel = null; S.run = null; S.flip = null; S.ver++;
   App.store.remove(KEY_SESSION);
-  S.saved.at = null; S.saved.size = 0;
+  S.saved.at = null; S.saved.size = 0; $('ed-resume').hidden = true;
   note('New session: load a LUT to start.');
   renderSoon();
 }
@@ -3100,7 +3097,7 @@ function renderLoadMenu() {
     html += '<div class="hd">Backups kept in this browser</div>';
     for (const b of backups.slice(0, 12)) html += `<button data-load="backup" data-key="${esc(b.key)}">${backupLabel(b, hosts)}</button>`;
   }
-  html += '<div class="hd">Other</div><button data-load="unity">Unity (identity)…</button>';
+  html += `<div class="hd">Other</div><button data-load="unity">Unity (identity)…</button><button data-load="new" ${S.hist.size ? '' : 'disabled'}>New session…</button>`;
   $('ed-loadbody').innerHTML = html;
 }
 function renderGuideFind() {
@@ -3685,7 +3682,7 @@ function wire() {
     const b = e.target.closest('button[data-load]');
     if (!b) return;
     $('ed-loadmenu').open = false;
-    startAction(b.dataset.load, b.dataset.key);
+    if (b.dataset.load === 'new') newSession(); else startAction(b.dataset.load, b.dataset.key);
   });
   $('ed-start').addEventListener('click', e => { const b = e.target.closest('button[data-start]'); if (b) startAction(b.dataset.start, b.dataset.key); });
   document.addEventListener('click', e => {
@@ -3756,6 +3753,8 @@ function wire() {
   $('ed-si').onclick = sess(() => $('ed-sessionfile').click());
   $('ed-compact').onclick = sess(compactHistory);
   $('ed-new').onclick = sess(newSession);
+  $('ed-resumenew').onclick = newSession;
+  $('ed-resumeok').onclick = () => { $('ed-resume').hidden = true; };
   $('ed-helpbtn').onclick = () => { $('ed-helpbox').hidden = !$('ed-helpbox').hidden; };
   $('ed-helpbox').addEventListener('click', e => { if (e.target.id === 'ed-helpclose') $('ed-helpbox').hidden = true; });
 
@@ -3860,7 +3859,8 @@ App.storeReady.then(() => {
       applySession(obj);
       S.saved.at = Date.parse(obj.savedAt) || null; S.saved.size = text.length;
       const ups = S.hist.events.filter(e => e.type === 'upload' && e.ok).length;
-      note(`Restored your session: ${plural(S.hist.size, 'step')}${ups ? `, ${plural(ups, 'upload')}` : ''}, saved ${when(obj.savedAt)}. The TV may have changed since: Read TV to compare.`);
+      $('ed-resumetext').textContent = `Your last session is back: ${plural(S.hist.size, 'step')}${ups ? `, ${plural(ups, 'upload')}` : ''}, saved ${when(obj.savedAt)}.`;
+      $('ed-resume').hidden = false;
       select({ lo: 0, hi: 0, anchor: 0, code: null }, { reveal: false });
     } catch (e) {
       App.store.set(`${KEY_SESSION}.unreadable`, text);
