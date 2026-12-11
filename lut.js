@@ -1217,7 +1217,7 @@
     const [r, g, bl] = rgbOf(start), [sr, sg, sb] = rgbOf(step);
     return itpgCheck({ command: PTN.bar, barId: id, strideSize: stride, startR: r, startG: g, startB: bl, stepR: sr, stepG: sg, stepB: sb, programID: ITPG.PROGRAM_ID });
   };
-  // bool: send enable as a bool, for older firmware (bscpylgtv: newer firmware wants the string).
+  // bool: send enable as a bool, for older firmware (bscpylgtv). A C4 refuses the bool ("not a string").
   const ptnType = t => (typeof t === 'string' ? PTN_TYPES[t] : t);
   const itpgShow = ({ boxes = 1, type = 'windows', bool = false } = {}) =>
     itpgCheck({ command: PTN.ctrl, enable: bool ? true : 'true', numOfBox: boxes, ptnType: ptnType(type), programID: ITPG.PROGRAM_ID });

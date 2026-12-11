@@ -12,9 +12,10 @@
 //   blue-white, crushed shadows that go green-yellow) or a generic one with made-up flaws (posterisation, blue cut-off, tint).
 //   LG's internal test pattern generator (iTPG): PTN_SINGLE_WINBOX_ATTR / PTN_SINGLE_GRADATION_ATTR define windows and
 //   bars, PTN_CTRL shows them instead of the input (or turns them off). Bodies are checked with LGLUT.itpg.check and a
-//   refused one is answered with an error. What a real C4 does is NOT known; the Practice TV assumes: a pattern shows
-//   only at PTN_CTRL (a new window alone changes nothing on screen), it stays through a closed socket, code → row as
-//   external video range, and the 1D LUT applies to it, which is a visible setting (itpg1D) because nobody knows.
+//   refused one is answered with an error. As measured on a C4 (2026-12-11): a pattern shows only at
+//   PTN_CTRL (a new window alone changes nothing on screen), code → row as external video range, and the 1D LUT
+//   applies to it (itpg1D, on by default; off shows the pattern without the table). Assumed: it stays through a
+//   closed socket.
 //   State persists through the store app.html passes in (lgweblut.practice.*); the pattern itself does not.
 (function () {
 'use strict';
@@ -224,11 +225,11 @@ function mount(el) {
       <details class="menu" id="pr-more"><summary title="Panel, picture-mode reporting, reset">⚙ TV ▾</summary><div class="menu-body">
         <label title="The measured C4 is a real panel with no corrections: a blue-white and crushed, green-yellow shadows">Panel <select id="pr-panel">${PANELS.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></label>
         <label title="2024 and later TVs refuse to tell apps the picture mode; then you pick it yourself"><input type="checkbox" id="pr-hide"> TV hides its picture mode (like 2024+ TVs)</label>
-        <label title="Whether a real TV's 1D LUT applies to LG's own test pattern (iTPG) is not known yet. Off: the pattern skips the table"><input type="checkbox" id="pr-itpg1d-menu"> LG test pattern goes through the 1D LUT (not known for a real TV)</label>
+        <label title="On an LG C4 the 1D LUT applies to its own test pattern (iTPG), as measured. Off: the pattern skips the table, to see the difference"><input type="checkbox" id="pr-itpg1d-menu"> LG test pattern goes through the 1D LUT (as measured on a C4)</label>
         <button id="pr-reset" class="small" title="Every mode back to the factory (identity) table">Reset practice TV…</button>
       </div></details>
       <span id="pr-state" class="muted small"></span>
-      <span id="pr-itpg" class="small" hidden><b>LG test pattern on</b> (the input is hidden) · <label title="Whether a real TV's 1D LUT applies to LG's own test pattern (iTPG) is not known yet. Off: the pattern skips the table"><input type="checkbox" id="pr-itpg1d"> through the 1D LUT</label><span class="muted">(a guess: not known for a real TV)</span></span>
+      <span id="pr-itpg" class="small" hidden><b>LG test pattern on</b> (the input is hidden) · <label title="On an LG C4 the 1D LUT applies to its own test pattern (iTPG), as measured. Off: the pattern skips the table, to see the difference"><input type="checkbox" id="pr-itpg1d"> through the 1D LUT</label><span class="muted">(on, as measured on a C4)</span></span>
     </div>
     <canvas id="pr-screen" width="1600" height="420"></canvas>`;
   const $ = id => el.querySelector('#' + id), cv = $('pr-screen');
@@ -399,7 +400,7 @@ function mount(el) {
       g.fillStyle = '#888'; g.font = '18px -apple-system, sans-serif'; g.textAlign = 'right';
       const bg = labels.find(l => l[0] === null);
       const lines = ['LG test pattern', '(iTPG, simulated)', s.type === T.TYPES.windows ? `${s.items.length} window${s.items.length === 1 ? '' : 's'}${bg ? ` ${bg[1]}` : ''}` : `step ramp, ${s.items[0].strideSize} px`,
-        tv.itpg1D ? 'through the 1D LUT' : 'skipping the 1D LUT', '(either is a guess)'];
+        tv.itpg1D ? 'through the 1D LUT' : 'skipping the 1D LUT', tv.itpg1D ? '(as on a C4)' : '(not as on a C4)'];
       lines.forEach((t, i) => g.fillText(t, f.x - 14, f.y + 26 + i * 24));
       g.textAlign = 'left';
       g.fillText('codes are 10-bit,', f.x + f.w + 14, f.y + 26); g.fillText('read as video range', f.x + f.w + 14, f.y + 50); g.fillText('(64 black, 940 white)', f.x + f.w + 14, f.y + 74);
