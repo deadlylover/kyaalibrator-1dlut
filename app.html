@@ -986,15 +986,57 @@ function patResume() {
   if (!pat.paused && pat.want) patQueue(patApply);
   patEmit();
 }
-// The socket closed: nothing can be sent. A pattern still on the TV is turned off on the next connect (the mark stays).
+// The socket closed: nothing can be sent. A pattern still on the TV is turned off on the next connect (the mark stays),
+// and the page reconnects by itself to do it (patRescue).
 function patLost() {
   clearTimeout(pat.timer);
   const was = !!pat.shown;
   Object.assign(pat, { want: null, shown: null, sending: false, paused: 0 });
   patUI.kind = 'off';
-  if (was) { pat.error = 'the TV disconnected with the pattern on: the next connect turns it off'; log(`LG test pattern: ${pat.error}`); }
+  if (was) { pat.error = 'the TV disconnected with the pattern on: reconnecting to turn it off'; log(`LG test pattern: ${pat.error}`); }
   patEmit();
+  patRescueStart();
 }
+// The pattern shows on every input and stays up through the TV's own off and on (C4, 2026-12-11), and it may cover
+// the very screen this page is on. So when the connection drops while this page has a pattern on the TV, the page
+// keeps reconnecting (stored key only: never a pairing prompt) and turns it off as soon as the TV answers: turning
+// the TV off and on is then a way out that needs no screen. Esc does the same at once. Stops after PAT_RESCUE_MAX.
+const PAT_RESCUE_EVERY = 5000, PAT_RESCUE_MAX = 60 * 60000;
+const patRescue = { timer: 0, since: 0, tries: 0, practice: false, host: '' };   // which TV dropped: leaving the Practice TV resets both
+const patMarked = (host = $('host').value.trim()) => !!store.get(PAT_MARK + host);
+const patCanRescue = asPractice => asPractice || !!store.get(KEY_PREFIX + $('host').value.trim());
+function patRescueStop() { clearTimeout(patRescue.timer); patRescue.timer = 0; }
+function patRescueStart() {
+  if (patRescue.timer || ws || !patMarked() || !patCanRescue(practice)) return;
+  patRescue.practice = practice; patRescue.host = $('host').value.trim(); patRescue.since = Date.now(); patRescue.tries = 0;
+  patRescue.timer = setTimeout(patRescueTry, PAT_RESCUE_EVERY);
+}
+async function patRescueTry() {
+  patRescue.timer = 0;
+  if (ws || !patMarked(patRescue.host)) return;
+  if (Date.now() - patRescue.since > PAT_RESCUE_MAX) { log('LG test pattern: stopped reconnecting after 60 min; press Connect to turn it off'); return; }
+  if (!$('connect').disabled) {   // not already connecting
+    if (!patRescue.practice) $('host').value = patRescue.host;
+    patRescue.tries++;
+    log(`LG test pattern may still be on the TV: reconnecting to turn it off (try ${patRescue.tries})`);
+    await connect(patRescue.practice);   // a connect sends the off (endLeftoverPattern) and clears the mark
+  }
+  if (!ws && patMarked(patRescue.host)) {
+    setStatus(`The LG test pattern may still be on the TV. Trying to reconnect every ${PAT_RESCUE_EVERY / 1000} s to turn it off (try ${patRescue.tries}).`, 'bad');
+    patRescue.timer = setTimeout(patRescueTry, PAT_RESCUE_EVERY);
+  }
+}
+// Esc, anywhere in the page: the pattern off now. Works without seeing the screen, as long as this page has focus.
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (ws && (pat.want || pat.shown || pat.sending)) { patternOff('Esc pressed'); if (practice && LGPractice.setPatternMark) LGPractice.setPatternMark(null); renderPattern(); }
+  else if (!ws) {   // a pattern this browser left on (this page or an earlier one): reconnect and turn it off
+    if (!patRescue.host) Object.assign(patRescue, { host: $('host').value.trim(), practice: false });
+    if (!patMarked(patRescue.host) || !patCanRescue(patRescue.practice)) return;
+    log('Esc pressed: reconnecting to turn the LG test pattern off');
+    patRescueStop(); patRescue.since = Date.now(); patRescue.tries = 0; patRescueTry();
+  }
+}, { capture: true });
 async function endLeftoverPattern(host) {
   if (!store.get(PAT_MARK + host)) return;
   try { await patSend(patOffBody()); log('PTN_CTRL off sent: an earlier page left the LG test pattern on'); }
@@ -1056,7 +1098,7 @@ async function patChoose(kind) {
       "This uses the TV's own test pattern generator (LG calls it iTPG). The pattern covers the input picture until you press Off, Disconnect or close the page, or after " + `${Math.round(cal.idleMs / 60000)} min with no activity.`,
       'Tried on one LG C4: it goes through the 1D LUT, a code reads the same row as a video-range input, and uploads show on it at once. Other models and firmware may differ.',
       'Each change of pattern, and Off, tints the whole screen magenta (dark levels) or green (bright levels) for one frame. Showing it, and uploads while it is up, do not. With Bars, picking a level that is already on screen changes nothing on the TV unless Mark pick on TV is on.',
-      '⚠ If it stays on: press Off again, or switch the TV input and back.',
+      '⚠ The pattern shows on every input and stays up when the TV is turned off and on, so it can hide this page. To get rid of it without seeing the screen: press Esc in this page, or turn the TV off and on and wait a few seconds (this page reconnects and turns it off). Keep this page open until the pattern is gone.',
     ].join('\n\n') });
     if (!yes) return;
     patUI.asked = true;
@@ -1213,6 +1255,7 @@ const stamp = () => stampOf(lastRead.at);
 $('connect').onclick = () => connect(false);
 $('practiceBtn').onclick = () => connect(true);
 $('disconnect').onclick = async () => {
+  patRescueStop();
   if (pat.want || pat.shown || pat.sending) await patternOff('Disconnect pressed');
   if (cal.open) await endCalSession('Disconnect pressed');
   if (ws) ws.close();
