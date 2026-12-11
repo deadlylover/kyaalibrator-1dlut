@@ -437,3 +437,27 @@ test('LG shape equals the reference model on random settings', { skip: !py && 'L
   const want = JSON.parse(execFileSync('python3', ['-c', code, py], { input: JSON.stringify(cases), maxBuffer: 1 << 26 }));
   cases.forEach((c, i) => assert.deepStrictEqual(Array.from(menu(c)), want[i].flat(), JSON.stringify(c)));
 });
+
+test('push: a blocked point takes the side it moves toward along, as little as it needs, and only that side', () => {
+  const base = unity(), zero = W.create(base), g = W.grid('fine');
+  const gw = (wb, c, x) => at(words(base, wb), c, W.fineRow(x));
+  for (const [lv, ask] of [[39, -10], [120, -30], [120, 15], [200, 20]]) {
+    const sel = { lo: lv, k: 3, value: ask * U }, kept = W.setFineKept(base, zero, sel), p = W.finePush(base, zero, sel);
+    assert.ok(Math.abs(kept.value) < Math.abs(ask * U), `${lv}: plain stops`);
+    assert.strictEqual(p.value, ask * U, `${lv}: push goes all the way`);
+    assert.strictEqual(p.side, ask < 0 ? 'below' : 'above');
+    assert.deepStrictEqual(p.wb, W.setFine(zero, { ...sel, [p.side]: p.pushed }));
+    assert.strictEqual(falls(words(base, p.wb)), 0);
+    // the other side and the points past the push don't move
+    const far = ask < 0 ? [lv - p.pushed - 1, lv + 1] : [lv + p.pushed + 1, lv - 1];
+    for (const x of far) if (x >= g.first && x <= g.last) for (let c = 0; c < 3; c++) assert.strictEqual(gw(p.wb, c, x), gw(zero, c, x), `${lv}: ${x} stays`);
+  }
+  // Nothing in the way: no push, same as setFineKept.
+  const small = W.finePush(base, zero, { lo: 120, k: 0, value: U });
+  assert.deepStrictEqual([small.pushed, small.wb], [0, W.setFineKept(base, zero, { lo: 120, k: 0, value: U }).wb]);
+  // Black stays locked: near black the push stops on level 17 and goes only as far as that allows.
+  const deep = W.finePush(base, zero, { lo: 24, k: 3, value: -40 * U });
+  assert.ok(deep.value > -40 * U && deep.pushed === 24 - 17 && !deep.wb.fine.some(f => f[0] === 16));
+  // Up and back from the same start comes back exactly: a push is worked out from where the run began.
+  assert.strictEqual(W.finePush(base, zero, { lo: 120, k: 3, value: 0 }).wb.fine.length, 0);
+});

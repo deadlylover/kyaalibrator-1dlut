@@ -814,22 +814,23 @@
     }
     return out;
   }
-  // How much of a change each point gets: 1 from lo to hi, fading over `spread` points on each side. Black (level 16,
-  // code 64) is left out unless `black`: raising it lifts video black.
-  function wbFineWeights({ grid = 'fine', lo, hi = lo, spread = 0, black = false }) {
+  // How much of a change each point gets: 1 from lo to hi, fading over `spread` points on each side (`below` / `above`
+  // set one side on its own: a push takes only the side it pushes). Black (level 16, code 64) is left out unless
+  // `black`: raising it lifts video black.
+  function wbFineWeights({ grid = 'fine', lo, hi = lo, spread = 0, below = spread, above = spread, black = false }) {
     const g = wbGrid(grid), out = [];
-    for (let x = Math.max(black ? g.first : g.first + 1, lo - spread); x <= Math.min(g.last, hi + spread); x++) out.push([x, fade(Math.max(lo - x, x - hi, 0), spread)]);
+    for (let x = Math.max(black ? g.first : g.first + 1, lo - below); x <= Math.min(g.last, hi + above); x++) out.push([x, x < lo ? fade(lo - x, below) : x > hi ? fade(x - hi, above) : 1]);
     return out;
   }
   // Slider k (R, G, B, Luminance) of point `at` (lo…hi) in a grid to `value`; the rest of lo…hi moves by the same amount
   // and the spread by its share. A point's share is rounded from where `at` stands, not from the step, so a slider moved
   // up and back with the same settings leaves every point where it was. null when a point would pass the end of its
   // range, or `at` is black and black is left out.
-  function wbFineSet(wb, { grid = 'fine', lo, hi = lo, at = lo, k, value, spread = 0, black = false }) {
+  function wbFineSet(wb, { grid = 'fine', lo, hi = lo, at = lo, k, value, spread = 0, below = spread, above = spread, black = false }) {
     const g = wbGrid(grid), old = wbFineValue(wb, at, grid)[k], share = (w, u) => Math.sign(u) * Math.round(Math.abs(u) * w);
     if (at < lo || at > hi || (at === g.first && !black)) return null;
     const map = new Map(wb[grid].map(f => [f[0], f.slice()]));
-    for (const [x, w] of wbFineWeights({ grid, lo, hi, spread, black })) {
+    for (const [x, w] of wbFineWeights({ grid, lo, hi, spread, below, above, black })) {
       const f = map.get(x) || [x, 0, 0, 0, 0];
       f[k + 1] += share(w, value) - share(w, old);
       if (Math.abs(f[k + 1]) > WB_MAX) return null;
@@ -915,6 +916,33 @@
     let good = old, bad = sel.value;   // the furthest whole unit that is fine
     while (Math.abs(bad - good) > 1) { const mid = good + Math.trunc((bad - good) / 2); if (ok(to(mid))) good = mid; else bad = mid; }
     return good === old ? null : { wb: to(good), value: good };
+  }
+  // setFineKept, but a point that would move a neighbour takes it along instead: the side it moves toward (below when
+  // lowering) follows with the narrowest one-sided spread that lets the move go all the way while each step there keeps
+  // at least half its size. Points past that spread stay put. If even the widest spread
+  // (to black, or to the end) can't, it goes as far as that one allows. { wb, value, pushed: points that follow, side }
+  // or null; pushed is 0 when nothing was in the way.
+  function wbFinePush(base, wb, sel, opts = {}) {
+    const g = wbGrid(sel.grid || 'fine'), at = sel.at ?? sel.lo, hi = sel.hi ?? sel.lo, d = Math.sign(sel.value - wbFineValue(wb, at, g.key)[sel.k]);
+    const plain = wbFineSetKept(base, wb, sel, opts), side = d < 0 ? 'below' : 'above', own = sel[side] ?? sel.spread ?? 0;
+    const done = (r, n) => (r ? { ...r, pushed: n, side } : null);
+    if (!d || (plain && plain.value === sel.value)) return done(plain, 0);
+    const room = d < 0 ? sel.lo - (sel.black ? g.first : g.first + 1) : g.last - hi;
+    if (room <= own) return done(plain, 0);
+    const start = wbCompose(base, wb, opts), had = wbGridRepairs(start, g.key);
+    // Steps between the points that follow (and the one past them) keep at least half their size: the narrowest spread
+    // squeezes them all against the first point that stays.
+    const edge = d < 0 ? sel.lo : hi, gap = (w, c, x) => w[c * LUT_SIZE + wbGridRow(g.key, x)] - w[c * LUT_SIZE + wbGridRow(g.key, x - 1)];
+    const even = (w, n) => { for (let c = 0; c < 3; c++) for (let j = 1; j <= n; j++) { const x = d < 0 ? edge - j : edge + j + 1; if (x - 1 >= g.first && x <= g.last && gap(w, c, x) * 2 < gap(start.words, c, x)) return false; } return true; };
+    const reach = (n, steps = true) => { const next = wbFineSet(wb, { ...sel, [side]: n }); if (!next) return false; const r = wbCompose(base, next, opts); return wbGridRepairs(r, g.key).every((x, i) => x <= had[i]) && (!steps || even(r.words, n)); };
+    if (!reach(room)) {
+      if (reach(room, false)) return done({ wb: wbFineSet(wb, { ...sel, [side]: room }), value: sel.value }, room);   // as even as it gets
+      const far = wbFineSetKept(base, wb, { ...sel, [side]: room }, opts);
+      return far && (!plain || far.value !== plain.value) ? done(far, room) : done(plain, 0);
+    }
+    let bad = own, good = room;   // the narrowest that reaches
+    while (good - bad > 1) { const mid = (good + bad) >> 1; if (reach(mid)) good = mid; else bad = mid; }
+    return done({ wb: wbFineSet(wb, { ...sel, [side]: good }), value: sel.value }, good);
   }
   // The other way: the base value that makes the layer give `v` at a row of channel c (before rounding and limits).
   function wbUnder(base, wb) {
@@ -1359,7 +1387,7 @@
       isZero: wbZero, isStandard: wbStandard, isLG: wbIsLG, pointWords: wbPointWords, raw: wbRaw, compose: wbCompose, under: wbUnder, influence: wbInfluence,
       addPoint: wbAddPoint, movePoint: wbMovePoint, removePoint: wbRemovePoint, placePoints: wbPlacePoints, room: wbRoom,
       FINE: WB_FINE, fineRow: wbFineRow, fineValue: wbFineValue, fineWeights: wbFineWeights, setFine: wbFineSet, clearFine: wbFineClear, fineInfluence: wbFineInfluence,
-      GRIDS: WB_GRIDS, grid: wbGrid, gridRow: wbGridRow, setFineKept: wbFineSetKept, gridRepairs: wbGridRepairs,
+      GRIDS: WB_GRIDS, grid: wbGrid, gridRow: wbGridRow, setFineKept: wbFineSetKept, finePush: wbFinePush, gridRepairs: wbGridRepairs,
     },
     History,
     itpg: {
