@@ -82,6 +82,21 @@ test('the ladder stays within black…white and marks the pick', () => {
   assert.throws(() => T.ladder({ code: 74, size: 500 }), /fit/);
 });
 
+test('the filled ladder covers the screen with full-height bars, the pick wider', () => {
+  const f = T.ladder({ code: 72, step: 4, fill: true, pickWidth: 640 });
+  const w = f.bodies.slice(1, -1);
+  assert.deepStrictEqual([f.codes[0], f.pick, f.fill], [64, 2, true]);
+  assert.deepStrictEqual(w.map(b => b.width), [400, 400, 640, 400, 400, 400, 400, 400, 400]);
+  assert.ok(w.every(b => b.startY === 0 && b.height === 2160));
+  w.forEach((b, i) => assert.strictEqual(b.startX, i ? w[i - 1].startX + w[i - 1].width : 0));   // no gaps
+  assert.strictEqual(w[8].startX + w[8].width, 3840);
+  const top = T.ladder({ code: 940, step: 4, fill: true, pickWidth: 700 });   // pick is the last bar: it reaches the edge
+  const tw = top.bodies.slice(1, -1);
+  assert.deepStrictEqual([top.pick, tw[8].startX + tw[8].width], [8, 3840]);
+  assert.strictEqual(T.checkPattern(f.bodies).ok !== false, true);
+  assert.throws(() => T.ladder({ code: 72, fill: true, pickWidth: 3500 }), /pickWidth/);
+});
+
 test('the ramp holds the pick and moves a page at a time', () => {
   const a = T.ramp({ code: 100, step: 4 });
   assert.deepStrictEqual([a.codes[0], a.bodies[0].strideSize, a.codes[a.pick]], [64, 153, 100]);

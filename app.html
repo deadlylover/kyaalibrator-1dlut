@@ -169,7 +169,7 @@
     if (st) { st.className = 'bad'; st.textContent = msg; }
   });
 </script>
-<script src="lut.js?v=15"></script>
+<script src="lut.js?v=16"></script>
 <script src="practice-c4.js?v=1"></script>
 <script src="practice.js?v=8"></script>
 <script>
@@ -868,7 +868,8 @@ window.addEventListener('pagehide', () => {
 //   the 1D LUT applies to it and a code reads the same row as a video-range input (step tables from rows 471-473
 //   moved the same codes), within ~1 % of the same code from the input;
 //   each change needs PTN_CTRL on again (a window change alone doesn't redraw) and shows ~0.2 s after the answer,
-//   with a brief magenta tint; turning it on or off gives the bigger green / magenta flash;
+//   a change or an off tints one frame (YCbCr shown as RGB: magenta below code ~512, green above), showing it doesn't;
+//   a window on a different surround reads off (up to +12 % near black on black), full field and full-screen bars don't;
 //   it stays up through CAL_START, a 1D write and CAL_END, and shows the new table at once;
 //   the TV refuses (errorCode 20, "Driver error") a PTN_CTRL that changes nothing: off when off, the same pattern again.
 // Each command is a TV write, so only with canWrite(). It goes off (PTN_CTRL "false") on Disconnect, on pagehide
@@ -880,6 +881,11 @@ const PAT_MARK = 'lgweblut.itpgOpen.', PAT_DEBOUNCE = 250;
 const pat = { want: null, shown: null, sending: false, paused: 0, chain: Promise.resolve(), timer: 0, lastActivity: 0, error: null, idleOff: null };
 const patOffBody = () => LGLUT.itpg.off();
 const patKey = p => (p ? JSON.stringify(p.bodies) : 'off');
+// The last body is PTN_CTRL on: its window count and type. On a C4 a full field sent straight after a pattern with
+// more windows sometimes showed the old background (black) although every command was answered OK; an off first
+// avoided it. So the pattern goes off first when the type changes or the window count drops.
+const patShape = p => { const b = p.bodies[p.bodies.length - 1]; return { n: b.numOfBox, t: b.ptnType }; };
+const patNeedsOff = (from, to) => { if (!from || !to) return false; const a = patShape(from), b = patShape(to); return a.t !== b.t || b.n < a.n; };
 const patInfo = () => ({ want: pat.want, shown: pat.shown, sending: pat.sending, paused: pat.paused > 0, error: pat.error, idleOff: pat.idleOff });
 function patEmit() { emit('pattern', patInfo()); renderPattern(); }
 const markPattern = () => store.set(PAT_MARK + $('host').value.trim(), JSON.stringify({ at: new Date().toISOString() }));
@@ -905,6 +911,7 @@ async function patApply() {
     } else {
       if (!canWrite()) throw new Error('writing to a real TV is off (open the page with ?write=1)');
       markPattern();
+      if (patNeedsOff(pat.shown, want)) await patSend(patOffBody()).then(() => log('LG test pattern off first (fewer windows next)'), e => log(`PTN_CTRL off before a smaller pattern refused (${e.message})`));
       try { await patSendAll(want.bodies); }
       catch (e) {   // once more after an off: a C4 refused PTN_CTRL on until the pattern had been turned off
         log(`LG test pattern refused (${e.message}); turning it off and sending it again`);
@@ -993,7 +1000,7 @@ setInterval(() => {
 const PAT_KINDS = [
   { id: 'off', name: 'Off', title: 'Show the input picture again' },
   { id: 'full', name: 'Full field', title: 'The whole screen at the picked level' },
-  { id: 'ladder', name: 'Ladder', title: 'The picked level and its neighbours as nine grey bars on black. The picked one is taller' },
+  { id: 'ladder', name: 'Ladder', title: 'The picked level and its neighbours as nine full-height grey bars covering the screen. The picked one is wider' },
   { id: 'ramp', name: 'Ramp', title: 'Steps from black up, one level each, holding the picked level' },
 ];
 const patUI = { el: null, kind: 'off', pick: null, asked: false };
@@ -1002,14 +1009,14 @@ function patDescribe(p) {
   const c = p.codes[p.pick] ?? p.codes[0];
   if (p.kind === 'full') return `full field at code ${c}`;
   if (p.kind === 'patch') return `window at code ${c} on ${p.background}`;
-  if (p.kind === 'ladder') return `codes ${p.codes[0]}…${p.codes[p.codes.length - 1]} every ${p.step} on ${p.background}, ${c} taller`;
+  if (p.kind === 'ladder') return `codes ${p.codes[0]}…${p.codes[p.codes.length - 1]} every ${p.step}${p.fill ? `, ${c} wider` : ` on ${p.background}, ${c} taller`}`;
   return `ramp from code ${p.codes[0]}, ${p.step} a step${p.pick >= 0 ? `, ${c} is step ${p.pick + 1}` : ''}`;
 }
 function patBuild() {
   const T = LGLUT.itpg, k = patUI.kind, pick = patUI.pick;
   if (k === 'off' || !pick) return null;
   const { code } = T.codeForRow(pick.row), step = pick.bits === 10 ? 1 : 4;
-  return k === 'full' ? T.fullField(code) : k === 'ladder' ? T.ladder({ code, step, height: 900, pickExtra: 400 }) : T.ramp({ code, step });
+  return k === 'full' ? T.fullField(code) : k === 'ladder' ? T.ladder({ code, step, fill: true, pickWidth: 640 }) : T.ramp({ code, step });
 }
 function patRefresh() {
   const p = patBuild();
@@ -1023,7 +1030,7 @@ async function patChoose(kind) {
     const yes = await ask({ title: "Show LG's test pattern on the TV?", ok: 'Show it', text: [
       "This uses the TV's own test pattern generator (LG calls it iTPG). The pattern covers the input picture until you press Off, Disconnect or close the page, or after " + `${Math.round(cal.idleMs / 60000)} min with no activity.`,
       'Tried on one LG C4: it goes through the 1D LUT, a code reads the same row as a video-range input, and uploads show on it at once. Other models and firmware may differ.',
-      'Turning it on or off makes the whole screen flash green or magenta for a moment; each change of level gives a shorter magenta tint.',
+      'Each change of level, and Off, tints the whole screen magenta (dark levels) or green (bright levels) for one frame. Showing it, and uploads while it is up, do not.',
       '⚠ If it stays on: press Off again, or switch the TV input and back.',
     ].join('\n\n') });
     if (!yes) return;
