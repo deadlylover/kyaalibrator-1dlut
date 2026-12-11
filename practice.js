@@ -229,7 +229,7 @@ function mount(el) {
         <button id="pr-reset" class="small" title="Every mode back to the factory (identity) table">Reset practice TV…</button>
       </div></details>
       <span id="pr-state" class="muted small"></span>
-      <span id="pr-itpg" class="small" hidden><b>LG test pattern on</b> (simulated; the input is hidden; numbers are 8-bit levels) · <label title="On an LG C4 the 1D LUT applies to its own test pattern (iTPG), as measured. Off: the pattern skips the table, to see the difference"><input type="checkbox" id="pr-itpg1d"> through the 1D LUT</label><span class="muted">(on, as measured on a C4)</span></span>
+      <span id="pr-itpg" class="small" hidden title="LG's own test pattern, simulated: it hides the input. Numbers are 8-bit levels"><b>LG test pattern on</b> · <label title="On an LG C4 the 1D LUT applies to its own test pattern (iTPG), as measured. Off: the pattern skips the table, to see the difference"><input type="checkbox" id="pr-itpg1d"> through the 1D LUT</label></span>
     </div>
     <canvas id="pr-screen" width="1600" height="420"></canvas>`;
   const $ = id => el.querySelector('#' + id), cv = $('pr-screen');

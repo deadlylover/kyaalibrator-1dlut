@@ -22,6 +22,12 @@
   :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6e6e73; --bg: #fff; --card: #f5f5f7; --line: #d2d2d7; --accent: #0071e3; --bad: #c4291c; --ok: #1a7f37; --try: #d9480f; }
   @media (prefers-color-scheme: dark) { :root { --fg: #f5f5f7; --muted: #a1a1a6; --bg: #111; --card: #1c1c1e; --line: #3a3a3c; --accent: #4ea1ff; --bad: #ff6b5e; --ok: #4cc764; --try: #e8590c; } }
   html.black, html.black body { background: #000; }
+  /* ? buttons: each opens the longer explanation it names (data-q), so the page itself can stay short. */
+  button.q { width: 20px; height: 20px; min-height: 0 !important; padding: 0; border-radius: 50%; font-size: 12px; font-weight: 700; line-height: 1; vertical-align: middle; color: var(--muted); flex: none; }
+  button.q.on { color: var(--accent); border-color: var(--accent); }
+  .qbox { font-size: 13px; line-height: 1.45; color: var(--muted); border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); padding: 7px 10px; margin: 6px 0; border-radius: 6px; }
+  .qbox p { margin: 0 0 5px; } .qbox p:last-child { margin: 0; }
+  @media (pointer: coarse) { button.q { width: 28px; height: 28px; font-size: 14px; } }
   @media (max-width: 760px) {
     /* Phones, connected: the folded bar keeps the status and picture mode; model and firmware are in the log. Color Gamut
        → Auto shows once an upload or continuous upload has left the TV on Native (or after pressing it). */
@@ -113,14 +119,16 @@
 </head>
 <body>
 <h1>LG 1D LUT tool</h1>
-<p class="sub" id="sub">Pairs with the TV and reads the active picture mode's 1D LUT. Nothing is written to the TV.</p>
+<p class="sub"><span id="sub">Read and edit your LG TV's 1D LUT.</span> <button class="q" data-q="q-about" title="What is this?">?</button></p>
+<div class="qbox sub" id="q-about" hidden><p>Pairs with the TV over your network and reads the 1D LUT (the TV's greyscale table) of the picture mode on screen. You edit it here and send it back.</p>
+<p id="q-about-write"></p><p>Every upload backs up what the TV had first.</p></div>
 
 <div class="top">
 <section>
   <h2>1 · Connect</h2>
   <div class="try">
     <button id="practiceBtn" class="try-btn" title="A simulated TV in this page: try everything, including uploads and continuous upload, without a TV">Try the Practice TV</button>
-    <span>New here? Start with a simulated TV in this page. Uploads and continuous upload work, and nothing is sent to a real TV.</span>
+    <span>No TV handy? Everything works on a simulated one.</span>
   </div>
   <div class="row" id="hostRow">
     <label>TV IP <input id="host" type="text" placeholder="192.168.1.50" autocomplete="off"></label>
@@ -143,24 +151,25 @@
 <section>
   <h2>2 · TV</h2>
   <table id="info"><tr><td class="muted">Connect first.</td></tr></table>
-  <p id="gamutRow"><button id="gamutAuto" disabled title="Calibration mode switches Color Gamut to Native; this sets the current picture mode back to Auto">Color Gamut → Auto</button>
-    <span id="gamutStatus" class="muted">Calibration mode (every upload) leaves Color Gamut on Native.</span></p>
+  <p id="gamutRow"><button id="gamutAuto" disabled title="Calibration mode switches Color Gamut to Native; this sets the current picture mode back to Auto">Set Color Gamut back to Auto</button>
+    <span id="gamutStatus" class="muted">Uploads switch it to Native.</span></p>
   <div id="practiceHome"><div id="practice" hidden></div></div>
-  <p id="modePick" hidden><label><span id="modeWarn" hidden>⚠ </span>Picture mode on screen <select id="modeSel"></select></label>
-    <span id="modeNeed" hidden><b>Not picked yet.</b> First set the TV's picture mode (for example Filmmaker or ISF Expert),
-    then pick the same one here. Uploads go to the mode picked here, and nothing uploads until one is picked.</span>
-    <span class="muted small">This TV doesn't let apps read it. Pick the mode the TV is showing: reads and backups are
-    labelled with it, and an upload writes to it. A wrong pick writes another mode's LUT, which has no backup.</span></p>
+  <p id="modePick" hidden><label><span id="modeWarn" hidden>⚠ </span>Picture mode on the TV <select id="modeSel"></select></label>
+    <button class="q" data-q="q-mode" title="Why pick it?">?</button>
+    <span id="modeNeed" hidden><b>Pick the mode the TV is showing.</b></span></p>
+  <div class="qbox" id="q-mode" hidden>This TV doesn't tell apps its picture mode, so pick the one it is showing (for example
+    Filmmaker or ISF Expert). Reads and backups are labelled with it and uploads write to it: a wrong pick overwrites
+    another mode's LUT, with no backup. Nothing uploads until one is picked.</div>
 </section>
 
 <section id="readSec">
   <h2>3 · Read 1D LUT</h2>
   <div class="row">
     <button id="read" class="primary" disabled>Read 1D LUT</button>
-    <button id="dlCube" disabled>Download .cube</button>
-    <button id="dlJson" disabled>Download raw backup (.json)</button>
+    <button id="dlCube" disabled>Save .cube</button>
+    <button id="dlJson" disabled title="The TV's exact words, as read: loads back into the editor">Save backup (.json)</button>
   </div>
-  <p id="lutStatus" class="muted">Reads <code>GET_1D_DPG_DATA</code> for whatever picture mode the TV is showing.</p>
+  <p id="lutStatus" class="muted">Reads the picture mode on screen.</p>
   <canvas id="plot" width="1600" height="640" hidden></canvas>
   <table id="lutStats" hidden></table>
 </section>
@@ -193,7 +202,7 @@
 </script>
 <script src="lut.js?v=19"></script>
 <script src="practice-c4.js?v=1"></script>
-<script src="practice.js?v=10"></script>
+<script src="practice.js?v=11"></script>
 <script>
 if (!globalThis.LGLUT) throw new Error('lut.js did not load (stale cache?) — reload the page');
 const { decode1DLUT, cube1DText, upload1DBody, calStartBody, calEndBody, calPictureMode } = globalThis.LGLUT;
@@ -201,9 +210,15 @@ const { decode1DLUT, cube1DText, upload1DBody, calStartBody, calEndBody, calPict
 const $ = id => document.getElementById(id);
 // Writing to the TV is opt-in until it has been tested on hardware: ?write=1 (index.html passes it through).
 const WRITE_ENABLED = new URLSearchParams(location.search).get('write') === '1';
-$('sub').textContent = WRITE_ENABLED
-  ? "Pairs with the TV, reads the active picture mode's 1D LUT, and edits and uploads it row by row. Every upload backs up the TV's current LUT first."
-  : "Pairs with the TV, reads the active picture mode's 1D LUT, and edits it. Uploading to a real TV is off on this page (it opens with ?write=1); the Practice TV can always be written.";
+$('sub').textContent = WRITE_ENABLED ? "Read, edit and upload your LG TV's 1D LUT." : "Read and edit your LG TV's 1D LUT.";
+$('q-about-write').textContent = WRITE_ENABLED ? 'Uploads go to the picture mode on screen.'
+  : 'Uploading to a real TV is off on this page (it opens with ?write=1). The Practice TV can always be written.';
+// ? buttons anywhere on the page (the editor's too): open or close the box they name.
+document.addEventListener('click', e => {
+  const b = e.target.closest('button.q[data-q]'), box = b && document.getElementById(b.dataset.q);
+  if (!box) return;
+  box.hidden = !box.hidden; b.classList.toggle('on', !box.hidden);
+});
 const KEY_PREFIX = 'lgweblut.clientKey.';
 let ws = null, counter = 0, pending = new Map(), lastRead = null;
 let practice = false;   // connected to the simulated Practice TV (practice.js), not a real one
@@ -325,7 +340,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=37';
+  s.src = 'editor.js?v=38';
   s.onerror = () => { ed.innerHTML = '<h2>4 · Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }
@@ -466,7 +481,7 @@ async function connect(asPractice = false) {
     const newKey = await register(stored);
     if (!practice && newKey && newKey !== stored) { store.set(KEY_PREFIX + host, newKey); log('stored new client key in this browser'); }
     setConnected(true);
-    setStatus(practice ? 'Practice TV connected. It is simulated in this page: nothing is sent to a real TV.' : 'Connected and paired.', 'ok');
+    setStatus(practice ? 'Connected to the Practice TV (simulated, in this page).' : 'Connected and paired.', 'ok');
     if (practice) showPractice(true);
     log('registered');
     await endLeftoverSession(host);
@@ -1171,12 +1186,17 @@ async function patChoose(kind) {
 }
 function mountPattern(el) {
   patUI.el = el;
-  el.innerHTML = `<div class="patbar"><b title="LG's internal test pattern generator (iTPG): the TV draws the pattern itself, no pattern source needed">Pattern on the TV</b>
+  el.innerHTML = `<div class="patbar"><b>Pattern on the TV</b> <button class="q" data-q="q-pat" title="What is this?">?</button>
     <span class="seg" id="pat-kinds">${PAT_KINDS.map(k => `<button class="small" data-pat="${k.id}" title="${k.title}">${k.name}</button>`).join('')}</span>
-    <label class="small" id="pat-markrow" title="Makes the picked bar wider on the TV, so you can see which one you're adjusting. Each new pick then changes the pattern, and the TV tints the screen for one frame at every change. Off: the bars stay put and only the strip on this page marks the pick"><input type="checkbox" id="pat-mark"> Mark pick on TV</label>
+    <label class="small" id="pat-markrow" title="Makes the picked bar wider on the TV, so you can see which one you're adjusting. Each new pick then changes the pattern, and the TV tints the screen for one frame at every change. Off: the bars stay put and only the strip on this page marks the pick"><input type="checkbox" id="pat-mark"> Widen the picked bar</label>
     <span id="pat-info" class="small muted"></span></div>
+    <div class="qbox" id="q-pat" hidden><p>The TV draws its own test pattern (LG's iTPG), so no pattern source is needed.
+    <b>Bars</b>: the picked level and its neighbours, black at the left near black. <b>Full field</b>: the whole screen at the
+    picked level, best for a probe. The strip below shows what the TV shows: click a bar to pick that level.</p>
+    <p>Esc turns the pattern off, and so do a few minutes with nothing happening on the page. Which table row a code
+    reads was measured on one LG C4.</p></div>
     <canvas id="pat-view" width="1600" height="150" hidden></canvas>
-    <div class="patfoot small"><a id="pat-phone" target="_blank" rel="noopener" hidden title="Opens a page that draws these levels the way a correctly set up TV shows them (BT.1886), for a phone or tablet held next to the TV. Open it on the phone: share or AirDrop the link">📱 Same levels on a phone, to compare by eye</a></div>`;
+    <div class="patfoot small"><a id="pat-phone" target="_blank" rel="noopener" hidden title="Opens a page that draws these levels the way a correctly set up TV shows them (BT.1886), for a phone or tablet held next to the TV. Open it on the phone: share or AirDrop the link">📱 Open these bars on another phone</a></div>`;
   el.querySelector('#pat-kinds').onclick = e => { const b = e.target.closest('button[data-pat]'); if (b) patChoose(b.dataset.pat); };
   const mk = el.querySelector('#pat-mark');
   mk.checked = patUI.mark;
@@ -1282,7 +1302,7 @@ function renderPattern() {
     b.disabled = !canWrite();
   }
   el.querySelector('#pat-mark').disabled = !canWrite();
-  if (!canWrite()) { const info = el.querySelector('#pat-info'); info.className = 'small muted'; info.textContent = 'Showing a pattern writes to the TV: off on this page (open it with ?write=1).'; drawPatView(); return; }
+  if (!canWrite()) { const info = el.querySelector('#pat-info'); info.className = 'small muted'; info.textContent = 'Off on this page: a pattern writes to the TV.'; drawPatView(); return; }
   el.querySelector('#pat-markrow').hidden = patUI.kind !== 'ladder';
   const info = el.querySelector('#pat-info'), T = LGLUT.itpg, pick = patUI.pick;
   let t = '', cls = 'small muted';
@@ -1294,9 +1314,8 @@ function renderPattern() {
   if (pat.error) { t = `${t ? `${t} · ` : ''}⚠ ${pat.error}`; cls = 'small bad'; }
   else if (pat.paused && pat.want) t += ` · paused`;
   else if (pat.sending) t += ` · sending…`;
-  else if (pat.shown) t += ` · on ${where} · Esc turns it off, and so do ${Math.round(cal.idleMs / 60000)} min with no activity in this page`;
-  else if (pat.idleOff) t += ` · went off after ${pat.idleOff} min with no activity`;
-  if (patUI.kind !== 'off' && !pat.error) t += practice ? ' · the code → row is assumed, as on a real TV' : ' · checked on one LG C4 only';
+  else if (pat.shown) t += ` · on ${where} (Esc: off)`;
+  else if (pat.idleOff) t += ` · off after ${pat.idleOff} min idle`;
   info.className = cls; info.textContent = t;
   drawPatView();
 }

@@ -599,7 +599,7 @@ function build() {
   <button id="ed-helpbtn" class="small" title="How to use the editor, and the keyboard shortcuts (?)">? Help</button>
 </div>
 <div id="ed-empty" class="ed-empty">
-  <p><b>Load a LUT to start.</b> The editor only works on a table from a real source (a TV read, a file or a backup), never a made-up one.</p>
+  <p><b>Start from your TV's table</b>, a file or a backup.</p>
   <div class="row" id="ed-start"></div>
   <p class="muted small" id="ed-startnote"></p>
 </div>
@@ -721,17 +721,22 @@ function build() {
     <span class="seg" id="ed-panels"><button data-panel="rows" title="Edit single rows of the table">Rows</button><button data-panel="wb" title="LG's white balance menu with finer steps, on top of the table">White balance<span id="ed-wbon"></span></button></span>
     <div class="ed-panel" id="ed-wb" hidden>
       <div class="ed-titlerow"><h3 class="ed-seltitle ed-wbhead"><span id="ed-wbtitle"></span><span class="ed-wbnum" id="ed-wbmove"><button data-wbmove="-1">‹</button><input id="ed-wbfinelv" type="text" inputmode="numeric" autocomplete="off" spellcheck="false"><span id="ed-wbptname"></span><button data-wbmove="1">›</button></span></h3>
-        <span class="seg" id="ed-wbtabs"><button data-wbtab="220" class="small">220-point<span class="dot1"></span></button><button data-wbtab="877" class="small">877-point<span class="dot1"></span></button><button data-wbtab="22" class="small">22-point<span class="dot1"></span></button><button data-wbtab="2" class="small">2-point<span class="dot1"></span></button></span></div>
+        <span class="seg" id="ed-wbtabs"><button data-wbtab="220" class="small">220-point<span class="dot1"></span></button><button data-wbtab="877" class="small">877-point<span class="dot1"></span></button><button data-wbtab="22" class="small">22-point<span class="dot1"></span></button><button data-wbtab="2" class="small">2-point<span class="dot1"></span></button></span><button class="q" data-q="q-wb" title="How does this work?">?</button></div>
+      <div class="qbox" id="q-wb" hidden><p>Like the TV's white balance menu, with a point for every level: <b>220-point</b> has one per 8-bit level
+        (16–235), <b>877-point</b> one per 10-bit code. Pick a level by clicking a bar (on the TV pattern strip, the Practice
+        screen or under the chart) or with ‹ ›. <b>Luminance</b> makes it brighter or darker; <b>Red</b>, <b>Green</b>,
+        <b>Blue</b> change its tint. A level never moves the ones next to it.</p>
+        <p>Set the TV's Contrast and Black Level first: changing them later shifts every point. Keys: ← → level, ↑ ↓ value, R G B W pick the slider.</p></div>
       <div id="ed-wbreach" class="ed-wbreach"></div>
-      <div class="ed-wbline" id="ed-cmpline"><button id="ed-cmpopen" title="Fill this screen with what the TV should show for the bars on the TV, and adjust from there: for a phone held next to the TV. Match its brightness to the TV on a full field first">◐ Compare on this screen</button><span class="small muted ed-cmpsub">phone next to the TV: match by eye</span></div>
+      <div class="ed-wbline" id="ed-cmpline"><button id="ed-cmpopen" title="Fills this screen with what the TV's bars should look like, with the controls at the bottom: hold the phone next to the TV and match by eye. Match the phone's brightness to the TV on a full field first">◐ Reference bars, full screen</button></div>
       <div class="ed-wbnote" id="ed-wbinputnote" hidden><span></span> <button class="small" id="ed-wbtovideo">Switch to video range</button></div>
       <div class="ed-wbline adv-ranges" id="ed-wbfine" hidden><span id="ed-wbspreadbox">Spread <span class="seg" id="ed-wbspread"></span></span></div>
       <div class="ed-wbnote" id="ed-wbblack" hidden><span></span> <button class="small" id="ed-wbunlock"></button></div>
       <div id="ed-wbgrid" hidden>${[0, 1, 2, 3].map(k => wbSlider('fine', k)).join('')}</div>
       <div id="ed-wb22">${[0, 1, 2, 3].map(k => wbSlider('point', k)).join('')}</div>
       <div id="ed-wb2" hidden><div class="ed-wbg">High: bright end</div>${[0, 1, 2].map(k => wbSlider('high', k)).join('')}<div class="ed-wbg">Low: lower middle</div>${[0, 1, 2].map(k => wbSlider('low', k)).join('')}</div>
-      <div id="ed-wbvals" class="ed-wbvals"></div>
-      <div class="ed-wbline">Step <span class="seg" id="ed-wbstep">${WB_STEPS.map(s => `<button data-wbstep="${s.id}" class="small" title="${esc(s.title)}. 220-point, 877-point and points up to 10 % keep their own step, finer to start with (, and .)">${s.label}</button>`).join('')}</span>
+      <div id="ed-wbvals" class="ed-wbvals adv-rows"></div>
+      <div class="ed-wbline">Step size <span class="seg" id="ed-wbstep">${WB_STEPS.map(s => `<button data-wbstep="${s.id}" class="small" title="${esc(s.title)}. 220-point, 877-point and points up to 10 % keep their own step, finer to start with (, and .)">${s.label}</button>`).join('')}</span>
         <span class="grow"></span><span id="ed-wbshapes">Shape <span class="seg" id="ed-wbshape"><button data-wbshape="lg" class="small" title="As the TV does it: straight lines between the points, and clicks that get smaller past 30">LG</button><button data-wbshape="smooth" class="small" title="A rounded curve through the points that never goes past one, with even clicks">Smooth</button></span></span></div>
       <div class="ed-wbline" id="ed-wbpts">Point <select id="ed-wblevel" aria-label="Point"></select> at row <input id="ed-wbrow" type="number" step="1" title="Type a row to move this point, or drag its handle along the bottom of the chart">
         <button id="ed-wbadd" class="small" title="Add a point halfway to the next one, on the curve as it is">+ Add point</button><button id="ed-wbremove" class="small" title="Remove this point: its neighbours join up">Remove</button>
@@ -747,7 +752,7 @@ function build() {
           <button id="ed-wbreset"></button><button id="ed-wbresetfine" hidden></button>
           <button id="ed-wbresetall"><b>Reset all white balance</b><span class="d">Every slider in all four tabs back to 0, and LG's 22 points back on their own rows. The table underneath stays as it is.</span></button>
           <p class="d">Undo (⌘Z) brings back anything reset here.</p></div></details><span class="grow"></span><button id="ed-wbapply" title="Make white balance part of the table and set the sliders to 0. Undo brings them back">Apply to table</button></div>
-      <div class="ed-wbfoot"><span id="ed-wbbase"></span> <span id="ed-wbmatch" class="adv-lg"></span> Set the TV's Contrast and Black Level first: changing them later shifts every point.</div>
+      <div class="ed-wbfoot"><span id="ed-wbbase"></span> <span id="ed-wbmatch" class="adv-lg"></span></div>
       <div class="ed-wbline adv-lg"><details class="menu" id="ed-wbbasemenu"><summary class="small" title="Start from the table the TV makes for a Gamma and Colour Temperature">Start from LG's own table ▾</summary><div class="menu-body rich">
           <p class="d">An uploaded 1D LUT greys out the TV's Gamma and White Balance. This makes the table those settings would give.</p>
           <div class="line">Gamma <select id="ed-wbgamma">${Object.entries(GAMMAS).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select></div>
@@ -1487,8 +1492,10 @@ function fineReachText(t) {
   const a = Math.max(S.wb.black || fineLocked() ? g.first - 1 : g.first, lo - dn - 1), b = hi + up + 1;
   const ends = [a >= g.first ? `${u} ${a}` : null, b <= g.last ? `${u} ${b}` : null].filter(Boolean);
   const names = g.per === 4 ? `<b>8-bit ${span(x => x)}</b> · 10-bit ${span(code)}` : `<b>10-bit ${span(x => x)}</b> · 8-bit ${span(eight)}`;
-  return `${names} · ${span(pct)} % · <b>row${one ? '' : 's'} ${span(gRow)}</b>${one ? '' : ` · the sliders show ${u} ${fineSel().at}`}<br>`
-    + `<b>Changes rows ${t.lo}–${Math.min(t.hi, S.map.lastRow)}</b>, fading to nothing at ${ends.join(' and ')}${b > g.last ? '. Everything above white moves with it' : ''}`;
+  const fade = `Changes rows ${t.lo}–${Math.min(t.hi, S.map.lastRow)}, fading to nothing at ${ends.join(' and ')}${b > g.last ? '. Everything above white moves with it' : ''}`;
+  $('ed-wbreach').title = fade;
+  return `${names} · ${span(pct)} % · row${one ? '' : 's'} ${span(gRow)}${one ? '' : ` · the sliders show ${u} ${fineSel().at}`}`
+    + (one && !dn && !up ? '' : `<br><b>${fade}</b>`);
 }
 function wbReachText(t) {
   if (wbPart() === 'fine') return fineReachText(t);
@@ -1538,7 +1545,7 @@ function renderWB() {
   prev.disabled = fine ? pk0.lo <= g0.first : i <= 0;
   next.disabled = fine ? pk0.hi >= g0.last : i >= wb.points.length - 1;
   $('ed-wbmove').hidden = two;
-  $('ed-wbreach').innerHTML = wbReachText(t);
+  $('ed-wbreach').title = ''; $('ed-wbreach').innerHTML = wbReachText(t);
   const opts = wb.points.map((q, j) => `<option value="${j}">${pointName(q)}${q.v.some(Boolean) ? ' •' : ''}</option>`).join('');
   if (opts !== S.wb.optKey && document.activeElement !== $('ed-wblevel')) { $('ed-wblevel').innerHTML = opts; S.wb.optKey = opts; }
   $('ed-wblevel').value = String(i);
@@ -1837,7 +1844,7 @@ function load(words, label, meta = {}) {
   if (S.live.on) pauseLive('a different LUT was loaded; start it again to upload that one');
   if (!S.sel && wbOpen()) wbStart();
   if (!S.sel) select({ lo: 0, hi: 0, anchor: 0, code: null }, { reveal: false, wb: false });
-  after(null, `Loaded ${label}${App.practice && !S.live.on ? '. Press ● Continuous upload to Practice TV: every edit then shows on the simulated screen above the chart as you make it' : ''}`);
+  after(null, `Loaded ${label}`);
 }
 function loadRecord(rec, what) {
   let w;
@@ -2760,8 +2767,8 @@ function renderTableBars(lv) {
     + btn(2, c.compressed, 'under half', `Under half an untouched table's step. ${why}. Click for the next one`)
     + btn(3, c.stretched, 'over twice', `Over twice an untouched table's step. ${why}. Click for the next one`);
   $('ed-tfoot').innerHTML = lv
-    ? `Click a level to pick it, as in the strip under the chart${advRanges() || advRows() ? ' · ⇧-click picks everything in between' : ''} · 8-bit or 10-bit: ⚙ Chart` + (m.exact ? `<br>Codes ${m.blackCode} and below are black; codes above ${m.whiteCode} clip to row ${m.lastRow}` : '')
-    : `${advRows() ? 'Click a row to pick it · ⇧-click a range · double-click a value to type it · click the 🔒 cell to lock a row' : 'Click a row to pick the level that reads it'}<br>${plural(an().counts.edited, 'row')} differ from identity${locked ? ` · 🔒 ${locked} locked` : ''}${m.unread.length ? `<br>${m.unread.length} rows (–, hollow dots on the chart) are read by no video code at these settings. Keep them in line with their neighbours` : ''}`;
+    ? (m.exact ? `Codes ${m.blackCode} and below are black; above ${m.whiteCode} clip to row ${m.lastRow}` : '')
+    : `${plural(an().counts.edited, 'row')} changed${locked ? ` · 🔒 ${locked} locked` : ''}${m.unread.length ? ` · <span title="Read by no video code at these settings (– in the table, hollow dots on the chart). Keep them in line with their neighbours">${m.unread.length} rows unused (–)</span>` : ''}`;
 }
 function renderTable() {
   if (S.prefs.tab !== 'rows') return;
@@ -2892,8 +2899,8 @@ function renderTop() {
     const pending = !S.live.on && !App.busy && d && d.rows;
     $('ed-prnote').className = `ed-prnote small${pending ? ' warn' : ''}`;
     $('ed-prnote').innerHTML = pending
-      ? `<b>Your edits aren't on this screen yet</b> (${plural(d.rows, 'row')} differ). Press <b>● Continuous upload to Practice TV</b> to see each edit as you make it, or <b>Upload</b> to send them once.`
-      : `Click a step on the screen to pick it for editing. The simulated source sends the input signal picked under the chart (${esc(MAPS[S.prefs.mapping].short)}).`;
+      ? `<b>Edits not on this screen yet.</b> Turn on ● Continuous upload.`
+      : `Click a step to edit that level.`;
   }
 }
 // The Practice TV screen picks levels on click and outlines what's picked (solid: the level, dashed: levels that
@@ -2927,20 +2934,17 @@ function renderToolHint() {
   if (key === S.hintKey) return;
   S.hintKey = key;
   const chs = chText(ch), all = ch.every(Boolean), fade = f ? `over ${plural(f, 'row')} each side` : 'with hard edges (feather 0)';
-  const where = ' Pick the channel with the White / Red / Green / Blue buttons on the right; Feather is there too.';
   let h;
-  if (t === 'adjust') h = `<b>Raise / lower:</b> drag up or down on the chart to move the picked rows (hold ⇧ for fine steps). Moves ${chs}, fading out ${fade}.${where}`;
+  if (t === 'adjust') h = `<b>Raise / lower:</b> drag up or down on the chart (⇧ for fine). Moves ${chs}.`;
   else if (t === 'pencil') {
-    h = `<b>Draw:</b> drag across the chart to draw a new curve. Draws ${chs}${all ? ', which move together and keep their colour balance' : ''}, fading into the rows around it ${fade}.${where}`;
+    h = `<b>Draw:</b> drag across the chart to draw the curve. Draws ${chs}.`;
     if (mode === 'step' || mode === 'wb') h += ' <span class="bad">The chart shows ' + (mode === 'wb' ? 'the white balance change' : 'steps') + ': switch it under ⚙ Chart to draw.</span>';
   } else if (t === 'eraser') {
-    h = cmp ? `<b>Restore:</b> brush across the chart to put rows back as they are in <b>${esc(cmp.label)}</b> (the dashed lines). Restores ${chs}, fading ${fade}.${where}`
-      : '<b>Restore:</b> there is nothing to restore to yet.';
-  } else if (wbPointsOpen()) h = '<b>White balance:</b> click the chart, or a level in the strip under it, to pick the nearest point. Drag a handle along the bottom of the chart to move its point. The shading shows how much of the slider each row gets.';
-  else if (wbFineOpen()) h = `<b>${cap(grid().name)}:</b> pick ${grid().per === 4 ? 'a level' : 'a code'} on the chart or in the strip under it, or step with ‹ › (← →). Then <b>Luminance</b> makes it brighter or darker, and <b>Red</b>, <b>Green</b>, <b>Blue</b> change its tint (↑ ↓). A ${grid().unit} never moves the ones next to it.${advRanges() ? ' Drag across the chart, or ⇧-click, for a range.' : ''}`;
-  else if (wbOpen()) h = '<b>White balance, 2-point:</b> the shading shows how much of the slider each row gets. High changes the bright end most; Low changes the lower middle.';
-  else h = `<b>Select:</b> click a row on the chart, or drag across several (⇧-click extends). Then raise or lower it with the <b>+ / −</b> buttons on the right, or ↑ ↓. ${App.practice ? 'Or click a step on the Practice TV screen to pick that level.' : 'Click a level in the strip under the chart to pick what a test pattern shows.'}`;
-  if (layer() && t !== 'select') h += ' Goes into the table under white balance.';
+    h = cmp ? `<b>Restore:</b> brush the chart to put rows back as in <b>${esc(cmp.label)}</b> (dashed).` : '<b>Restore:</b> nothing to restore to yet.';
+  } else if (wbPointsOpen()) h = '<b>White balance:</b> click near a point to pick it; drag its handle along the bottom to move it.';
+  else if (wbFineOpen()) h = `Pick a ${grid().per === 4 ? 'level' : 'code'} (click a bar, or ‹ ›), then <b>Luminance</b> for brightness, <b class="cR">R</b> <b class="cG">G</b> <b class="cB">B</b> for tint.`;
+  else if (wbOpen()) h = '<b>2-point:</b> High moves the bright end, Low the lower middle.';
+  else h = `<b>Select:</b> click a row or drag across several, then <b>+ / −</b> (↑ ↓).`;
   $('ed-toolhint').innerHTML = h;
 }
 // ⚙ Chart → Advanced on the page: the CSS hides .adv-rows / .adv-ranges / .adv-lg while they are off.
@@ -3042,16 +3046,15 @@ function backupLabel(b, hosts) {
 function renderStart() {
   if (!S.ready) { $('ed-start').innerHTML = '<span class="muted">Loading the saved session…</span>'; return; }
   const backups = storedBackups(), rec = App.lastRead, hosts = new Set(backups.map(b => b.rec.host)).size;
-  let html = `<button class="primary" data-start="read" ${App.connected && !App.busy ? '' : 'disabled title="Connect first (section 1)"'}>Read TV now</button>`
-    + `<button data-start="last" ${rec ? '' : 'disabled'}>Use last TV read${rec ? ` (${esc(L.pictureModeName(rec.pictureMode) || 'active')} · ${esc(when(rec.at))})` : ''}</button>`
-    + '<button data-start="file">Load .cube / .json…</button>';
+  let html = `<button class="primary" data-start="read" ${App.connected && !App.busy ? '' : 'disabled title="Connect first (section 1)"'}>Read the TV</button>`
+    + (rec ? `<button data-start="last">Use last TV read (${esc(L.pictureModeName(rec.pictureMode) || 'active')} · ${esc(when(rec.at))})</button>` : '')
+    + '<button data-start="file">Open a file (.cube / .json)…</button>';
   for (const b of [...backups.filter(x => !x.first), ...backups.filter(x => x.first)].slice(0, 8)) {
     html += `<button data-start="backup" data-key="${esc(b.key)}">${backupLabel(b, hosts)}</button>`;
   }
-  html += '<button data-start="unity" class="small">Unity (identity)…</button>';
+  html += '<button data-start="unity" class="small" title="A table that changes nothing: a straight line (unity / identity)">Straight-line table…</button>';
   $('ed-start').innerHTML = html;
-  $('ed-startnote').textContent = !App.connected ? 'Not connected: you can still load a file or a backup and edit offline; uploading needs the TV.'
-    : App.canWrite ? '' : 'Uploading to a real TV is off on this page (open it with ?write=1): you can read, edit and export, but not upload.';
+  $('ed-startnote').textContent = !App.connected ? 'Not connected: files and backups still open.' : App.canWrite ? '' : 'Uploading is off on this page.';
 }
 function renderLoadMenu() {
   const backups = storedBackups(), rec = App.lastRead;
