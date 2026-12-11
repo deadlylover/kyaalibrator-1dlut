@@ -1,7 +1,8 @@
 <!DOCTYPE html>
 <!--
   Agent map — LGWebLUT: browser tool that pairs with an LG webOS TV over wss://<tv>:3001 and reads its 1D LUT.
-  With ?write=1 it also loads editor.js (section 4: the row editor) and exposes window.LGApp for it.
+  It always loads editor.js (section 4: the row editor) and exposes window.LGApp for it. Writing to a real TV
+  (uploads, continuous upload, test patterns, Color Gamut) needs ?write=1; without it those controls show but are disabled.
   Upload (uploadRows) = backup (GET_1D_DPG_DATA, kept in memory + parent storage, downloaded the first time per
   TV + mode and whenever the TV holds something this page hasn't seen) → CAL_START → 1D_DPG_DATA → CAL_END
   (always) → read-back verify. Only the TV's current picture mode is written, so the backup and the write are the
@@ -129,7 +130,7 @@
 <section>
   <h2>2 · TV</h2>
   <table id="info"><tr><td class="muted">Connect first.</td></tr></table>
-  <p id="gamutRow" hidden><button id="gamutAuto" disabled title="Calibration mode switches Color Gamut to Native; this sets the current picture mode back to Auto">Color Gamut → Auto</button>
+  <p id="gamutRow"><button id="gamutAuto" disabled title="Calibration mode switches Color Gamut to Native; this sets the current picture mode back to Auto">Color Gamut → Auto</button>
     <span id="gamutStatus" class="muted">Calibration mode (every upload) leaves Color Gamut on Native.</span></p>
   <div id="practiceHome"><div id="practice" hidden></div></div>
   <p id="modePick" hidden><label><span id="modeWarn" hidden>⚠ </span>Picture mode on screen <select id="modeSel"></select></label>
@@ -187,16 +188,16 @@ const { decode1DLUT, cube1DText, upload1DBody, calStartBody, calEndBody, calPict
 const $ = id => document.getElementById(id);
 // Writing to the TV is opt-in until it has been tested on hardware: ?write=1 (index.html passes it through).
 const WRITE_ENABLED = new URLSearchParams(location.search).get('write') === '1';
-if (WRITE_ENABLED) {
-  document.body.classList.add('wide');
-  $('sub').textContent = "Pairs with the TV, reads the active picture mode's 1D LUT, and edits and uploads it row by row. Every upload backs up the TV's current LUT first.";
-}
+$('sub').textContent = WRITE_ENABLED
+  ? "Pairs with the TV, reads the active picture mode's 1D LUT, and edits and uploads it row by row. Every upload backs up the TV's current LUT first."
+  : "Pairs with the TV, reads the active picture mode's 1D LUT, and edits it. Uploading to a real TV is off on this page (it opens with ?write=1); the Practice TV can always be written.";
 const KEY_PREFIX = 'lgweblut.clientKey.';
 let ws = null, counter = 0, pending = new Map(), lastRead = null;
 let practice = false;   // connected to the simulated Practice TV (practice.js), not a real one
 const PRACTICE_HOST = 'practice';
 // Writing to a real TV needs ?write=1; the Practice TV can always be written.
 const canWrite = () => WRITE_ENABLED || practice;
+const NO_WRITE = 'Writing to a real TV is off on this page (open it with ?write=1). The Practice TV can always be written.';
 let lastBackup = null;  // the readTV record taken right before the most recent upload
 let busy = false;       // a read or an upload is talking to the TV
 
@@ -271,14 +272,18 @@ function log(msg) {
   $('log').scrollTop = $('log').scrollHeight;
 }
 function setStatus(msg, cls = 'muted') { $('status').className = cls; $('status').textContent = msg; }
-function refreshButtons() { $('read').disabled = $('gamutAuto').disabled = !ws || busy; }
+function refreshButtons() {
+  $('read').disabled = !ws || busy;
+  $('gamutAuto').disabled = !ws || busy || !canWrite();
+  $('gamutAuto').title = canWrite() ? GAMUT_TITLE : NO_WRITE;
+}
+const GAMUT_TITLE = 'Calibration mode switches Color Gamut to Native; this sets the current picture mode back to Auto';
 function setConnected(on) {
   $('connect').disabled = $('practiceBtn').disabled = on; $('disconnect').disabled = !on; $('host').disabled = on;
   if (!on && practice) {
     practice = false; showPractice(false); $('modePick').hidden = true;
     $('host').value = store.get('lgweblut.host') || '192.168.1.50';
   }
-  $('gamutRow').hidden = !canWrite();
   refreshButtons();
   setCompact();
   renderPattern();
@@ -287,7 +292,7 @@ function setConnected(on) {
 // Sections 1–3 fold into one slim bar while connected with the editor open.
 function setCompact() { document.body.classList.toggle('compact', !!ws && editorLoaded); }
 
-// The Practice TV's screen and controls (section 2; editor.js moves them above its chart while a LUT is loaded), and the editor, which practice opens even without ?write=1.
+// The Practice TV's screen and controls (section 2; editor.js moves them above its chart while a LUT is loaded).
 let unmountPractice = null;
 function showPractice(on) {
   $('practice').hidden = !on;
@@ -304,7 +309,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=30';
+  s.src = 'editor.js?v=32';
   s.onerror = () => { ed.innerHTML = '<h2>4 · Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }
@@ -1186,10 +1191,15 @@ function followPattern(pick, { words = null, onPick = null } = {}) {
 function renderPattern() {
   const el = patUI.el;
   if (!el) return;
-  const show = !!ws && canWrite();
+  const show = !!ws;
   el.hidden = !show;
   if (!show) return;
-  for (const b of el.querySelectorAll('button[data-pat]')) b.classList.toggle('on', b.dataset.pat === patUI.kind);
+  for (const b of el.querySelectorAll('button[data-pat]')) {
+    b.classList.toggle('on', b.dataset.pat === patUI.kind);
+    b.disabled = !canWrite();
+  }
+  el.querySelector('#pat-mark').disabled = !canWrite();
+  if (!canWrite()) { const info = el.querySelector('#pat-info'); info.className = 'small muted'; info.textContent = 'Showing a pattern writes to the TV: off on this page (open it with ?write=1).'; drawPatView(); return; }
   el.querySelector('#pat-markrow').hidden = patUI.kind !== 'ladder';
   const info = el.querySelector('#pat-info'), T = LGLUT.itpg, pick = patUI.pick;
   let t = '', cls = 'small muted';
@@ -1266,7 +1276,6 @@ $('forget').onclick = () => {
   log(`forgot pairing key for ${host || '(no host)'}`);
 };
 $('read').onclick = read1D;
-$('gamutRow').hidden = !WRITE_ENABLED;
 $('gamutAuto').onclick = async () => {
   setBusy(true); $('gamutStatus').className = 'muted'; $('gamutStatus').textContent = 'Setting Color Gamut to Auto…';
   let r;
@@ -1284,8 +1293,9 @@ refreshButtons();
 
 // The editor (section 4) talks to the TV only through this.
 window.LGApp = {
-  WRITE_ENABLED, store, storeReady, log, download, stampOf, ask,
+  WRITE_ENABLED, NO_WRITE, store, storeReady, log, download, stampOf, ask,
   get practice() { return practice; },
+  get canWrite() { return canWrite(); },   // a real TV with ?write=1, or the Practice TV
   on(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
   get connected() { return !!ws; },
   get busy() { return busy; },
@@ -1299,7 +1309,7 @@ window.LGApp = {
   // LG test pattern (iTPG); events: pattern ({ want, shown, sending, paused, error, idleOff }).
   pattern: { mount: mountPattern, follow: followPattern, off: patternOff, pause: patPause, resume: patResume, get state() { return patInfo(); } },
 };
-if (WRITE_ENABLED) loadEditor();
+loadEditor();
 </script>
 </body>
 </html>
