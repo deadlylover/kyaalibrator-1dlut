@@ -229,7 +229,7 @@ function mount(el) {
         <button id="pr-reset" class="small" title="Every mode back to the factory (identity) table">Reset practice TV…</button>
       </div></details>
       <span id="pr-state" class="muted small"></span>
-      <span id="pr-itpg" class="small" hidden><b>LG test pattern on</b> (the input is hidden) · <label title="On an LG C4 the 1D LUT applies to its own test pattern (iTPG), as measured. Off: the pattern skips the table, to see the difference"><input type="checkbox" id="pr-itpg1d"> through the 1D LUT</label><span class="muted">(on, as measured on a C4)</span></span>
+      <span id="pr-itpg" class="small" hidden><b>LG test pattern on</b> (simulated; the input is hidden; numbers are 8-bit levels) · <label title="On an LG C4 the 1D LUT applies to its own test pattern (iTPG), as measured. Off: the pattern skips the table, to see the difference"><input type="checkbox" id="pr-itpg1d"> through the 1D LUT</label><span class="muted">(on, as measured on a C4)</span></span>
     </div>
     <canvas id="pr-screen" width="1600" height="420"></canvas>`;
   const $ = id => el.querySelector('#' + id), cv = $('pr-screen');
@@ -251,14 +251,9 @@ function mount(el) {
   document.addEventListener('click', e => { if ($('pr-more') && !$('pr-more').contains(e.target)) $('pr-more').open = false; });
   $('pr-boost').value = 16;
   const pattern = () => PATTERNS.find(x => x.id === $('pr-pat').value);
-  // LG test pattern: the panel's 16:9 picture centred in the strip above the labels, kept 16:9 on the page however the
-  // canvas is stretched. → { x, y, w, h } in canvas units.
-  const frame = () => {
-    const W = cv.width, H = cv.height - 34, sx = W / (cv.clientWidth || W), sy = cv.height / (cv.clientHeight || cv.height);
-    let fh = H, fw = fh / sy * 16 / 9 * sx;
-    if (fw > W) { fw = W; fh = fw / sx * 9 / 16 * sy; }
-    return { x: (W - fw) / 2, y: (H - fh) / 2, w: fw, h: fh };
-  };
+  // LG test pattern: the panel stretched over the whole strip above the labels, as the editor's view of a real TV's
+  // pattern draws it (wide bars are easier to judge than a small 16:9 picture). → { x, y, w, h } in canvas units.
+  const frame = () => ({ x: 0, y: 0, w: cv.width, h: cv.height - 34 });
   // What the pattern shows at a panel pixel: [r, g, b] codes, or null outside it.
   const itpgAt = (px, py) => {
     const s = tv.itpg.shown;
@@ -368,8 +363,8 @@ function mount(el) {
         const x0 = X(b.startX), y0 = Y(b.startY), x1 = X(b.startX + b.width), y1 = Y(b.startY + b.height), grey = b.fillR === b.fillG && b.fillG === b.fillB;
         g.fillStyle = col(shadeRGB([b.fillR, b.fillG, b.fillB])); g.fillRect(x0, y0, x1 - x0, y1 - y0);
         const full = b.width === T.LIMITS.PANEL_W && b.height === T.LIMITS.PANEL_H, picked = grey && b.fillG === patMark && (!full || s.items.length === 1);
-        if (picked) { g.strokeStyle = '#4ea1ff'; g.lineWidth = 3; g.strokeRect(x0 - 3, y0 - 3, x1 - x0 + 6, y1 - y0 + 6); }
-        if (!full || s.items.length === 1) labels.push([(x0 + x1) / 2, grey ? String(b.fillG) : `${b.fillR}/${b.fillG}/${b.fillB}`, picked]);
+        if (picked) { g.strokeStyle = '#4ea1ff'; g.lineWidth = 6; g.strokeRect(x0 + 3, y0 + 3, x1 - x0 - 6, y1 - y0 - 6); }
+        if ((!full || s.items.length === 1) && (x1 - x0 >= 14 || picked)) labels.push([(x0 + x1) / 2, grey ? codeName(b.fillG) : `${b.fillR}/${b.fillG}/${b.fillB}`, picked]);
         else if (i === 0) labels.push([null, `on ${grey ? b.fillG : `${b.fillR}/${b.fillG}/${b.fillB}`}`, false]);
       });
     } else {
@@ -382,7 +377,7 @@ function mount(el) {
           const lastStep = i === steps - 1, end = vert ? T.LIMITS.PANEL_W : T.LIMITS.PANEL_H;
           const [bx0, bx1, by0, by1] = vert ? [a0, lastStep ? end : a1, k * T.LIMITS.PANEL_H / n, (k + 1) * T.LIMITS.PANEL_H / n] : [k * T.LIMITS.PANEL_W / n, (k + 1) * T.LIMITS.PANEL_W / n, a0, lastStep ? end : a1];
           g.fillStyle = col(shadeRGB(rgb)); g.fillRect(X(bx0), Y(by0), X(bx1) - X(bx0) + 0.5, Y(by1) - Y(by0) + 0.5);
-          if (k === 0 && vert && (i === 0 || i === steps - 1 || rgb[1] === patMark)) labels.push([X((bx0 + bx1) / 2), String(rgb[1]), rgb[1] === patMark]);
+          if (k === 0 && vert && (i === 0 || i === steps - 1 || rgb[1] === patMark)) labels.push([X((bx0 + bx1) / 2), codeName(rgb[1]), rgb[1] === patMark]);
           if (k === 0 && vert && rgb[1] === patMark) {
             const x = X((bx0 + bx1) / 2);
             g.fillStyle = '#4ea1ff'; g.beginPath(); g.moveTo(x, H - 34); g.lineTo(x - 9, H - 22); g.lineTo(x + 9, H - 22); g.fill();
@@ -393,19 +388,12 @@ function mount(el) {
     g.textAlign = 'center';
     for (const [x, t, picked] of labels) {
       if (x === null) continue;
-      g.fillStyle = picked ? '#4ea1ff' : '#888'; g.font = `${picked ? 'bold ' : ''}18px -apple-system, sans-serif`;
+      g.fillStyle = picked ? '#4ea1ff' : '#888'; g.font = `${picked ? 'bold ' : ''}20px -apple-system, sans-serif`;
       g.fillText(t, x, s.type === T.TYPES.windows ? H - 10 : H - 3);
     }
-    if (f.x > 150) {   // what this is, in the space beside the picture
-      g.fillStyle = '#888'; g.font = '18px -apple-system, sans-serif'; g.textAlign = 'right';
-      const bg = labels.find(l => l[0] === null);
-      const lines = ['LG test pattern', '(iTPG, simulated)', s.type === T.TYPES.windows ? `${s.items.length} window${s.items.length === 1 ? '' : 's'}${bg ? ` ${bg[1]}` : ''}` : `step ramp, ${s.items[0].strideSize} px`,
-        tv.itpg1D ? 'through the 1D LUT' : 'skipping the 1D LUT', tv.itpg1D ? '(as on a C4)' : '(not as on a C4)'];
-      lines.forEach((t, i) => g.fillText(t, f.x - 14, f.y + 26 + i * 24));
-      g.textAlign = 'left';
-      g.fillText('codes are 10-bit,', f.x + f.w + 14, f.y + 26); g.fillText('read as video range', f.x + f.w + 14, f.y + 50); g.fillText('(64 black, 940 white)', f.x + f.w + 14, f.y + 74);
-    }
   }
+  // A pattern code as the labels under the screen name it: black, the 8-bit level, or the 10-bit code between levels.
+  const codeName = c => (c === T.LIMITS.BLACK ? 'black' : c % 4 ? String(c) : String(c / 4));
   listeners.add(draw);
   draw();
   return () => listeners.delete(draw);
