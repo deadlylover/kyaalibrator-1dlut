@@ -1364,6 +1364,67 @@
     return { code: best, row: itpgMap.rowOfCode(best), exact: bd === 0 };
   }
 
+  // ---- Reference screen: grey levels as a BT.1886 TV should show them, drawn on another screen ----
+  // A code is a 10-bit video level (64 black, 940 white, as iTPG takes it); the light it should give, as a share of
+  // white, is level^2.4 (BT.1886 with a black of 0, as on an OLED), or 2.2 / sRGB. The light goes onto an sRGB canvas
+  // and the browser's colour management takes it to the panel. Near black that light is finer than 8-bit sRGB (code 1
+  // is already 0.03 %), so each patch mixes two neighbouring codes pixel by pixel (64 × 64 ordered dither) in the share
+  // whose average is the light exactly (to 1/4096 of a step). decode: how the screen shows sRGB ('srgb' = the sRGB
+  // curve, as Apple's colour management does; '2.2' = a plain power 2.2).
+  const REF_N = 64;
+  const REF_BAYER = (() => {
+    let m = [[0]];
+    while (m.length < REF_N) {
+      const n = m.length, o = [];
+      for (let y = 0; y < 2 * n; y++) { o.push([]); for (let x = 0; x < 2 * n; x++) o[y].push(4 * m[y % n][x % n] + [[0, 2], [3, 1]][(y / n) | 0][(x / n) | 0]); }
+      m = o;
+    }
+    return Float32Array.from(m.flat(), k => (k + 0.5) / (REF_N * REF_N));
+  })();
+  const REF_GAMMAS = Object.freeze(['2.4', '2.2', 'srgb']), REF_DECODES = Object.freeze(['srgb', '2.2']);
+  const srgbToLinear = x => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4);
+  const refLevel = (code, { black = 64, white = 940 } = {}) => Math.min(1, Math.max(0, (code - black) / (white - black)));
+  function refLight(code, { gamma = '2.4', black = 64, white = 940 } = {}) {
+    const v = refLevel(code, { black, white });
+    return gamma === 'srgb' ? srgbToLinear(v) : v ** Number(gamma);
+  }
+  const refShown = (c, decode = 'srgb') => (decode === '2.2' ? (c / 255) ** 2.2 : srgbToLinear(c / 255));
+  // The 8-bit code c below light L and the share f of pixels one code up: f · shown(c + 1) + (1 − f) · shown(c) = L.
+  function refMix(L, decode = 'srgb') {
+    if (!(L > 0)) return { c: 0, f: 0 };
+    if (L >= 1) return { c: 255, f: 0 };
+    let lo = 0, hi = 255;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (refShown(m, decode) <= L) lo = m; else hi = m; }
+    const a = refShown(lo, decode), b = refShown(lo + 1, decode);
+    return { c: lo, f: (L - a) / (b - a) };
+  }
+  // Paint full-height regions [{ x0, x1, code }] into RGBA pixels { data, width, height } (device pixels, 1:1).
+  function refPaint(img, regions, opts = {}) {
+    const { data: d, width: W, height: H } = img, M = REF_N - 1;
+    const regs = regions.map(r => {
+      const { c, f } = refMix(refLight(r.code, opts), opts.decode), hi = Math.min(255, c + 1), rows = [];
+      for (let y = 0; y < REF_N; y++) {
+        const row = new Uint8Array(REF_N);
+        for (let x = 0; x < REF_N; x++) row[x] = f > REF_BAYER[y * REF_N + x] ? hi : c;
+        rows.push(row);
+      }
+      return { x0: Math.max(0, Math.round(r.x0)), x1: Math.min(W, Math.round(r.x1)), rows };
+    });
+    for (let y = 0; y < H; y++) {
+      const by = y & M, base = y * W * 4;
+      for (const r of regs) {
+        const row = r.rows[by];
+        for (let x = r.x0; x < r.x1; x++) { const v = row[x & M], i = base + x * 4; d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255; }
+      }
+    }
+    return img;
+  }
+  // Nine equal full-height bars across a width, as iTPG Bars with pickWidth 0: [{ x0, x1, code }].
+  function refBars(codes, width) {
+    const w = Math.floor(width / codes.length);
+    return codes.map((code, i) => ({ x0: i * w, x1: i === codes.length - 1 ? width : (i + 1) * w, code }));
+  }
+
   root.LGLUT = {
     LUT_SIZE, SDR_MODES, HDR_MODES, ROW_SCALE,
     base64ToBytes, bytesToBase64, decode1DLUT, encode1DLUT, validate1DRows,
@@ -1390,6 +1451,7 @@
       GRIDS: WB_GRIDS, grid: wbGrid, gridRow: wbGridRow, setFineKept: wbFineSetKept, finePush: wbFinePush, gridRepairs: wbGridRepairs,
     },
     History,
+    ref: { N: REF_N, BAYER: REF_BAYER, GAMMAS: REF_GAMMAS, DECODES: REF_DECODES, level: refLevel, light: refLight, shown: refShown, mix: refMix, paint: refPaint, bars: refBars },
     itpg: {
       LIMITS: ITPG, COMMANDS: PTN, TYPES: PTN_TYPES, map: itpgMap, codeForRow,
       window: itpgWindow, gradation: itpgGradation, show: itpgShow, off: itpgOff, check: itpgCheck, checkPattern: itpgCheckPattern,

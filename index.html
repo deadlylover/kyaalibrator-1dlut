@@ -9,16 +9,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Safari tints its own bars from this page, not from the frame: same colours as app.html, both schemes. -->
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111111" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="LG 1D LUT">
 <title>LG 1D LUT tool</title>
 <style>
-  html, body { margin: 0; height: 100%; }
+  :root { color-scheme: light dark; --bg: #fff; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #111; } }
+  /* While the frame shows a reference pattern, everything around it is black (body.black). */
+  html, body { margin: 0; height: 100%; background: var(--bg); }
+  body.black, html:has(body.black) { background: #000; }
   iframe { border: 0; width: 100%; height: 100%; display: block; }
 </style>
 </head>
 <body>
 <iframe id="app"
         sandbox="allow-scripts allow-downloads allow-popups allow-popups-to-escape-sandbox allow-modals"
-        allow="local-network-access; local-network; loopback-network"></iframe>
+        allow="local-network-access; local-network; loopback-network; screen-wake-lock; fullscreen"></iframe>
 <script>
   const frame = document.getElementById('app');
   const PREFIX = 'lgweblut.';
@@ -30,11 +42,18 @@
     }
     return out;
   }
+  // Black around the frame (and in Safari's bars) while it shows a full-screen pattern.
+  const themeMetas = [...document.querySelectorAll('meta[name="theme-color"]')].map(m => [m, m.content]);
+  function setBlack(on) {
+    document.body.classList.toggle('black', on);
+    for (const [m, c] of themeMetas) m.content = on ? '#000000' : c;
+  }
   // The frame's origin is opaque ("null"), so match on the window, not the origin.
   window.addEventListener('message', ev => {
     if (ev.source !== frame.contentWindow) return;
     const m = ev.data || {};
     if (typeof m.key !== 'string' || !m.key.startsWith(PREFIX)) {
+      if (m.type === 'page-black') setBlack(!!m.on);
       if (m.type === 'storage-ready?') frame.contentWindow.postMessage({ type: 'storage-init', items: snapshot() }, '*');
       return;
     }
@@ -47,7 +66,7 @@
     }
   });
   // Set after the listener so the frame's storage-ready? is never missed. ?write=1 shows the editor.
-  frame.src = 'app.html?v=52' + (new URLSearchParams(location.search).get('write') === '1' ? '&write=1' : '');
+  frame.src = 'app.html?v=54' + (new URLSearchParams(location.search).get('write') === '1' ? '&write=1' : '');
 </script>
 </body>
 </html>

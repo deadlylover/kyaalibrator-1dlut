@@ -21,6 +21,8 @@
 <style>
   :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6e6e73; --bg: #fff; --card: #f5f5f7; --line: #d2d2d7; --accent: #0071e3; --bad: #c4291c; --ok: #1a7f37; --try: #d9480f; }
   @media (prefers-color-scheme: dark) { :root { --fg: #f5f5f7; --muted: #a1a1a6; --bg: #111; --card: #1c1c1e; --line: #3a3a3c; --accent: #4ea1ff; --bad: #ff6b5e; --ok: #4cc764; --try: #e8590c; } }
+  html.black, html.black body { background: #000; }
+  @media (max-width: 760px) { details.menu > .menu-body { position: fixed; left: 8px; right: 8px; top: 12vh; min-width: 0; max-height: 76vh; overflow: auto; } }
   [hidden] { display: none !important; }
   body { font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); max-width: 880px; margin: 24px auto; padding: 0 16px; }
   h1 { font-size: 20px; margin: 0 0 4px; }
@@ -54,6 +56,7 @@
   button.try-btn { background: var(--try); border-color: var(--try); color: #fff; font-weight: 600; font-size: 15px; padding: 7px 16px; border-radius: 8px; }
   button.try-btn:hover:not(:disabled) { filter: brightness(1.08); }
   .patbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 8px; }
+  .patfoot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: -2px 0 8px; }
   #pat-view { display: block; width: 100%; height: 90px; border-radius: 4px; margin-bottom: 8px; }
   #practice { margin-top: 10px; } #practice .pr-ctl { margin: 6px 0; } #practice canvas { height: 210px; }
   /* Connected with the editor open: sections 1–3 fold into one slim bar (the editor has Read, Export and backups). */
@@ -180,7 +183,7 @@
     if (st) { st.className = 'bad'; st.textContent = msg; }
   });
 </script>
-<script src="lut.js?v=18"></script>
+<script src="lut.js?v=19"></script>
 <script src="practice-c4.js?v=1"></script>
 <script src="practice.js?v=9"></script>
 <script>
@@ -314,7 +317,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=35';
+  s.src = 'editor.js?v=36';
   s.onerror = () => { ed.innerHTML = '<h2>4 · Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }
@@ -1106,7 +1109,11 @@ const PAT_KINDS = [
   { id: 'ladder', name: 'Bars', title: 'The picked level and its neighbours as nine full-height grey bars covering the screen, the picked one wider. Near black, black is the leftmost bar' },
   { id: 'full', name: 'Full field', title: 'The whole screen at the picked level only: the most accurate for measuring with a probe' },
 ];
-const PAT_MARK_PREF = 'lgweblut.itpgMarkPick';
+const PAT_MARK_PREF = 'lgweblut.itpgMarkPick', PAT_BOOST_PREF = 'lgweblut.patBoost';
+// Brightening for the strip (⚙ Chart in the editor): 1× by default, as the screen shows it.
+const PAT_BOOSTS = [1, 4, 16, 64];
+const patBoost = () => (PAT_BOOSTS.includes(+store.get(PAT_BOOST_PREF)) ? +store.get(PAT_BOOST_PREF) : 1);
+function setPatBoost(b) { if (PAT_BOOSTS.includes(+b)) { store.set(PAT_BOOST_PREF, String(+b)); drawPatView(); } }
 const patUI = { el: null, kind: 'off', pick: null, asked: false, words: null, onPick: null, mark: store.get(PAT_MARK_PREF) === '1', guide: null };
 function patDescribe(p) {
   if (!p) return 'off';
@@ -1160,7 +1167,8 @@ function mountPattern(el) {
     <span class="seg" id="pat-kinds">${PAT_KINDS.map(k => `<button class="small" data-pat="${k.id}" title="${k.title}">${k.name}</button>`).join('')}</span>
     <label class="small" id="pat-markrow" title="Makes the picked bar wider on the TV, so you can see which one you're adjusting. Each new pick then changes the pattern, and the TV tints the screen for one frame at every change. Off: the bars stay put and only the strip on this page marks the pick"><input type="checkbox" id="pat-mark"> Mark pick on TV</label>
     <span id="pat-info" class="small muted"></span></div>
-    <canvas id="pat-view" width="1600" height="150" hidden></canvas>`;
+    <canvas id="pat-view" width="1600" height="150" hidden></canvas>
+    <div class="patfoot small"><a id="pat-phone" target="_blank" rel="noopener" hidden title="Opens a page that draws these levels the way a correctly set up TV shows them (BT.1886), for a phone or tablet held next to the TV. Open it on the phone: share or AirDrop the link">📱 Same levels on a phone, to compare by eye</a></div>`;
   el.querySelector('#pat-kinds').onclick = e => { const b = e.target.closest('button[data-pat]'); if (b) patChoose(b.dataset.pat); };
   const mk = el.querySelector('#pat-mark');
   mk.checked = patUI.mark;
@@ -1205,9 +1213,22 @@ function patViewCode(e) {
   const b = patViewBars(p).find(b => x >= b.x0 && x < b.x1);
   return b ? b.c : null;
 }
+// The phone reference page (ref.html) opened on what the strip shows: the same Bars (first code, step), the full field,
+// or a ramp's first nine steps. It opens on its settings, so the phone can be set up first.
+const REF_PAGE = 'ref.html?v=2';
+function phoneLink() {
+  const a = patUI.el && patUI.el.querySelector('#pat-phone');
+  if (!a) return;
+  const p = patViewSpec();
+  a.hidden = !p;
+  if (!p) return;
+  const q = p.kind === 'full' ? `k=full&code=${p.codes[0]}` : `k=bars&first=${p.codes[0]}&step=${p.step === 1 ? 1 : 4}`;
+  a.href = `${REF_PAGE}#${q}`;
+}
 function drawPatView() {
   const cv = patUI.el && patUI.el.querySelector('#pat-view');
   if (!cv) return;
+  phoneLink();
   // A pattern on the TV is drawn on the Practice TV's own screen, so practice shows only the guide here.
   const onTV = pat.shown || pat.want, p = onTV ? (practice || !ws || !canWrite() ? null : onTV) : patGuide();
   cv.hidden = !p || !patUI.words;
@@ -1218,8 +1239,8 @@ function drawPatView() {
     const row = T.map.rowOfCode(b.c);
     return { ...b, row, v: words ? [0, 1, 2].map(ch => words[ch * N + row]) : [b.c, b.c, b.c] };
   });
-  const all = bars.flatMap(b => b.v), lo = Math.min(...all), hi = Math.max(...all), span = hi - lo || 1;
-  const shade = v => Math.round(255 * (bars.length > 1 ? 0.06 + 0.84 * (v - lo) / span : 0.5));
+  // Each bar as the table drives it: light (value^2.4) × Boost, back to a level, as the Practice TV's screen draws.
+  const boost = patBoost(), shade = v => Math.round(255 * Math.min(1, (((v / 32767) ** 2.4) * boost) ** (1 / 2.4)));
   g.clearRect(0, 0, W, H);
   g.fillStyle = '#000'; g.fillRect(0, 0, W, H - lab);
   g.font = '20px -apple-system, sans-serif'; g.textAlign = 'center';
@@ -1345,6 +1366,47 @@ $('dlJson').onclick = () => {
 };
 refreshButtons();
 
+// ---- Phones and tablets ----
+// Black around the frame (the shell page, and Safari's bars) while the editor draws a full-screen reference.
+function pageBlack(on) {
+  document.documentElement.classList.toggle('black', !!on);
+  if (embedded) parent.postMessage({ type: 'page-black', on: !!on }, '*');
+}
+// Keep the screen on while something needs watching: a phone that locks itself mid-session suspends the page, and
+// with it the idle limit and the pattern rescue. Wake Lock needs the frame's allow="screen-wake-lock" (index.html).
+const wake = { reasons: new Set(), lock: null };
+async function wakeSync() {
+  const want = wake.reasons.size > 0 && document.visibilityState === 'visible';
+  try {
+    if (want && !wake.lock && navigator.wakeLock) { wake.lock = await navigator.wakeLock.request('screen'); wake.lock.addEventListener('release', () => { wake.lock = null; }); }
+    else if (!want && wake.lock) { const l = wake.lock; wake.lock = null; await l.release(); }
+  } catch (e) { /* not allowed here (no permission, low battery): the screen may sleep */ }
+}
+function wakeWant(reason, on) { if (on) wake.reasons.add(reason); else wake.reasons.delete(reason); wakeSync(); }
+const listen = (type, fn) => (listeners[type] = listeners[type] || []).push(fn);
+listen('cal', c => wakeWant('cal', !!c.open));
+listen('pattern', p => wakeWant('pattern', !!(p.want || p.shown)));
+// A touch device suspends a page in the background (another app, the lock screen): its timers stop and the socket
+// usually drops. So the LG test pattern goes off when the page is hidden there, as on pagehide, rather than stay up
+// with nothing watching it; calibration mode is left alone (it survives a closed socket, and the next connect ends
+// it if it was left open). Back on screen, a dropped socket with a pattern mark reconnects at once to turn it off.
+const touchDevice = () => matchMedia('(pointer: coarse)').matches;
+document.addEventListener('visibilitychange', () => {
+  wakeSync();
+  if (document.visibilityState === 'hidden') {
+    if (!touchDevice() || !ws || !(pat.want || pat.shown || pat.sending)) return;
+    try { ws.send(JSON.stringify({ id: `req_${++counter}`, type: 'request', uri: 'ssap://externalpq/setExternalPqData', payload: patOffBody() })); } catch {}
+    log('LG test pattern: off, because the page went to the background');
+    clearTimeout(pat.timer);
+    Object.assign(pat, { want: null, shown: null, sending: false });
+    patUI.kind = 'off';
+    clearPatternMark();
+    patEmit();
+  } else if (!ws && patRescue.host && patMarked(patRescue.host) && patCanRescue(patRescue.practice)) {
+    patRescueStop(); patRescue.since = Date.now(); patRescue.tries = 0; patRescueTry();
+  }
+});
+
 // The editor (section 4) talks to the TV only through this.
 window.LGApp = {
   WRITE_ENABLED, NO_WRITE, store, storeReady, log, download, stampOf, ask,
@@ -1361,7 +1423,13 @@ window.LGApp = {
   get cal() { return calInfo(); },
   startCalSession, calWrite, endCalSession, touchCal, setCalIdle,
   // LG test pattern (iTPG); events: pattern ({ want, shown, sending, paused, error, idleOff }).
-  pattern: { mount: mountPattern, follow: followPattern, off: patternOff, pause: patPause, resume: patResume, get state() { return patInfo(); } },
+  pattern: { mount: mountPattern, follow: followPattern, off: patternOff, pause: patPause, resume: patResume, get state() { return patInfo(); },
+    // For the Compare view: the bars the strip shows (on the TV, or the guide), x in panel pixels; choosing a kind.
+    bars: () => { const p = patViewSpec(); return p ? { kind: p.kind, bars: patViewBars(p), width: LGLUT.itpg.LIMITS.PANEL_W } : null; },
+    get kind() { return patUI.kind; }, choose: kind => patChoose(kind),
+    BOOSTS: PAT_BOOSTS, get boost() { return patBoost(); }, set boost(b) { setPatBoost(b); } },
+  // Phones: keep the screen on (reasons: 'compare', plus continuous upload and the pattern here), black around the page.
+  awake: (reason, on) => wakeWant(reason, on), pageBlack,
 };
 loadEditor();
 </script>

@@ -367,6 +367,43 @@ const CSS = `
 #editor table.ed-vals input { width: 100%; min-width: 0; box-sizing: border-box; text-align: right; font-variant-numeric: tabular-nums; }
 #editor .cR { color: #e0443e; } #editor .cG { color: #2fa84f; } #editor .cB { color: #3b7dd8; }
 #editor .ed-titlerow { display: flex; align-items: center; gap: 10px; }
+/* Compare view: the reference fills the screen, controls in a strip at the bottom (tap the picture to hide them). */
+#ed-cmpview { position: fixed; inset: 0; z-index: 50; background: #000; touch-action: none; -webkit-user-select: none; user-select: none; }
+#ed-cmpview[hidden] { display: none; }
+#ed-cmpcv { position: absolute; left: 0; top: 0; image-rendering: pixelated; }
+#ed-cmpbar { position: absolute; left: 0; right: 0; bottom: 0; background: rgba(14,14,14,.94); border-top: 1px solid #2a2a2a; color: #bbb; font-size: 14px; padding: 0 8px 8px; transition: opacity .25s; }
+#ed-cmpview.bare #ed-cmpbar { opacity: 0; pointer-events: none; }
+#ed-cmplabels { position: relative; height: 22px; }
+#ed-cmplabels span { position: absolute; top: 3px; transform: translateX(-50%); color: #666; font-size: 12px; white-space: nowrap; }
+#ed-cmplabels span.pick { color: #4ea1ff; font-weight: 700; }
+#ed-cmprow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+#ed-cmpbar button { background: #222; color: #ddd; border: 1px solid #444; border-radius: 8px; padding: 8px 12px; font: inherit; min-width: 40px; touch-action: manipulation; }
+#ed-cmpbar button:disabled { opacity: .4; }
+#ed-cmpbar button.on { border-color: #4ea1ff; color: #4ea1ff; font-weight: 600; }
+#ed-cmpbar .grp { display: inline-flex; align-items: center; gap: 4px; }
+#ed-cmpbar .seg button { border-radius: 0; margin-left: -1px; } #ed-cmpbar .seg button:first-child { border-radius: 8px 0 0 8px; margin-left: 0; } #ed-cmpbar .seg button:last-child { border-radius: 0 8px 8px 0; }
+#ed-cmplv { min-width: 5.5em; text-align: center; color: #eee; font-weight: 600; font-variant-numeric: tabular-nums; }
+#ed-cmpval { min-width: 3.5em; text-align: center; color: #eee; font-variant-numeric: tabular-nums; }
+#ed-cmplive.liveon { background: #7a2a10; border-color: #e8590c; color: #fff; }
+#ed-cmpmsg { margin-top: 6px; font-size: 12.5px; color: #888; min-height: 1em; }
+#ed-cmpmsg.bad { color: #ff6b5e; }
+html.cmp-open, html.cmp-open body { overflow: hidden; background: #000; }
+/* Phones: the white balance panel right under the pattern; the chart after it. */
+@media (max-width: 760px) {
+  #editor .ed-work { display: flex; flex-direction: column; align-items: stretch; }
+  #editor .ed-work > *, #editor .ed-left > * { min-width: 0; }
+  #editor #ed-wb .wbs { grid-template-columns: 70px 40px minmax(40px, 1fr) 40px 54px; gap: 4px; padding: 3px 2px; }
+  #editor #ed-wb .wbs button { min-height: 36px; }
+  #editor #ed-wb .ed-titlerow { flex-wrap: wrap; row-gap: 6px; }
+  #editor #ed-wb .ed-titlerow h3 { flex: 0 1 auto; }
+  /* Menus open as a sheet across the screen instead of hanging off its edge. */
+  #editor .menu-body, #editor .menu-body.rich, #editor .menu-body.wide, #editor #ed-sessmenu .menu-body {
+    position: fixed; left: 8px; right: 8px; top: 12vh; width: auto; min-width: 0; max-width: none; max-height: 76vh; overflow: auto; flex-direction: column; }
+  #editor .ed-left { display: contents; }
+  #editor #ed-prslot, #editor #ed-prnote, #editor #ed-patslot { order: 1; }
+  #editor .ed-right { order: 2; }
+  #editor .ed-charthead, #editor .ed-chartwrap, #editor .ed-views, #editor .ed-tl { order: 3; }
+}
 #editor .ed-titlerow h3 { flex: 1; min-width: 0; }
 #editor .ed-movebtns { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; flex: none; }
 #editor .ed-movebtns button { border: 0; border-radius: 0; width: 44px; height: 34px; padding: 0 0 3px; font-size: 24px; line-height: 1; }
@@ -566,6 +603,21 @@ function build() {
   <div id="ed-calbar" class="ed-msg" hidden><span id="ed-calstate"></span> <button id="ed-calkeep" class="small" hidden>Keep going</button></div>
   <div id="ed-msg" class="ed-msg"></div>
   <div id="ed-beforebar" class="ed-beforebar" hidden><b>Before</b> <span id="ed-beforetext"></span> <button id="ed-beforeback" class="small">Back to After (X)</button></div>
+  <div id="ed-cmpview" hidden>
+    <canvas id="ed-cmpcv"></canvas>
+    <div id="ed-cmpbar">
+      <div id="ed-cmplabels"></div>
+      <div id="ed-cmprow">
+        <span class="grp"><button id="ed-cmpclose" title="Back to the editor (Esc)">✕</button></span>
+        <span class="grp"><button id="ed-cmpprev" title="Previous level (←)">‹</button><span id="ed-cmplv"></span><button id="ed-cmpnext" title="Next level (→)">›</button></span>
+        <span class="grp seg" id="ed-cmpk"><button data-k="0">R</button><button data-k="1">G</button><button data-k="2">B</button><button data-k="3">Lum</button></span>
+        <span class="grp"><button id="ed-cmpdown" title="Down one step (↓). Hold to repeat">−</button><span id="ed-cmpval"></span><button id="ed-cmpup" title="Up one step (↑). Hold to repeat">+</button></span>
+        <span class="grp"><button id="ed-cmplive"></button></span>
+        <span class="grp">TV <span class="seg" id="ed-cmppat"><button data-pat="off">Off</button><button data-pat="ladder">Bars</button></span></span>
+      </div>
+      <div id="ed-cmpmsg"></div>
+    </div>
+  </div>
   <div class="ed-work">
     <div class="ed-left">
       <div id="ed-prslot"></div>
@@ -590,6 +642,9 @@ function build() {
           <div class="hd">Strip under the chart</div>
           <div class="line"><span class="seg" id="ed-bits"><button data-bits="8" class="small">8-bit levels</button><button data-bits="10" class="small">10-bit codes</button></span></div>
           <p class="d">8-bit is what most test patterns and video use; 10-bit is every code the TV can receive.</p>
+          <div class="hd">Pattern strip</div>
+          <div class="line small">Brighten <select id="ed-patboost">${[1, 4, 16, 64].map(b => `<option value="${b}">${b === 1 ? 'off (1×)' : `${b}×`}</option>`).join('')}</select></div>
+          <p class="d">The bars under the pattern controls, as your table drives them. Brighten (light × this) if near-black steps don't show on this screen; the TV is unchanged.</p>
           <div class="hd">Input signal</div>
           <div class="line"><select id="ed-map"></select></div>
           <div class="line small" id="ed-custom" hidden>black code <input id="ed-cblack" type="number" min="0" max="1022"> white code <input id="ed-cwhite" type="number" min="1" max="1023"> → row <input id="ed-crow" type="number" min="1" max="1023"></div>
@@ -640,6 +695,7 @@ function build() {
       <div class="ed-titlerow"><h3 class="ed-seltitle ed-wbhead"><span id="ed-wbtitle"></span><span class="ed-wbnum" id="ed-wbmove"><button data-wbmove="-1">‹</button><input id="ed-wbfinelv" type="text" inputmode="numeric" autocomplete="off" spellcheck="false"><span id="ed-wbptname"></span><button data-wbmove="1">›</button></span></h3>
         <span class="seg" id="ed-wbtabs"><button data-wbtab="220" class="small">220-point<span class="dot1"></span></button><button data-wbtab="877" class="small">877-point<span class="dot1"></span></button><button data-wbtab="22" class="small">22-point<span class="dot1"></span></button><button data-wbtab="2" class="small">2-point<span class="dot1"></span></button></span></div>
       <div id="ed-wbreach" class="ed-wbreach"></div>
+      <div class="ed-wbline" id="ed-cmpline"><button id="ed-cmpopen" title="Fill this screen with what the TV should show for the bars on the TV, and adjust from there: for a phone held next to the TV. Match its brightness to the TV on a full field first">◐ Compare on this screen</button><span class="small muted">phone next to the TV: match by eye</span></div>
       <div class="ed-wbnote" id="ed-wbinputnote" hidden><span></span> <button class="small" id="ed-wbtovideo">Switch to video range</button></div>
       <div class="ed-wbline adv-ranges" id="ed-wbfine" hidden><span id="ed-wbspreadbox">Spread <span class="seg" id="ed-wbspread"></span></span></div>
       <div class="ed-wbnote" id="ed-wbblack" hidden><span></span> <button class="small" id="ed-wbunlock"></button></div>
@@ -3019,6 +3075,109 @@ function render() {
   renderBars();
   drawChart(); drawStrip(); drawNav(); drawTimeline();
   renderWB(); renderInspector(); renderSide(); renderTable();   // side first: it shows the Table pane, which renderTable measures
+  renderCompare();
+}
+
+// ---------------------------------------------------------------- Compare view (a phone next to the TV)
+// The whole screen shows what the TV should show for the bars it shows (or the guide's bars, with no pattern on):
+// LGLUT.ref draws each code as BT.1886 asks, on this screen's own white, which the user sets first by matching the
+// screen's brightness to the TV on a full field. A strip at the bottom has the level, the white balance slider,
+// continuous upload and the pattern on the TV. Tap the picture to hide the strip, swipe sideways to change level.
+const CMP = { open: false, key: '', bare: false, sx: null, rep: 0 };
+function cmpOpen() {
+  if (!S.hist.size) return;
+  if (S.prefs.panel !== 'wb') setPref('panel', 'wb');
+  if (!WB_GRID_TAB[S.prefs.wbTab]) wbSetTab('220');
+  Object.assign(CMP, { open: true, key: '', bare: false });
+  $('ed-cmpview').hidden = false; document.documentElement.classList.add('cmp-open');
+  if (App.pageBlack) App.pageBlack(true);
+  if (App.awake) App.awake('compare', true);
+  renderSoon();
+}
+function cmpClose() {
+  if (!CMP.open) return;
+  CMP.open = false; cmpRepeat(0);
+  $('ed-cmpview').hidden = true; document.documentElement.classList.remove('cmp-open');
+  if (App.pageBlack) App.pageBlack(false);
+  if (App.awake) App.awake('compare', false);
+  renderSoon();
+}
+// The bars as the TV has them, in this canvas's pixels.
+function cmpRegions(W) {
+  const v = App.pattern && App.pattern.bars ? App.pattern.bars() : null;
+  return v ? v.bars.map(b => ({ x0: Math.round(b.x0 / v.width * W), x1: Math.round(b.x1 / v.width * W), code: b.c, pick: b.pick })) : [];
+}
+function cmpDraw() {
+  const cv = $('ed-cmpcv'), dpr = window.devicePixelRatio || 1, cw = window.innerWidth, ch = window.innerHeight;
+  const W = Math.round(cw * dpr), H = Math.round(ch * dpr), regs = cmpRegions(W);
+  const key = `${W}x${H}|${regs.map(r => `${r.x0}:${r.code}`).join(',')}`;
+  if (key !== CMP.key) {   // only when the bars change: a full repaint is a few million pixels
+    CMP.key = key;
+    cv.style.width = `${cw}px`; cv.style.height = `${ch}px`;
+    if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+    const g = cv.getContext('2d', { alpha: false }), img = g.createImageData(W, H);
+    L.ref.paint(img, regs);
+    g.putImageData(img, 0, 0);
+  }
+  $('ed-cmplabels').innerHTML = regs.map(r => `<span class="${r.pick ? 'pick' : ''}" style="left:${((r.x0 + r.x1) / 2 / W) * 100}%">${r.code === L.itpg.LIMITS.BLACK ? 'black' : r.code % 4 ? r.code : r.code / 4}</span>`).join('');
+}
+function renderCompare() {
+  if (!CMP.open) return;
+  if (!S.hist.size || !wbFineOpen()) { cmpClose(); return; }
+  cmpDraw();
+  const f = pick(), g = grid(), k = S.wb.k, locked = fineLocked(), canTV = App.connected && App.canWrite;
+  $('ed-cmpview').classList.toggle('bare', CMP.bare);
+  $('ed-cmplv').textContent = `${cap(g.unit)} ${f.at}`;
+  $('ed-cmpprev').disabled = f.lo <= g.first; $('ed-cmpnext').disabled = f.hi >= g.last;
+  for (const b of $('ed-cmpk').children) { b.classList.toggle('on', +b.dataset.k === k); b.title = `${WB_NAMES[+b.dataset.k]} (${'rgbw'[+b.dataset.k].toUpperCase()})`; }
+  $('ed-cmpval').textContent = clicks(wbValue(wbNow(), 'fine', k)) || '0';
+  $('ed-cmpdown').disabled = $('ed-cmpup').disabled = locked;
+  const live = $('ed-cmplive');
+  live.textContent = S.live.on ? '■ Stop upload' : '● Continuous upload';
+  live.classList.toggle('liveon', S.live.on);
+  live.disabled = !S.live.on && !canTV;
+  live.title = S.live.on ? 'Stop writing every change to the TV' : !App.connected ? 'Connect to the TV first' : !App.canWrite ? App.NO_WRITE : 'Write every change to the TV as you make it (one calibration banner on the TV first)';
+  const kind = App.pattern ? App.pattern.kind : 'off';
+  for (const b of $('ed-cmppat').children) { b.classList.toggle('on', b.dataset.pat === (kind === 'ladder' ? 'ladder' : 'off')); b.disabled = !canTV; }
+  const m = $('ed-msg'), why = locked ? `${cap(g.unit)} ${g.first} is video black and locked (Unlock black in the editor).` : '';
+  $('ed-cmpmsg').textContent = why || (m ? m.textContent : '');
+  $('ed-cmpmsg').className = !why && m && m.classList.contains('bad') ? 'bad' : '';
+}
+// − / +: one step on press, then repeats while held (as a key does).
+function cmpRepeat(dir) {
+  clearTimeout(CMP.rep); CMP.rep = 0;
+  if (!dir) return;
+  wbNudge('fine', S.wb.k, dir);
+  const again = delay => { CMP.rep = setTimeout(() => { if (!CMP.open) return; wbNudge('fine', S.wb.k, dir); again(110); }, delay); };
+  again(450);
+}
+function wireCompare() {
+  const pb = $('ed-patboost');
+  if (App.pattern && 'boost' in App.pattern) { pb.value = String(App.pattern.boost); pb.onchange = () => { App.pattern.boost = +pb.value; }; }
+  else pb.closest('.line').hidden = true;
+  $('ed-cmpopen').onclick = cmpOpen;
+  $('ed-cmpclose').onclick = cmpClose;
+  $('ed-cmpprev').onclick = () => wbStep(-1);
+  $('ed-cmpnext').onclick = () => wbStep(1);
+  $('ed-cmpk').onclick = e => { const b = e.target.closest('button[data-k]'); if (b) { S.wb.k = +b.dataset.k; note(`− + move ${WB_NAMES[S.wb.k]}`); renderSoon(); } };
+  for (const [id, dir] of [['ed-cmpdown', -1], ['ed-cmpup', 1]]) {
+    const b = $(id);
+    b.addEventListener('pointerdown', e => { if (b.disabled) return; e.preventDefault(); b.setPointerCapture(e.pointerId); cmpRepeat(dir); });
+    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(t, () => cmpRepeat(0));
+  }
+  $('ed-cmplive').onclick = () => toggleLive();
+  $('ed-cmppat').onclick = e => { const b = e.target.closest('button[data-pat]'); if (b && App.pattern && App.pattern.choose) App.pattern.choose(b.dataset.pat); };
+  const view = $('ed-cmpview');
+  // Tap the picture: hide or show the strip. Swipe sideways: next / previous level.
+  view.addEventListener('pointerdown', e => { if (!e.target.closest('#ed-cmpbar')) CMP.sx = { x: e.clientX, y: e.clientY }; });
+  view.addEventListener('pointerup', e => {
+    const s0 = CMP.sx; CMP.sx = null;
+    if (!s0 || e.target.closest('#ed-cmpbar')) return;
+    const dx = e.clientX - s0.x, dy = e.clientY - s0.y;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) wbStep(dx < 0 ? 1 : -1);
+    else if (Math.abs(dx) < 10 && Math.abs(dy) < 10) { CMP.bare = !CMP.bare; renderSoon(); }
+  });
+  window.addEventListener('resize', () => { if (CMP.open) renderSoon(); });
 }
 
 // ---------------------------------------------------------------- tooltips
@@ -3179,7 +3338,7 @@ function onChartWheel(e) {
 // ---------------------------------------------------------------- wiring
 
 function wire() {
-  wireWB();
+  wireWB(); wireCompare();
   const chart = $('ed-chart');
   chart.addEventListener('pointerdown', onChartDown);
   chart.addEventListener('pointermove', onChartMove);
@@ -3534,6 +3693,7 @@ function startAction(what, key) {
 
 function onKey(e) {
   if ($('ed-main').hidden || document.querySelector('dialog[open]')) return;
+  if (CMP.open && e.key === 'Escape') { cmpClose(); return; }
   const t = e.target;
   if (t && t.closest && t.closest('input:not([type=range]), select, textarea, [contenteditable="true"]')) return;
   if (e.key === 'Escape' && !$('ed-helpbox').hidden) { $('ed-helpbox').hidden = true; return; }

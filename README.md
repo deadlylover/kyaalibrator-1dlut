@@ -14,6 +14,12 @@ No TV? Press **Practice TV** in section 1. It connects to a simulated LG OLED in
 
 Section 2 shows the practice TV's screen (in the editor it sits above the chart; click a step on it to pick that level): a test pattern (near-black steps, greyscale, ramps) drawn through the LUT of the mode on screen and a panel with flaws to fix: coarse steps near black, blue that doesn't light below about 2 %, green slightly hot in the mids, red slightly low near white. **Preview boost** brightens the picture so shadow steps are visible on a normal monitor. You can switch picture mode (as with the remote) and make the TV hide its mode from apps, as 2024 and later TVs do.
 
+## Reference screen (phone)
+
+`ref.html` turns a phone or tablet into a guide to hold next to the TV: it shows the grey levels a correctly set up TV should show (BT.1886: gamma 2.4 with an OLED's black), at the same codes as LG's test pattern. Match the phone's brightness to the TV on a full field (white or 50 %), then compare the near-black Bars by eye. The editor's **📱 Same levels on a phone** link (under Pattern on the TV) opens it on the levels you picked.
+
+Each level is drawn as the light it should give, through the browser's colour management (it assumes the screen shows sRGB with the sRGB curve, as Apple's devices do). Near black that light is finer than the screen's 8-bit steps, so each patch mixes two neighbouring steps pixel by pixel to the exact average. An iPhone can't show a web page truly full screen: Add to Home Screen and open it from there. A phone's own near black isn't perfect either, so it is a guide, not a measurement.
+
 ## Use
 
 1. Same network as the TV. Enter the TV's IP and press **Connect**.
@@ -112,4 +118,4 @@ node --test test/*.test.js
 
 Some tests compare with measurements and reference code that aren't in this repo. They are skipped unless their environment variable is set (`LG_SHADOW_RUN`, `LG_SHADOW_PRESET`, `LG_SPLICE_PY`, `LG_WB_RUNS`, `LG_WB_PY`).
 
-When changing `app.html` or any script, bump its `?v=`: `app.html?v=` in `index.html` (where it sets the iframe `src`), and `lut.js?v=`, `editor.js?v=`, `practice.js?v=` and `practice-c4.js?v=` in `app.html`. A bump in `app.html` changes `app.html`, so bump that too. Pages lets browsers cache files for 10 minutes and the hard refresh only reloads the outer page.
+When changing `app.html` or any script, bump its `?v=`: `app.html?v=` in `index.html` (where it sets the iframe `src`), and `lut.js?v=`, `editor.js?v=`, `practice.js?v=`, `practice-c4.js?v=` and `ref.html?v=` (the phone link) in `app.html`. A bump in `app.html` changes `app.html`, so bump that too. Pages lets browsers cache files for 10 minutes and the hard refresh only reloads the outer page.
