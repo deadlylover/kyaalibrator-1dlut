@@ -31,8 +31,8 @@
   @media (max-width: 760px) {
     /* Phones, connected: the folded bar keeps the status and picture mode; model and firmware are in the log. Color Gamut
        → Auto shows once an upload or continuous upload has left the TV on Native (or after pressing it). */
-    body.compact #info tr[data-k="model"], body.compact #info tr[data-k="firmware"] { display: none !important; }
-    body.compact #gamutRow:has(#gamutStatus.muted) { display: none !important; }
+    #tvinfo .fw { display: none; }
+    body.connected .tvrow .grow { flex-basis: 100%; height: 0; }
   }
   /* Touch: bigger targets; 16 px text in fields, or iPhone Safari zooms the page when one is tapped. */
   @media (pointer: coarse) { button, summary, select { min-height: 36px; } details.menu > summary { display: inline-flex; align-items: center; } input[type=text], input[type=number], select { font-size: 16px; } }
@@ -57,11 +57,7 @@
   pre#log { max-height: 220px; overflow: auto; font: 12px ui-monospace, Menlo, monospace; margin: 0; white-space: pre-wrap; }
   ol { margin: 4px 0 0; padding-left: 20px; }
   body.wide { max-width: 1880px; }
-  /* Wide (editor) layout: connect, TV and read side by side, so the editor starts near the top. */
-  body.wide .top { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-items: start; margin-bottom: 14px; }
-  body.wide .top > section { margin: 0; }
   body.wide #plot, body.wide #lutStats { display: none; }   /* the editor's chart and rows show the same */
-  @media (max-width: 1180px) { body.wide .top { display: block; } body.wide .top > section { margin-bottom: 14px; } }
   #logbox > summary { cursor: pointer; font-weight: 600; }
   #logbox[open] > summary { margin-bottom: 8px; }
   .small { font-size: 12px; } button.small { padding: 3px 8px; }
@@ -73,26 +69,34 @@
   .patfoot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: -2px 0 8px; }
   #pat-view { display: block; width: 100%; height: 90px; border-radius: 4px; margin-bottom: 8px; }
   #practice { margin-top: 10px; } #practice .pr-ctl { margin: 6px 0; } #practice canvas { height: 210px; }
-  /* Connected with the editor open: sections 1–3 fold into one slim bar (the editor has Read, Export and backups). */
-  body.compact { margin-top: 10px; }
-  body.compact h1 { display: inline-block; font-size: 15px; margin: 0 14px 0 0; vertical-align: middle; }
-  body.compact .sub, body.compact .top h2, body.compact .try, body.compact #certHelp, body.compact #hostRow > label,
-  body.compact #connect, body.compact #forget, body.compact #gamutStatus.muted, body.compact #readSec { display: none !important; }
-  body.compact .top { display: flex !important; flex-wrap: wrap; align-items: center; gap: 4px 16px; background: var(--card);
-    border: 1px solid var(--line); border-radius: 10px; padding: 6px 12px; margin: 8px 0 10px; }
-  body.compact .top > section { background: none; border: 0; padding: 0; margin: 0 !important; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
-  body.compact #status { margin: 0; order: -1; }
-  body.compact .top > section:has(#info) { flex: 1 1 auto; } body.compact #practiceHome { flex: 1 1 100%; }
-  body.compact #hostRow { order: 2; }
-  body.compact #info, body.compact #info tbody, body.compact #info tr { display: inline-flex; gap: 4px; }
-  body.compact #info { gap: 14px; font-size: 13px; } body.compact #info th { padding: 0 2px 0 0; } body.compact #info td { padding: 0; }
-  body.compact #gamutRow, body.compact #modePick { margin: 0; } body.compact #modePick .muted { display: none; }
+  /* The TV card: one row. Not connected: IP, Connect, or the Practice TV. Connected: what the TV is, calibration mode,
+     Color Gamut, Disconnect. */
+  h1 { display: flex; align-items: center; gap: 8px; }
+  #tvcard { padding: 10px 14px; }
+  .tvrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+  .tvrow label { margin: 0; }
+  .tvrow .grow { flex: 1; }
+  .tvdot { width: 10px; height: 10px; border-radius: 50%; background: var(--line); flex: none; }
+  body.connected .tvdot { background: var(--ok); }
+  body.calon .tvdot { background: var(--try); box-shadow: 0 0 0 3px color-mix(in srgb, var(--try) 30%, transparent); }
+  body.connected .off-only, body:not(.connected) .on-only { display: none !important; }
+  #status { margin: 0; }
+  body.connected #status.ok { color: var(--fg); font-weight: 600; }
+  #tvinfo { color: var(--muted); font-size: 13px; }
+  #tvinfo b { color: var(--fg); font-weight: 500; }
+  @media (max-width: 1000px) { #tvinfo .fw { display: none; } }
+  button.try-btn { font-size: 14px; padding: 5px 14px; }
+  #calRow { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+  .seg { display: inline-flex; } .seg button { border-radius: 0; margin-left: -1px; } .seg button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+  .seg button:last-child { border-radius: 0 6px 6px 0; }
+  .seg button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #calSeg button[data-cal="1"].on { background: var(--try); border-color: var(--try); }
+  #certHelp, #modePick, #practiceHome:has(#practice:not([hidden])) { margin-top: 10px; }
+  #modePick { margin-bottom: 0; }
   /* No picture mode picked yet (TVs that won't report it): loud, on its own line, even in the folded bar. */
   #modePick.need { padding: 8px 12px; border: 2px solid var(--try); border-radius: 8px; background: color-mix(in srgb, var(--try) 14%, transparent); }
   #modePick.need label { font-weight: 700; } #modePick.need select { border: 2px solid var(--try); }
   #modeNeed { display: block; margin-top: 4px; }
-  body.compact #modePick.need { flex: 1 1 100%; margin: 4px 0 !important; }
-  body.compact button { padding: 3px 10px; }
   /* Pop-up menus (also used by the Practice TV controls, which live outside the editor while no LUT is loaded). */
   details.menu { position: relative; display: inline-block; }
   details.menu > summary { list-style: none; cursor: pointer; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); user-select: none; white-space: nowrap; }
@@ -118,25 +122,31 @@
 </style>
 </head>
 <body>
-<h1>LG 1D LUT tool</h1>
-<p class="sub"><span id="sub">Read and edit your LG TV's 1D LUT.</span> <button class="q" data-q="q-about" title="What is this?">?</button></p>
-<div class="qbox sub" id="q-about" hidden><p>Pairs with the TV over your network and reads the 1D LUT (the TV's greyscale table) of the picture mode on screen. You edit it here and send it back.</p>
-<p id="q-about-write"></p><p>Every upload backs up what the TV had first.</p></div>
+<h1>LG 1D LUT tool <button class="q" data-q="q-about" title="What is this?">?</button></h1>
+<div class="qbox" id="q-about" hidden><p>Reads your LG TV's 1D LUT (its greyscale table) for the picture mode on screen, over your
+network. You edit it here and send it back; every upload backs up what the TV had first.</p>
+<p id="q-about-write"></p>
+<p><b>Calibration mode</b> is the TV's own mode for loading tables: turning it on shows the TV's "calibration start" banner
+once, then each change lands without a banner. It also switches Color Gamut to Native; <b>Color Gamut → Auto</b> puts it back.</p></div>
 
-<div class="top">
-<section>
-  <h2>1 · Connect</h2>
-  <div class="try">
-    <button id="practiceBtn" class="try-btn" title="A simulated TV in this page: try everything, including uploads and continuous upload, without a TV">Try the Practice TV</button>
-    <span>No TV handy? Everything works on a simulated one.</span>
+<!-- One card for the TV: connect when there is none, then a single line of what it is and what it's doing. -->
+<section id="tvcard">
+  <div class="tvrow" id="hostRow">
+    <span class="tvdot" id="tvdot" aria-hidden="true"></span>
+    <label class="off-only">TV IP <input id="host" type="text" placeholder="192.168.1.50" autocomplete="off"></label>
+    <button id="connect" class="primary off-only">Connect</button>
+    <span class="muted off-only">or</span>
+    <button id="practiceBtn" class="try-btn off-only" title="A simulated TV in this page: try everything, including uploads and continuous upload, without a TV">Try the Practice TV</button>
+    <span id="status" class="muted">Not connected.</span>
+    <span id="tvinfo" class="on-only"></span>
+    <span class="grow"></span>
+    <span id="calRow" class="on-only" title="The TV's mode for loading tables. On: the TV shows its calibration banner once; after that edits are written without it. Turns itself off after a while with no activity">Calibration mode
+      <span class="seg" id="calSeg"><button data-cal="0">Off</button><button data-cal="1">On</button></span></span>
+    <button id="gamutAuto" class="on-only" disabled title="Calibration mode switches Color Gamut to Native; this sets the current picture mode back to Auto">Color Gamut → Auto</button>
+    <span id="gamutStatus" class="muted small on-only"></span>
+    <button id="disconnect" class="small on-only" disabled>Disconnect</button>
+    <button id="forget" class="small off-only" title="Forget this TV's pairing key: the next connect asks on the TV again">Forget pairing</button>
   </div>
-  <div class="row" id="hostRow">
-    <label>TV IP <input id="host" type="text" placeholder="192.168.1.50" autocomplete="off"></label>
-    <button id="connect" class="primary">Connect</button>
-    <button id="disconnect" disabled>Disconnect</button>
-    <button id="forget">Forget pairing</button>
-  </div>
-  <p id="status" class="muted">Not connected.</p>
   <div id="certHelp" hidden>
     <p class="bad"><b>The connection was refused before it opened.</b> Usually the browser hasn't accepted the TV's self-signed certificate yet:</p>
     <ol>
@@ -146,37 +156,30 @@
     </ol>
     <p class="muted">Other causes: the TV is off or on another network, the browser blocked local network access (check the address bar for a permission prompt), or the IP is wrong.</p>
   </div>
-</section>
-
-<section>
-  <h2>2 · TV</h2>
-  <table id="info"><tr><td class="muted">Connect first.</td></tr></table>
-  <p id="gamutRow"><button id="gamutAuto" disabled title="Calibration mode switches Color Gamut to Native; this sets the current picture mode back to Auto">Set Color Gamut back to Auto</button>
-    <span id="gamutStatus" class="muted">Uploads switch it to Native.</span></p>
-  <div id="practiceHome"><div id="practice" hidden></div></div>
   <p id="modePick" hidden><label><span id="modeWarn" hidden>⚠ </span>Picture mode on the TV <select id="modeSel"></select></label>
     <button class="q" data-q="q-mode" title="Why pick it?">?</button>
     <span id="modeNeed" hidden><b>Pick the mode the TV is showing.</b></span></p>
   <div class="qbox" id="q-mode" hidden>This TV doesn't tell apps its picture mode, so pick the one it is showing (for example
     Filmmaker or ISF Expert). Reads and backups are labelled with it and uploads write to it: a wrong pick overwrites
     another mode's LUT, with no backup. Nothing uploads until one is picked.</div>
+  <div id="practiceHome"><div id="practice" hidden></div></div>
+  <table id="info" hidden></table>
 </section>
 
-<section id="readSec">
-  <h2>3 · Read 1D LUT</h2>
+<!-- Before the editor: a plain read and download. The editor (always loaded) does all of this, so it stays hidden. -->
+<section id="readSec" hidden>
   <div class="row">
     <button id="read" class="primary" disabled>Read 1D LUT</button>
     <button id="dlCube" disabled>Save .cube</button>
-    <button id="dlJson" disabled title="The TV's exact words, as read: loads back into the editor">Save backup (.json)</button>
+    <button id="dlJson" disabled>Save backup (.json)</button>
   </div>
-  <p id="lutStatus" class="muted">Reads the picture mode on screen.</p>
+  <p id="lutStatus" class="muted"></p>
   <canvas id="plot" width="1600" height="640" hidden></canvas>
   <table id="lutStats" hidden></table>
 </section>
-</div>
 
 <section id="editor" hidden>
-  <h2>4 · Edit &amp; upload</h2>
+  <h2>Edit &amp; upload</h2>
   <p class="muted">Loading the editor…</p>
 </section>
 
@@ -210,9 +213,9 @@ const { decode1DLUT, cube1DText, upload1DBody, calStartBody, calEndBody, calPict
 const $ = id => document.getElementById(id);
 // Writing to the TV is opt-in until it has been tested on hardware: ?write=1 (index.html passes it through).
 const WRITE_ENABLED = new URLSearchParams(location.search).get('write') === '1';
-$('sub').textContent = WRITE_ENABLED ? "Read, edit and upload your LG TV's 1D LUT." : "Read and edit your LG TV's 1D LUT.";
 $('q-about-write').textContent = WRITE_ENABLED ? 'Uploads go to the picture mode on screen.'
   : 'Uploading to a real TV is off on this page (it opens with ?write=1). The Practice TV can always be written.';
+if (!WRITE_ENABLED) $('q-about-write').hidden = false;
 // ? buttons anywhere on the page (the editor's too): open or close the box they name.
 document.addEventListener('click', e => {
   const b = e.target.closest('button.q[data-q]'), box = b && document.getElementById(b.dataset.q);
@@ -307,7 +310,27 @@ function refreshButtons() {
   $('read').disabled = !ws || busy;
   $('gamutAuto').disabled = !ws || busy || !canWrite();
   $('gamutAuto').title = canWrite() ? GAMUT_TITLE : NO_WRITE;
+  renderCal();
 }
+// Calibration mode switch: On = back up, then CAL_START (the session continuous upload writes into); Off = CAL_END.
+function renderCal() {
+  document.body.classList.toggle('calon', cal.open);
+  for (const b of $('calSeg').children) {
+    b.classList.toggle('on', (b.dataset.cal === '1') === cal.open);
+    b.disabled = !ws || !canWrite() || (busy && !cal.open);
+  }
+  $('calSeg').title = !canWrite() ? NO_WRITE : cal.open ? `On for ${modeName(cal.mode)}` : '';
+}
+async function calSwitch(on) {
+  if (on === cal.open) return;
+  if (!on) { await endCalSession('turned off'); setStatus(practice ? 'Practice TV' : 'Connected', 'ok'); return; }
+  const r = await startCalSession({ what: 'Calibration mode', confirm: mode => ask({ title: 'Turn on calibration mode?',
+    text: `For ${modeName(mode)}. The TV shows its calibration banner once; after that, continuous upload writes each change without it. The TV's LUT is backed up first. It turns off after ${Math.round(cal.idleMs / 60000)} min with no activity.`,
+    ok: 'Turn on' }) });
+  if (!r.ok && !r.cancelled) setStatus(`Calibration mode didn't turn on: ${r.aborted || r.error}`, 'bad');
+}
+$('calSeg').onclick = e => { const b = e.target.closest('button[data-cal]'); if (b && !b.disabled) calSwitch(b.dataset.cal === '1'); };
+(listeners.cal = listeners.cal || []).push(() => renderCal());
 const GAMUT_TITLE = 'Calibration mode switches Color Gamut to Native; this sets the current picture mode back to Auto';
 function setConnected(on) {
   $('connect').disabled = $('practiceBtn').disabled = on; $('disconnect').disabled = !on; $('host').disabled = on;
@@ -321,7 +344,7 @@ function setConnected(on) {
   emit('connection', on);
 }
 // Sections 1–3 fold into one slim bar while connected with the editor open.
-function setCompact() { document.body.classList.toggle('compact', !!ws && editorLoaded); }
+function setCompact() { document.body.classList.toggle('compact', !!ws && editorLoaded); document.body.classList.toggle('connected', !!ws); }
 
 // The Practice TV's screen and controls (section 2; editor.js moves them above its chart while a LUT is loaded).
 let unmountPractice = null;
@@ -340,8 +363,8 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=38';
-  s.onerror = () => { ed.innerHTML = '<h2>4 · Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
+  s.src = 'editor.js?v=39';
+  s.onerror = () => { ed.innerHTML = '<h2>Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }
 function setBusy(on) { busy = on; refreshButtons(); emit('busy', on); }
@@ -481,7 +504,7 @@ async function connect(asPractice = false) {
     const newKey = await register(stored);
     if (!practice && newKey && newKey !== stored) { store.set(KEY_PREFIX + host, newKey); log('stored new client key in this browser'); }
     setConnected(true);
-    setStatus(practice ? 'Connected to the Practice TV (simulated, in this page).' : 'Connected and paired.', 'ok');
+    setStatus(practice ? 'Practice TV' : 'Connected', 'ok');
     if (practice) showPractice(true);
     log('registered');
     await endLeftoverSession(host);
@@ -516,6 +539,7 @@ async function endLeftoverSession(host) {
   } catch (e) { log(`CAL_END for a leftover session failed: ${e.message}`); }
 }
 
+let tvModeText = '';
 async function loadInfo() {
   const rows = [];
   try {
@@ -526,7 +550,11 @@ async function loadInfo() {
   try {
     const m = await screenMode();
     rows.push(['Picture mode', m.source === 'tv' ? (m.mode ? `${modeName(m.mode)} · ${m.mode}` : 'not reported') : "this TV doesn't let apps read it: pick it below"]);
-  } catch (e) { rows.push(['Picture mode', `not reported (${e.message})`]); }
+    tvModeText = m.source === 'tv' && m.mode ? modeName(m.mode) : '';
+  } catch (e) { rows.push(['Picture mode', `not reported (${e.message})`]); tvModeText = ''; }
+  const esc1 = v => String(v).replace(/[<&]/g, c => ({ '<': '&lt;', '&': '&amp;' })[c]), get = k => (rows.find(r => r[0] === k) || [])[1];
+  $('tvinfo').innerHTML = (get('Model') ? `<b>${esc1(get('Model'))}</b>` : '')
+    + (get('Firmware') ? `<span class="fw"> · firmware ${esc1(get('Firmware'))}</span>` : '') + (tvModeText ? ` · ${esc1(tvModeText)}` : '');
   $('info').innerHTML = rows.map(([k, v]) => `<tr data-k="${k.toLowerCase().replace(/\W+/g, '-')}"><th class="muted">${k}</th><td>${String(v).replace(/[<&]/g, c => ({ '<': '&lt;', '&': '&amp;' })[c])}</td></tr>`).join('');
 }
 
@@ -607,7 +635,7 @@ async function checkModeOnce(what, sm) {
   const lines = [`${what} goes to one picture mode: the one on screen. Before the first one, check the TV is on the mode you mean to calibrate (Filmmaker Mode or ISF Expert for most people, Game Optimizer for games, an HDR mode only while HDR plays).`];
   let extra = null, valid = null, sel = null;
   if (sm.source === 'chosen') {
-    lines.push("This TV doesn't tell apps its picture mode, so pick the one on screen here (it is the same as the picker in section 2). A wrong pick files the backup under the wrong mode and writes over another mode's LUT.");
+    lines.push("This TV doesn't tell apps its picture mode, so pick the one on screen here (it is the same as the picker at the top). A wrong pick files the backup under the wrong mode and writes over another mode's LUT.");
     extra = document.createElement('label'); extra.className = 'dl-mode';
     sel = $('modeSel').cloneNode(true); sel.removeAttribute('id'); sel.value = $('modeSel').value;
     extra.append('Picture mode on screen', sel);
@@ -692,7 +720,7 @@ async function uploadRows(rows, opts = {}) {
   if (!canWrite()) { res.error = 'writing to a real TV is off (open the page with ?write=1); the Practice TV can always be written'; return res; }
   if (!ws) { res.error = 'not connected'; return res; }
   if (busy) { res.error = 'the TV is busy with another request'; return res; }
-  if (cal.open) { res.error = 'continuous upload is on (calibration session open): stop it first'; return res; }
+  if (cal.open) { res.error = 'calibration mode is on: continuous upload writes straight away, or turn calibration mode off first'; return res; }
   let body;
   try { body = upload1DBody(rows); } catch (e) { res.error = `table not valid: ${e.message}`; return res; }
   res.data = body.data;
@@ -706,7 +734,7 @@ async function uploadRows(rows, opts = {}) {
       const sm = await checkModeOnce('An upload', await screenMode().catch(at('picture mode read')));
       if (!sm) { res.cancelled = true; return res; }
       const { mode: settingsMode, source: modeSource } = sm;
-      if (!settingsMode) throw new Error("this TV doesn't let apps read the picture mode: pick the one on screen in section 2");
+      if (!settingsMode) throw new Error("this TV doesn't let apps read the picture mode: pick the one on screen at the top");
       res.mode = settingsMode;
       const picMode = calPictureMode(settingsMode);
       if (!picMode) throw new Error(`picture mode "${modeName(settingsMode)}" can't be calibrated; switch the TV to Filmmaker Mode, ISF Expert, Cinema or Game Optimizer`);
@@ -849,10 +877,10 @@ async function startCalSession(opts = {}) {
   setBusy(true);
   let calSent = false;
   try {
-    const sm = await checkModeOnce('Continuous upload', await screenMode());
+    const sm = await checkModeOnce(opts.what || 'Continuous upload', await screenMode());
     if (!sm) { res.cancelled = true; return res; }
     const { mode, source } = sm;
-    if (!mode) throw new Error("this TV doesn't let apps read the picture mode: pick the one on screen in section 2");
+    if (!mode) throw new Error("this TV doesn't let apps read the picture mode: pick the one on screen at the top");
     const picMode = calPictureMode(mode);
     if (!picMode) throw new Error(`picture mode "${modeName(mode)}" can't be calibrated`);
     res.mode = mode;

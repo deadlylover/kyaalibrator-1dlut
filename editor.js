@@ -26,7 +26,7 @@
 const L = globalThis.LGLUT, E = L && L.edit, W = L && L.wb, App = globalThis.LGApp, host = document.getElementById('editor');
 if (!host) return;
 if (!E || !W || !L.History || !App) {
-  host.innerHTML = '<h2>4 · Edit &amp; upload</h2><p class="bad">The editor needs a newer lut.js and app.html. Reload the page.</p>';
+  host.innerHTML = '<h2>Edit &amp; upload</h2><p class="bad">The editor needs a newer lut.js and app.html. Reload the page.</p>';
   return;
 }
 
@@ -581,7 +581,7 @@ function build() {
   document.head.appendChild(style);
   host.innerHTML = `
 <div class="ed-head">
-  <h2>4 · Edit &amp; upload</h2>
+  <h2>Edit &amp; upload</h2>
   <details class="menu" id="ed-sessmenu"><summary id="ed-saved" title="Your session: every edit, save state and upload, saved in this browser as you go. Export, import or start over here"><span class="si">${ICON.session}</span><span class="sl"><b>Session</b><span class="ss" id="ed-sessstat">not saved yet</span></span><span class="caret">▾</span></summary><div class="menu-body rich">
     <div class="hd">Your work in this browser</div>
     <p class="d">Every state, save state, upload and lock is saved here as you go, and comes back after a reload.</p>
@@ -1856,7 +1856,7 @@ function loadRecord(rec, what) {
   load(w, `${what} · ${L.pictureModeName(rec.pictureMode) || 'active mode'} · ${when(rec.at)}`, { mode: rec.pictureMode || null, at: rec.at });
 }
 async function readTVNow() {
-  if (!App.connected) { note('Connect to the TV first (section 1).', 'bad'); return null; }
+  if (!App.connected) { note('Connect to the TV first (at the top).', 'bad'); return null; }
   if (App.busy) { note('The TV is busy; try again in a moment.'); return null; }
   note('Reading the TV…');
   const rec = await App.read();
@@ -1973,7 +1973,7 @@ function originText(node) {
 }
 function confirmText(node, mode, chosen) {
   const lines = [`Upload "${node.name || node.label}" to the ${mode} 1D LUT?`, ''];
-  if (chosen) lines.push(`⚠ This TV doesn't report its picture mode; ${mode} is the one picked in section 2. Check the TV is showing ${mode}: otherwise another mode's LUT is overwritten, with no backup.`, '');
+  if (chosen) lines.push(`⚠ This TV doesn't report its picture mode; ${mode} is the one picked at the top. Check the TV is showing ${mode}: otherwise another mode's LUT is overwritten, with no backup.`, '');
   if (S.tv) {
     const d = E.diffSummary(S.tv.words, node.words);
     lines.push(d.rows ? `It differs from what the editor last saw on the TV in ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)}${peakText(d)}).` : 'It is the same as what the editor last saw on the TV.');
@@ -1989,7 +1989,7 @@ function confirmText(node, mode, chosen) {
 async function uploadNode(id, { live = false, flip = false } = {}) {
   const node = S.hist.get(id);
   if (!node) return false;
-  if (!App.connected) { note('Connect to the TV first (section 1).', 'bad'); return false; }
+  if (!App.connected) { note('Connect to the TV first (at the top).', 'bad'); return false; }
   if (!App.canWrite) { note(App.NO_WRITE, 'bad'); return false; }
   if (App.busy) { note('The TV is busy; try again in a moment.'); return false; }
   const words = node.words.slice(), rows = E.rowsFromWords(words), data = E.wordsToBase64(words);
@@ -2094,11 +2094,17 @@ async function liveWrite(id) {
 async function toggleLive() {
   if (S.live.on) { pauseLive(null); return; }
   if (!S.hist.size) return;
-  if (!App.connected) { note('Connect to the TV first (section 1).', 'bad'); return; }
+  if (!App.connected) { note('Connect to the TV first (at the top).', 'bad'); return; }
   if (!App.canWrite) { note(App.NO_WRITE, 'bad'); return; }
   if (App.busy) { note('The TV is busy; try again in a moment.'); return; }
-  const expect = S.tv ? S.tv.words : null;
   App.setCalIdle(S.prefs.calIdle * 60000);
+  // Calibration mode already on (the switch at the top): write into that session. Stopping leaves it on.
+  if (App.cal.open) {
+    Object.assign(S.live, { on: true, used: true, mode: App.cal.mode, ownsCal: false, beforeOk: false }); S.flip = null; S.before = null;
+    note(`Continuous upload: every change is written to ${L.pictureModeName(App.cal.mode)} as you make it.`, 'ok');
+    scheduleLive(30); renderSoon(); return;
+  }
+  const expect = S.tv ? S.tv.words : null;
   const res = await App.startCalSession({
     confirm: (mode, source) => {
       const lines = [App.practice ? `Continuous upload to the Practice TV (${L.pictureModeName(mode)})?` : `Start continuous upload on ${L.pictureModeName(mode)}?`, '',
@@ -2106,7 +2112,7 @@ async function toggleLive() {
         'Continuous upload keeps the TV in calibration mode and writes every change as you make it. The TV shows its "calibration start" banner once; after that each change lands in a fraction of a second with no banner.',
         ...(App.practice ? [''] : [`The TV stays in calibration mode until you press Stop continuous upload, or after ${S.prefs.calIdle} min with no activity. If the page closes or crashes, the next connect ends it.`, '']),
         `Don't change the picture mode while it is on: the TV would keep writing to ${L.pictureModeName(mode)} while showing another mode. Every write is checked first, and it stops if the screen changed.`, ''];
-      if (source === 'chosen') lines.push(`⚠ This TV doesn't report its picture mode; ${mode} is the one picked in section 2. Check the TV is showing it.`, '');
+      if (source === 'chosen') lines.push(`⚠ This TV doesn't report its picture mode; ${mode} is the one picked at the top. Check the TV is showing it.`, '');
       if (S.tv) {
         const d = E.diffSummary(S.tv.words, cur());
         lines.push(d.rows ? `The current state differs from the TV in ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)}${peakText(d)}): it is written right away.` : 'The current state matches the TV.');
@@ -2137,7 +2143,7 @@ async function toggleLive() {
   }
   if (res.cancelled) { note('Continuous upload stays off.'); renderSoon(); return; }
   if (!res.ok) { note(`Continuous upload didn't start: ${res.aborted || res.error}`, 'bad'); renderSoon(); return; }
-  S.live.on = true; S.live.used = true; S.live.mode = res.mode; S.live.beforeOk = false; S.flip = null; S.before = null;
+  S.live.on = true; S.live.used = true; S.live.mode = res.mode; S.live.ownsCal = true; S.live.beforeOk = false; S.flip = null; S.before = null;
   note(App.practice ? `Continuous upload to the Practice TV (${L.pictureModeName(res.mode)}): every change shows on the simulated screen as you make it. No real TV is involved.`
     : `Continuous upload: calibration mode is on for ${L.pictureModeName(res.mode)}; every change is written as you make it. Stop it when you're done.`, 'ok');
   scheduleLive(30); renderSoon();
@@ -2145,8 +2151,9 @@ async function toggleLive() {
 function pauseLive(reason) {
   if (!S.live.on) return;
   S.live.on = false; clearTimeout(S.live.timer);
-  note(reason ? `Continuous upload stopped: ${reason}.` : 'Continuous upload stopped (CAL_END sent).', reason ? 'bad' : '');
-  if (App.cal.open) App.endCalSession(reason || 'Stop pressed');
+  const ends = S.live.ownsCal !== false;   // a session the switch at the top opened stays on
+  note(reason ? `Continuous upload stopped: ${reason}.` : ends ? 'Continuous upload stopped (CAL_END sent).' : 'Continuous upload stopped. Calibration mode is still on.', reason ? 'bad' : '');
+  if (App.cal.open && (ends || reason)) App.endCalSession(reason || 'Stop pressed');
   renderSoon();
 }
 async function flipAB() {
@@ -3046,7 +3053,7 @@ function backupLabel(b, hosts) {
 function renderStart() {
   if (!S.ready) { $('ed-start').innerHTML = '<span class="muted">Loading the saved session…</span>'; return; }
   const backups = storedBackups(), rec = App.lastRead, hosts = new Set(backups.map(b => b.rec.host)).size;
-  let html = `<button class="primary" data-start="read" ${App.connected && !App.busy ? '' : 'disabled title="Connect first (section 1)"'}>Read the TV</button>`
+  let html = `<button class="primary" data-start="read" ${App.connected && !App.busy ? '' : 'disabled title="Connect first (at the top)"'}>Read the TV</button>`
     + (rec ? `<button data-start="last">Use last TV read (${esc(L.pictureModeName(rec.pictureMode) || 'active')} · ${esc(when(rec.at))})</button>` : '')
     + '<button data-start="file">Open a file (.cube / .json)…</button>';
   for (const b of [...backups.filter(x => !x.first), ...backups.filter(x => x.first)].slice(0, 8)) {
