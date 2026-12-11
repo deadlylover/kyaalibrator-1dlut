@@ -1667,7 +1667,7 @@ async function readTVNow() {
   if (App.busy) { note('The TV is busy; try again in a moment.'); return null; }
   note('Reading the TV…');
   const rec = await App.read();
-  if (!rec) note('Could not read the TV (see the log).', 'bad');
+  if (!rec) note(App.readCancelled ? 'Read cancelled: nothing was read.' : 'Could not read the TV (see the log).', App.readCancelled ? '' : 'bad');
   return rec;
 }
 async function loadFromTV(fresh) {

@@ -93,6 +93,8 @@
   dialog#dlg .dl-body p { margin: 0 0 8px; }
   dialog#dlg .dl-body p.warn { color: var(--try); }
   dialog#dlg .dl-body p.note { color: var(--muted); font-size: 13px; }
+  dialog#dlg .dl-mode { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 8px; padding: 8px 10px; border: 2px solid var(--try); border-radius: 8px; font-weight: 600; }
+  dialog#dlg .dl-mode select { flex: 1 1 220px; border: 2px solid var(--try); }
   dialog#dlg input[type=text] { width: 100%; box-sizing: border-box; margin: 4px 0 8px; }
   dialog#dlg .dl-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
   dialog#dlg button.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
@@ -238,7 +240,7 @@ $('host').addEventListener('focus', e => { const el = e.target; setTimeout(() =>
 //   text: lines separated by blank lines become paragraphs; a paragraph starting with ⚠ is a warning.
 //   input: a string → a text field with that default, resolves the text (or null on cancel); otherwise true / false.
 let dlgChain = Promise.resolve();
-function ask({ title = '', text = '', ok = 'OK', cancel = 'Cancel', input = null, danger = false } = {}) {
+function ask({ title = '', text = '', ok = 'OK', cancel = 'Cancel', input = null, danger = false, extra = null, valid = null } = {}) {
   const run = () => new Promise(resolve => {
     const d = $('dlg'), inp = $('dlgInput');
     $('dlgTitle').textContent = title; $('dlgTitle').hidden = !title;
@@ -251,11 +253,14 @@ function ask({ title = '', text = '', ok = 'OK', cancel = 'Cancel', input = null
       if (/^⚠/.test(para.trim())) p.className = 'warn';
       $('dlgBody').appendChild(p);
     }
+    if (extra) $('dlgBody').appendChild(extra);
+    const check = () => { $('dlgOk').disabled = !!valid && !valid(); };
+    $('dlgBody').oninput = $('dlgBody').onchange = check; check();
     $('dlgOk').textContent = ok; $('dlgOk').className = danger ? 'danger' : 'primary';
     $('dlgCancel').textContent = cancel; $('dlgCancel').hidden = cancel === null;
     inp.hidden = input === null; inp.value = input ?? '';
     d.returnValue = '';
-    d.onclose = () => { d.onclose = null; const yes = d.returnValue === 'ok'; resolve(input === null ? yes : yes ? inp.value : null); };
+    d.onclose = () => { d.onclose = null; $('dlgOk').disabled = false; const yes = d.returnValue === 'ok'; resolve(input === null ? yes : yes ? inp.value : null); };
     d.showModal();
     if (input !== null) { inp.focus(); inp.select(); } else $('dlgOk').focus();
   });
@@ -309,7 +314,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=32';
+  s.src = 'editor.js?v=33';
   s.onerror = () => { ed.innerHTML = '<h2>4 · Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }
@@ -456,7 +461,7 @@ async function connect(asPractice = false) {
     await endLeftoverSession(host);
     await endLeftoverPattern(host);
     await loadInfo();
-    if (practice) await read1D();   // straight to the editor: nothing to pair or protect on the Practice TV
+    if (practice) await read1D({ noCheck: true });   // the first upload asks about the mode   // straight to the editor: nothing to pair or protect on the Practice TV
   } catch (err) {
     if (ws) { ws.close(); ws = null; }
     setConnected(false);
@@ -508,8 +513,17 @@ function showRead(rec, what) {
 }
 
 // The Read button (and the editor's Read TV): resolves the record, or null if it couldn't read.
-async function read1D() {
+let readCancelled = false;
+async function read1D({ noCheck = false } = {}) {
   if (!ws || busy) { log(busy ? 'read skipped: the TV is busy' : 'read skipped: not connected'); return null; }
+  if (!noCheck) {
+    setBusy(true);
+    let sm = null;
+    try { sm = await screenMode(); } catch {}
+    setBusy(false);
+    if (sm && !(await checkModeOnce('A read', sm))) { readCancelled = true; log('read cancelled at the picture-mode check'); return null; }
+  }
+  readCancelled = false;
   setBusy(true);
   $('lutStatus').className = 'muted'; $('lutStatus').textContent = 'Reading…';
   let rec = null;
@@ -556,6 +570,29 @@ function markModePick() {
   const need = !chosenMode();
   $('modePick').classList.toggle('need', need);
   $('modeWarn').hidden = $('modeNeed').hidden = !need;
+}
+// The first read, upload or continuous upload per TV in this page asks whether the TV is on the picture mode meant:
+// everything is filed under, and written to, that mode. When the TV doesn't report it, the dialog has the same picker as
+// section 2 (kept in step both ways). → the { mode, source } to go on with, or null if cancelled.
+const modeChecked = new Set();
+async function checkModeOnce(what, sm) {
+  const key = $('host').value.trim() + (practice ? '|practice' : '');
+  if (modeChecked.has(key)) return sm;
+  const lines = [`${what} goes to one picture mode: the one on screen. Before the first one, check the TV is on the mode you mean to calibrate (Filmmaker Mode or ISF Expert for most people, Game Optimizer for games, an HDR mode only while HDR plays).`];
+  let extra = null, valid = null, sel = null;
+  if (sm.source === 'chosen') {
+    lines.push("This TV doesn't tell apps its picture mode, so pick the one on screen here (it is the same as the picker in section 2). A wrong pick files the backup under the wrong mode and writes over another mode's LUT.");
+    extra = document.createElement('label'); extra.className = 'dl-mode';
+    sel = $('modeSel').cloneNode(true); sel.removeAttribute('id'); sel.value = $('modeSel').value;
+    extra.append('Picture mode on screen', sel);
+    valid = () => !!sel.value;
+  } else if (sm.mode) {
+    lines.push(`The TV says it is on ${modeName(sm.mode)} (${sm.mode}).${calPictureMode(sm.mode) ? '' : " That mode can't be calibrated: switch the TV to one of the modes above first."}`);
+  }
+  if (!(await ask({ title: 'Is the TV on the right picture mode?', text: lines.join('\n\n'), ok: sel ? 'This is the mode on screen' : "Yes, that's the mode", extra, valid }))) return null;
+  if (sel && sel.value !== $('modeSel').value) { $('modeSel').value = sel.value; $('modeSel').onchange(); }
+  modeChecked.add(key);
+  return sel ? { mode: chosenMode(), source: 'chosen' } : sm;
 }
 async function screenMode() {
   try { return { mode: await currentPictureMode(), source: 'tv' }; }
@@ -640,7 +677,9 @@ async function uploadRows(rows, opts = {}) {
     const at = step => e => { throw new Error(`${step}: ${e.message}`); };   // name the step a TV error came from
     try {
       // 1. Which memory: only the mode on screen, so the backup (GET reads the active mode) is of the same memory.
-      const { mode: settingsMode, source: modeSource } = await screenMode().catch(at('picture mode read'));
+      const sm = await checkModeOnce('An upload', await screenMode().catch(at('picture mode read')));
+      if (!sm) { res.cancelled = true; return res; }
+      const { mode: settingsMode, source: modeSource } = sm;
       if (!settingsMode) throw new Error("this TV doesn't let apps read the picture mode: pick the one on screen in section 2");
       res.mode = settingsMode;
       const picMode = calPictureMode(settingsMode);
@@ -784,7 +823,9 @@ async function startCalSession(opts = {}) {
   setBusy(true);
   let calSent = false;
   try {
-    const { mode, source } = await screenMode();
+    const sm = await checkModeOnce('Continuous upload', await screenMode());
+    if (!sm) { res.cancelled = true; return res; }
+    const { mode, source } = sm;
     if (!mode) throw new Error("this TV doesn't let apps read the picture mode: pick the one on screen in section 2");
     const picMode = calPictureMode(mode);
     if (!picMode) throw new Error(`picture mode "${modeName(mode)}" can't be calibrated`);
@@ -1288,7 +1329,7 @@ $('forget').onclick = () => {
   store.remove(KEY_PREFIX + host);
   log(`forgot pairing key for ${host || '(no host)'}`);
 };
-$('read').onclick = read1D;
+$('read').onclick = () => read1D();
 $('gamutAuto').onclick = async () => {
   setBusy(true); $('gamutStatus').className = 'muted'; $('gamutStatus').textContent = 'Setting Color Gamut to Auto…';
   let r;
@@ -1315,7 +1356,7 @@ window.LGApp = {
   get lastRead() { return lastRead; },
   get lastBackup() { return lastBackup; },
   host: () => $('host').value.trim(),
-  read: read1D, currentPictureMode, uploadRows, sendCalEnd, setColorGamutAuto,
+  read: () => read1D(), get readCancelled() { return readCancelled; }, currentPictureMode, uploadRows, sendCalEnd, setColorGamutAuto,
   // Live calibration session; events: cal ({ open, mode, startedAt, idleMs, endsIn, warnMs, reason? }).
   get cal() { return calInfo(); },
   startCalSession, calWrite, endCalSession, touchCal, setCalIdle,
