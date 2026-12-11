@@ -672,7 +672,7 @@ function build() {
           <p class="d">8-bit is what most test patterns and video use; 10-bit is every code the TV can receive.</p>
           <div class="hd">Pattern strip</div>
           <div class="line small">Brighten <select id="ed-patboost">${[1, 4, 16, 64].map(b => `<option value="${b}">${b === 1 ? 'off (1×)' : `${b}×`}</option>`).join('')}</select></div>
-          <p class="d">The bars under the pattern controls, as your table drives them. Brighten (light × this) if near-black steps don't show on this screen; the TV is unchanged.</p>
+          <p class="d">The bars under the pattern controls (and the Practice TV's screen), as your table drives them. Brighten (light × this) if near-black steps don't show on this screen; the TV is unchanged.</p>
           <div class="hd">Input signal</div>
           <div class="line"><select id="ed-map"></select></div>
           <div class="line small" id="ed-custom" hidden>black code <input id="ed-cblack" type="number" min="0" max="1022"> white code <input id="ed-cwhite" type="number" min="1" max="1023"> → row <input id="ed-crow" type="number" min="1" max="1023"></div>

@@ -72,7 +72,7 @@
   .patbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 8px; }
   .patfoot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: -2px 0 8px; }
   #pat-view { display: block; width: 100%; height: 90px; border-radius: 4px; margin-bottom: 8px; }
-  #practice { margin-top: 10px; } #practice .pr-ctl { margin: 6px 0; } #practice canvas { height: 210px; }
+  #practice { margin-top: 10px; } #pr-itpg .warn { color: var(--try); font-weight: 600; } #practice .pr-ctl { margin: 6px 0; } #practice canvas { height: 210px; }
   /* The TV card: one row. Not connected: IP, Connect, or the Practice TV. Connected: what the TV is, calibration mode,
      Color Gamut, Disconnect. */
   h1 { display: flex; align-items: center; gap: 8px; }
@@ -209,7 +209,7 @@ once, then each change lands without a banner. It also switches Color Gamut to N
 </script>
 <script src="lut.js?v=21"></script>
 <script src="practice-c4.js?v=1"></script>
-<script src="practice.js?v=12"></script>
+<script src="practice.js?v=13"></script>
 <script>
 if (!globalThis.LGLUT) throw new Error('lut.js did not load (stale cache?) — reload the page');
 const { decode1DLUT, cube1DText, upload1DBody, calStartBody, calEndBody, calPictureMode } = globalThis.LGLUT;
@@ -367,7 +367,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=43';
+  s.src = 'editor.js?v=44';
   s.onerror = () => { ed.innerHTML = '<h2>Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }
@@ -1193,7 +1193,12 @@ const PAT_MARK_PREF = 'lgweblut.itpgMarkPick', PAT_BOOST_PREF = 'lgweblut.patBoo
 // Brightening for the strip (⚙ Chart in the editor): 1× by default, as the screen shows it.
 const PAT_BOOSTS = [1, 4, 16, 64];
 const patBoost = () => (PAT_BOOSTS.includes(+store.get(PAT_BOOST_PREF)) ? +store.get(PAT_BOOST_PREF) : 1);
-function setPatBoost(b) { if (PAT_BOOSTS.includes(+b)) { store.set(PAT_BOOST_PREF, String(+b)); drawPatView(); } }
+function setPatBoost(b) {   // one Brighten for the strip and the Practice TV's screen
+  if (!PAT_BOOSTS.includes(+b)) return;
+  store.set(PAT_BOOST_PREF, String(+b)); drawPatView();
+  const e = document.getElementById('ed-patboost'); if (e) e.value = String(+b);
+  if (globalThis.LGPractice && LGPractice.redraw) LGPractice.redraw();
+}
 const patUI = { el: null, kind: 'off', pick: null, asked: false, words: null, onPick: null, mark: store.get(PAT_MARK_PREF) === '1', guide: null };
 function patDescribe(p) {
   if (!p) return 'off';
@@ -1260,6 +1265,7 @@ function mountPattern(el) {
   mk.checked = patUI.mark;
   mk.onchange = () => { patUI.mark = mk.checked; store.set(PAT_MARK_PREF, mk.checked ? '1' : '0'); pat.lastActivity = Date.now(); if (patUI.kind === 'ladder') patRefresh(); };
   const cv = el.querySelector('#pat-view');
+  if (globalThis.ResizeObserver) new ResizeObserver(() => drawPatView()).observe(cv);
   cv.onclick = e => { const c = patViewCode(e); if (c !== null && patUI.onPick) patUI.onPick(c); };
   cv.onmousemove = e => {
     const c = patViewCode(e), T = LGLUT.itpg;
@@ -1319,7 +1325,11 @@ function drawPatView() {
   const onTV = pat.shown || pat.want, p = onTV ? (practice || !ws || !canWrite() ? null : onTV) : patGuide();
   cv.hidden = !p || !patUI.words;
   if (cv.hidden) return;
-  const T = LGLUT.itpg, g = cv.getContext('2d'), W = cv.width, H = cv.height, lab = 30, X = x => x / T.LIMITS.PANEL_W * W;
+  // Kept at the box's device pixels (a fixed 1600 × 150 squeezed into the box squashed the labels); U = pixels per CSS px.
+  const d = devicePixelRatio || 1, cw = Math.round(cv.clientWidth * d), ch = Math.round(cv.clientHeight * d);
+  if (cw > 0 && ch > 0 && (cv.width !== cw || cv.height !== ch)) { cv.width = cw; cv.height = ch; }
+  const U = cv.clientHeight ? cv.height / cv.clientHeight : 2, font = bold => `${bold ? 'bold ' : ''}${Math.round(15 * U)}px -apple-system, sans-serif`;
+  const T = LGLUT.itpg, g = cv.getContext('2d'), W = cv.width, H = cv.height, lab = Math.round(26 * U), X = x => x / T.LIMITS.PANEL_W * W;
   const words = patUI.words, N = LGLUT.LUT_SIZE;
   const bars = patViewBars(p).map(b => {
     const row = T.map.rowOfCode(b.c);
@@ -1329,17 +1339,20 @@ function drawPatView() {
   const boost = patBoost(), shade = v => Math.round(255 * Math.min(1, (((v / 32767) ** 2.4) * boost) ** (1 / 2.4)));
   g.clearRect(0, 0, W, H);
   g.fillStyle = '#000'; g.fillRect(0, 0, W, H - lab);
-  g.font = '20px -apple-system, sans-serif'; g.textAlign = 'center';
-  for (const b of bars) {
-    const x0 = X(b.x0), x1 = X(b.x1);
-    g.fillStyle = `rgb(${b.v.map(shade).join(',')})`; g.fillRect(x0, 0, x1 - x0, H - lab);
-    if (x1 - x0 < 14 && !b.pick) continue;   // ramp stripes: label only some
+  g.textAlign = 'center';
+  for (const b of bars) { const x0 = X(b.x0), x1 = X(b.x1); g.fillStyle = `rgb(${b.v.map(shade).join(',')})`; g.fillRect(x0, 0, x1 - x0, H - lab); }
+  // Labels: the picked one first, then left to right, skipping any that would touch one already drawn.
+  const boxes = [];
+  for (const b of [...bars].sort((a, c) => (c.pick - a.pick) || (a.x0 - c.x0))) {
     const name = b.c === T.LIMITS.BLACK ? 'black' : b.c % 4 ? String(b.c) : String(b.c / 4);
-    g.fillStyle = b.pick ? '#4ea1ff' : 'rgba(140,140,140,1)'; g.font = `${b.pick ? 'bold ' : ''}20px -apple-system, sans-serif`;
-    g.fillText(name, (x0 + x1) / 2, H - 8);
+    g.font = font(b.pick);
+    const w = g.measureText(name).width, x = Math.min(Math.max((X(b.x0) + X(b.x1)) / 2, w / 2), W - w / 2), l = x - w / 2, r = x + w / 2;
+    if (boxes.some(([p, q]) => l < q + 6 * U && r > p - 6 * U)) continue;
+    boxes.push([l, r]);
+    g.fillStyle = b.pick ? '#4ea1ff' : '#aaa'; g.fillText(name, x, H - 7 * U);
   }
   const pk = bars.find(b => b.pick);
-  if (pk) { const w = Math.min(X(pk.x1) - X(pk.x0), 48); g.fillStyle = '#4ea1ff'; g.fillRect((X(pk.x0) + X(pk.x1) - w) / 2, H - lab + 1, w, 4); }
+  if (pk) { const w = Math.min(X(pk.x1) - X(pk.x0), 28 * U); g.fillStyle = '#4ea1ff'; g.fillRect((X(pk.x0) + X(pk.x1) - w) / 2, H - lab + U, w, 3 * U); }
   cv.title = onTV ? '' : 'The picked level and its neighbours through your table, as Bars would show them. Only on this page';
 }
 function followPattern(pick, { words = null, onPick = null } = {}) {
