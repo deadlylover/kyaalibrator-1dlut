@@ -2829,7 +2829,8 @@ function renderGuideFind() {
 function syncPattern() {
   if (!App.pattern) return;
   const s = S.hist.size ? markSel() : null, pick = s ? { row: s.code ? s.code.x : Math.round((s.lo + s.hi) / 2), bits: S.prefs.bits } : null;
-  App.pattern.follow(pick);
+  App.pattern.follow(pick, { words: S.hist.size ? cur() : null,
+    onPick: code => { const b = S.prefs.bits; pickLevel(b === 8 && code % 4 === 0 ? code / 4 : b === 8 ? Math.round(code / 4) : code, b); note(`Picked code ${code} from the pattern`); } });
 }
 function render() {
   renderTop();

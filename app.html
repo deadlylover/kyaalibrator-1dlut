@@ -53,6 +53,7 @@
   button.try-btn { background: var(--try); border-color: var(--try); color: #fff; font-weight: 600; font-size: 15px; padding: 7px 16px; border-radius: 8px; }
   button.try-btn:hover:not(:disabled) { filter: brightness(1.08); }
   .patbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 8px; }
+  #pat-view { display: block; width: 100%; height: 90px; border-radius: 4px; margin-bottom: 8px; }
   #practice { margin-top: 10px; } #practice .pr-ctl { margin: 6px 0; } #practice canvas { height: 210px; }
   /* Connected with the editor open: sections 1–3 fold into one slim bar (the editor has Read, Export and backups). */
   body.compact { margin-top: 10px; }
@@ -296,7 +297,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=27';
+  s.src = 'editor.js?v=28';
   s.onerror = () => { ed.innerHTML = '<h2>4 · Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }
@@ -1003,7 +1004,7 @@ const PAT_KINDS = [
   { id: 'ladder', name: 'Ladder', title: 'The picked level and its neighbours as nine full-height grey bars covering the screen. The picked one is wider' },
   { id: 'ramp', name: 'Ramp', title: 'Steps from black up, one level each, holding the picked level' },
 ];
-const patUI = { el: null, kind: 'off', pick: null, asked: false };
+const patUI = { el: null, kind: 'off', pick: null, asked: false, words: null, onPick: null };
 function patDescribe(p) {
   if (!p) return 'off';
   const c = p.codes[p.pick] ?? p.codes[0];
@@ -1045,14 +1046,72 @@ function mountPattern(el) {
   patUI.el = el;
   el.innerHTML = `<div class="patbar"><b title="LG's internal test pattern generator (iTPG): the TV draws the pattern itself, no pattern source needed">Pattern on the TV</b>
     <span class="seg" id="pat-kinds">${PAT_KINDS.map(k => `<button class="small" data-pat="${k.id}" title="${k.title}">${k.name}</button>`).join('')}</span>
-    <span id="pat-info" class="small muted"></span></div>`;
+    <span id="pat-info" class="small muted"></span></div>
+    <canvas id="pat-view" width="1600" height="150" hidden></canvas>`;
   el.querySelector('#pat-kinds').onclick = e => { const b = e.target.closest('button[data-pat]'); if (b) patChoose(b.dataset.pat); };
+  const cv = el.querySelector('#pat-view');
+  cv.onclick = e => { const c = patViewCode(e); if (c !== null && patUI.onPick) patUI.onPick(c); };
+  cv.onmousemove = e => {
+    const c = patViewCode(e), T = LGLUT.itpg;
+    cv.title = c === null ? '' : `code ${c}${c % 4 ? '' : ` (8-bit ${c / 4})`}${c === T.LIMITS.BLACK ? ', black' : ''} → row ${T.map.rowOfCode(c)}${patUI.onPick ? ': click to pick it' : ''}`;
+    cv.style.cursor = c !== null && patUI.onPick ? 'pointer' : '';
+  };
   renderPattern();
 }
-function followPattern(pick) {
+// What the TV is drawing, on the page (real TV only: the Practice TV shows its own screen). Every pattern here spans
+// the panel's full height, so one strip across shows it: x as on the panel, each bar shaded by the editor's current
+// table at the row its code reads (stretched from the darkest to the brightest bar shown, so steps are visible on a
+// normal monitor), black labelled, the picked bar outlined.
+function patViewBars(p) {
+  const T = LGLUT.itpg, W = T.LIMITS.PANEL_W, bars = [];
+  if (p.kind === 'ramp') p.codes.forEach((c, i) => bars.push({ x0: i * p.stride, x1: i === p.codes.length - 1 ? W : Math.min(W, (i + 1) * p.stride), c, pick: i === p.pick }));
+  else {
+    const wins = p.bodies.filter(b => b.command === T.COMMANDS.window);
+    (wins.length === 1 ? wins : wins.filter(b => b.winId > 0)).forEach(b => bars.push({ x0: b.startX, x1: b.startX + b.width, c: b.fillG, pick: b.fillG === p.codes[p.pick] }));
+  }
+  return bars;
+}
+function patViewCode(e) {
+  const p = pat.shown || pat.want, cv = e.currentTarget;
+  if (!p) return null;
+  const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * LGLUT.itpg.LIMITS.PANEL_W;
+  const b = patViewBars(p).find(b => x >= b.x0 && x < b.x1);
+  return b ? b.c : null;
+}
+function drawPatView() {
+  const cv = patUI.el && patUI.el.querySelector('#pat-view');
+  if (!cv) return;
+  const p = pat.shown || pat.want;
+  cv.hidden = practice || !p || !ws || !canWrite();
+  if (cv.hidden) return;
+  const T = LGLUT.itpg, g = cv.getContext('2d'), W = cv.width, H = cv.height, lab = 30, X = x => x / T.LIMITS.PANEL_W * W;
+  const words = patUI.words, N = LGLUT.LUT_SIZE;
+  const bars = patViewBars(p).map(b => {
+    const row = T.map.rowOfCode(b.c);
+    return { ...b, row, v: words ? [0, 1, 2].map(ch => words[ch * N + row]) : [b.c, b.c, b.c] };
+  });
+  const all = bars.flatMap(b => b.v), lo = Math.min(...all), hi = Math.max(...all), span = hi - lo || 1;
+  const shade = v => Math.round(255 * (bars.length > 1 ? 0.06 + 0.84 * (v - lo) / span : 0.5));
+  g.clearRect(0, 0, W, H);
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H - lab);
+  g.font = '20px -apple-system, sans-serif'; g.textAlign = 'center';
+  for (const b of bars) {
+    const x0 = X(b.x0), x1 = X(b.x1);
+    g.fillStyle = `rgb(${b.v.map(shade).join(',')})`; g.fillRect(x0, 0, x1 - x0, H - lab);
+    if (x1 - x0 < 14 && !b.pick) continue;   // ramp stripes: label only some
+    const name = b.c === T.LIMITS.BLACK ? 'black' : b.c % 4 ? String(b.c) : String(b.c / 4);
+    g.fillStyle = b.pick ? '#4ea1ff' : 'rgba(140,140,140,1)'; g.font = `${b.pick ? 'bold ' : ''}20px -apple-system, sans-serif`;
+    g.fillText(name, (x0 + x1) / 2, H - 8);
+  }
+  const pk = bars.find(b => b.pick);
+  if (pk) { g.strokeStyle = '#4ea1ff'; g.lineWidth = 4; g.strokeRect(X(pk.x0) + 2, 2, X(pk.x1) - X(pk.x0) - 4, H - lab - 4); }
+}
+function followPattern(pick, { words = null, onPick = null } = {}) {
+  patUI.words = words; patUI.onPick = onPick;
   const same = pick && patUI.pick && pick.row === patUI.pick.row && pick.bits === patUI.pick.bits;
   patUI.pick = pick ? { row: pick.row, bits: pick.bits } : null;
   if (!same) { pat.lastActivity = Date.now(); if (patUI.kind !== 'off') patRefresh(); else renderPattern(); }
+  else drawPatView();   // the table may have changed
 }
 function renderPattern() {
   const el = patUI.el;
@@ -1075,6 +1134,7 @@ function renderPattern() {
   else if (pat.idleOff) t += ` · went off after ${pat.idleOff} min with no activity`;
   if (patUI.kind !== 'off' && !pat.error) t += practice ? ' · the code → row is assumed, as on a real TV' : ' · checked on one LG C4 only';
   info.className = cls; info.textContent = t;
+  drawPatView();
 }
 
 function drawPlot(rows) {
