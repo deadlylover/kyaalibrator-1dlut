@@ -12,9 +12,9 @@
 <meta name="theme-color" content="#111111" media="(prefers-color-scheme: dark)">
 <title>Reference screen for your TV</title>
 <!--
-  A second screen (phone, tablet) showing the grey levels a BT.1886 TV should show, to eyeball a TV against it.
+  A second screen (phone, tablet) showing the grey levels a TV should show (sRGB by default, BT.1886 to pick), to eyeball a TV against it.
   The levels and the dithered drawing are LGLUT.ref in lut.js (shared with the editor's Compare view): a code is a
-  10-bit video level (64 black, 940 white), light = level^2.4 as a share of this screen's white, drawn on an sRGB
+  10-bit video level (64 black, 940 white), light = the target curve of the level as a share of this screen's white, drawn on an sRGB
   canvas and mixed pixel by pixel between neighbouring 8-bit codes so near black averages to the exact light.
 -->
 <style>
@@ -117,12 +117,16 @@
     <div class="row small">
       <label>The TV should follow
         <select id="gamma">
-          <option value="bt1886">BT.1886 with a black level</option>
+          <option value="srgb">sRGB: straight line near black, then gamma 2.4</option>
+          <option value="bt1886">BT.1886 with a black level (the TV standard)</option>
           <option value="2.4">BT.1886 with black at 0 (gamma 2.4)</option>
           <option value="2.2">Gamma 2.2</option>
-          <option value="srgb">sRGB</option>
         </select></label>
     </div>
+    <p class="small" id="srgbnote"><b>sRGB lifts near black.</b> It is piecewise: a straight line (light = signal ÷ 12.92)
+      up to 4 % signal, about 8-bit 25, then a 2.4 power curve. So the first levels above black are much brighter than
+      BT.1886: 8-bit 17 about 4×, 20 about 5×, 24 about 3× (BT.1886 at 0.005 nit black, 100 nit white). Phones are made
+      to show sRGB, so this is the curve a phone shows best. It isn't the TV standard; pick BT.1886 for that.</p>
     <div class="row small" id="blackrow">
       <label>Black <input type="number" id="lb" min="0" max="1" step="0.001" inputmode="decimal"> nit</label>
       <label>TV white <input type="number" id="lw" min="10" max="1000" step="1" inputmode="numeric"> nit</label>
@@ -134,7 +138,7 @@
           <option value="2.2">gamma 2.2</option>
         </select></label>
     </div>
-    <p class="small muted">Codes are 10-bit video levels: 64 is black, 940 is white, as LG's test pattern and the editor use them. BT.1886 with a black level lifts the first steps above black the way a TV with that black would show them (0.005 nit at 100 nit white: 8-bit 17 is about 0.009 nit, 24 about 0.08 nit); with black at 0, 17 is about 0.0002 nit, which no phone shows. Each level is drawn as the light it should give, as a share of this screen's white, and the browser's colour management takes it to the panel. Near black that light is finer than the screen's 8-bit steps, so each bar mixes two neighbouring steps pixel by pixel to the exact average; at normal distance it looks even. The phone's own near black isn't perfect either: treat it as a guide, not a measurement.</p>
+    <p class="small muted">Codes are 10-bit video levels: 64 is black, 940 is white, as LG's test pattern and the editor use them. sRGB is the default here. BT.1886 with a black level lifts the first steps above black the way a TV with that black would show them (0.005 nit at 100 nit white: 8-bit 17 is about 0.009 nit, 24 about 0.08 nit); with black at 0, 17 is about 0.0002 nit, which no phone shows. Each level is drawn as the light it should give, as a share of this screen's white, and the browser's colour management takes it to the panel. Near black that light is finer than the screen's 8-bit steps, so each bar mixes two neighbouring steps pixel by pixel to the exact average; at normal distance it looks even. The phone's own near black isn't perfect either: treat it as a guide, not a measurement.</p>
   </details>
 </section>
 
@@ -155,24 +159,24 @@
 'use strict';
 const BLACK = 64, WHITE = 940, MAX = 1023, COUNT = 9;
 const $ = id => document.getElementById(id);
-const S = { kind: 'full', code: 940, first: BLACK, step: 4, gamma: 'bt1886', decode: 'srgb', lb: 0.005, lw: 100, floor: 1 };
+const S = { kind: 'full', code: 940, first: BLACK, step: 4, gamma: 'srgb', decode: 'srgb', lb: 0.005, lw: 100, floor: 1 };
 // Kept on this phone (and read by the editor's Compare view): the target and the black check.
 const PREF = 'lgweblut.ref';
 function loadPrefs() {
   let p = {};
   try { p = JSON.parse(localStorage.getItem(PREF) || '{}') || {}; } catch (e) { /* none */ }
-  if (LGLUT.ref.GAMMAS.includes(p.gamma)) S.gamma = p.gamma;
+  if (p.v === 2 && LGLUT.ref.GAMMAS.includes(p.gamma)) S.gamma = p.gamma;   // v2: sRGB became the default (2026-12-12)
   if (LGLUT.ref.DECODES.includes(p.decode)) S.decode = p.decode;
   if (Number.isFinite(p.lb) && p.lb >= 0 && p.lb <= 1) S.lb = p.lb;
   if (Number.isFinite(p.lw) && p.lw >= 10 && p.lw <= 1000) S.lw = p.lw;
   if (Number.isInteger(p.floor) && p.floor >= 1 && p.floor <= 32) S.floor = p.floor;
 }
 function savePrefs() {
-  try { localStorage.setItem(PREF, JSON.stringify({ gamma: S.gamma, decode: S.decode, lb: S.lb, lw: S.lw, floor: S.floor })); } catch (e) { /* private mode: fine */ }
+  try { localStorage.setItem(PREF, JSON.stringify({ v: 2, gamma: S.gamma, decode: S.decode, lb: S.lb, lw: S.lw, floor: S.floor })); } catch (e) { /* private mode: fine */ }
 }
 loadPrefs();
 
-// ---- state in the URL (#k=bars&first=64&step=4&code=940&g=2.4&d=srgb), so a link opens the same thing ----
+// ---- state in the URL (#k=bars&first=64&step=4&code=940&t=srgb&d=srgb), so a link opens the same thing; t was g before sRGB became the default ----
 function readHash() {
   const q = new URLSearchParams(location.hash.slice(1)), int = (k, lo, hi) => { const v = Number(q.get(k)); return q.has(k) && Number.isInteger(v) && v >= lo && v <= hi ? v : null; };
   if (['bars', 'full', 'check', 'pluge'].includes(q.get('k'))) S.kind = q.get('k');
@@ -180,7 +184,7 @@ function readHash() {
   if (c !== null) S.code = c;
   if (f !== null) S.first = f;
   if (s === 1 || s === 4) S.step = s;
-  if (LGLUT.ref.GAMMAS.includes(q.get('g'))) S.gamma = q.get('g');
+  if (LGLUT.ref.GAMMAS.includes(q.get('t'))) S.gamma = q.get('t');
   const lb = Number(q.get('lb')), lw = Number(q.get('lw'));
   if (q.has('lb') && lb >= 0 && lb <= 1) S.lb = lb;
   if (q.has('lw') && lw >= 10 && lw <= 1000) S.lw = lw;
@@ -188,7 +192,7 @@ function readHash() {
   return q.get('show') === '1';
 }
 function writeHash(show) {
-  const h = `k=${S.kind}&code=${S.code}&first=${S.first}&step=${S.step}&g=${S.gamma}${S.gamma === 'bt1886' ? `&lb=${S.lb}&lw=${S.lw}` : ''}&d=${S.decode}${show ? '&show=1' : ''}`;
+  const h = `k=${S.kind}&code=${S.code}&first=${S.first}&step=${S.step}&t=${S.gamma}${S.gamma === 'bt1886' ? `&lb=${S.lb}&lw=${S.lw}` : ''}&d=${S.decode}${show ? '&show=1' : ''}`;
   history.replaceState(null, '', '#' + h);
 }
 
@@ -233,11 +237,12 @@ function draw() {
   }
   renderHud();
 }
+const TARGET_SHORT = { srgb: 'sRGB (lifted)', bt1886: 'BT.1886', '2.4': 'gamma 2.4', '2.2': 'gamma 2.2' };
 function renderHud() {
   const codes = barCodes();
   $('h-lab').textContent = S.kind === 'check' ? `Tap the first bar that isn't black` : S.kind === 'pluge' ? 'PLUGE: +2 % just shows, −2 % doesn\'t' : S.kind === 'full'
     ? `${codeLong(S.code)} · ${fmtPct(light(S.code))}`
-    : `bars ${codeName(codes[0])} … ${codeName(codes[COUNT - 1])}`;
+    : `bars ${codeName(codes[0])} … ${codeName(codes[COUNT - 1])} · ${TARGET_SHORT[S.gamma]}`;
   $('h-step').textContent = S.step === 4 ? '8-bit' : '10-bit';
 }
 
@@ -328,7 +333,7 @@ function renderForm() {
     ? `8-bit ${codes.map(c => c / 4).join(', ')}`
     : `10-bit ${codes.join(', ')}`;
   $('gamma').value = S.gamma; $('decode').value = S.decode;
-  $('lb').value = S.lb; $('lw').value = S.lw; $('blackrow').hidden = S.gamma !== 'bt1886';
+  $('lb').value = S.lb; $('lw').value = S.lw; $('blackrow').hidden = S.gamma !== 'bt1886'; $('srgbnote').hidden = S.gamma !== 'srgb';
   $('floorinfo').textContent = S.floor > 1 ? `This phone shows black up to step ${S.floor - 1}: near black is drawn from step ${S.floor}.` : 'Not checked, or every step shows.';
 }
 $('presets').onclick = e => { const b = e.target.closest('button[data-code]'); if (!b) return; S.code = Number(b.dataset.code); writeHash(false); renderForm(); };

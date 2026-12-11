@@ -3171,7 +3171,7 @@ function cmpClose() {
 function cmpRefOpts() {
   let p = {};
   try { p = JSON.parse(App.store.get('lgweblut.ref') || '{}') || {}; } catch {}
-  const o = { gamma: L.ref.GAMMAS.includes(p.gamma) ? p.gamma : 'bt1886', decode: L.ref.DECODES.includes(p.decode) ? p.decode : 'srgb',
+  const o = { gamma: p.v === 2 && L.ref.GAMMAS.includes(p.gamma) ? p.gamma : 'srgb', decode: L.ref.DECODES.includes(p.decode) ? p.decode : 'srgb',
     lb: (Number.isFinite(p.lb) ? p.lb : 0.005) / (Number.isFinite(p.lw) && p.lw >= 10 ? p.lw : 100), floor: Number.isInteger(p.floor) ? p.floor : 1 };
   return o;
 }
