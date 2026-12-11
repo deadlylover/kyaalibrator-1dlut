@@ -2234,6 +2234,33 @@ async function compactHistory() {
 // ---------------------------------------------------------------- rendering
 
 let raf = 0;
+// Keep a pressed control under the finger (roon, 2026-12-12: tapping Luminance + fast, a note growing above it scrolled
+// the + away). For 2 s after the last press, each frame the page scrolls by however far the control moved; a drag or
+// wheel by the person ends it. Safari has no CSS scroll anchoring, so it is done here.
+const PIN = { el: null, top: 0, until: 0, raf: 0 };
+function pinTick() {
+  PIN.raf = 0;
+  const el = PIN.el;
+  if (!el || Date.now() > PIN.until || !el.isConnected || !el.offsetParent) { PIN.el = null; return; }
+  const d = el.getBoundingClientRect().top - PIN.top;
+  if (Math.abs(d) >= 1) (document.scrollingElement || document.documentElement).scrollTop += d;
+  PIN.raf = requestAnimationFrame(pinTick);
+}
+function pinStart(e) {
+  const el = e.target.closest && e.target.closest('#editor button, #editor input[type=range], #editor .seg');
+  if (!el || el.closest('.menu-body, #ed-cmpview, dialog')) return;
+  if (PIN.el !== el) { PIN.el = el; PIN.top = el.getBoundingClientRect().top; }
+  PIN.until = Date.now() + 2000;
+  if (!PIN.raf) PIN.raf = requestAnimationFrame(pinTick);
+}
+document.addEventListener('pointerdown', pinStart, true);
+document.addEventListener('click', pinStart, true);
+let pinY = 0;   // a thumb resting on + wobbles a little: only a real drag (> 10 px) lets go
+document.addEventListener('touchstart', e => { pinY = e.touches[0].clientY; }, { passive: true, capture: true });
+document.addEventListener('touchmove', e => { if (Math.abs(e.touches[0].clientY - pinY) > 10 && !e.target.closest('input[type=range]')) PIN.el = null; }, { passive: true, capture: true });
+document.addEventListener('wheel', () => { PIN.el = null; }, { passive: true, capture: true });
+document.addEventListener('keydown', e => { if (e.key === 'PageUp' || e.key === 'PageDown' || e.key === ' ') PIN.el = null; }, true);
+
 function renderSoon() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); }); }
 function theme() {
   const cs = getComputedStyle(document.documentElement), v = n => cs.getPropertyValue(n).trim();

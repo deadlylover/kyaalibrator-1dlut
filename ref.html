@@ -56,7 +56,7 @@
   #labels.check.gone { opacity: 1; }
   #labels.check span { color: #888; font-size: 17px; }
   #labels .floor { color: var(--accent) !important; font-weight: 700; }
-  #show.check #h-down, #show.check #h-up, #show.check #h-step { display: none; }
+  #show.check #h-down, #show.check #h-up, #show.check #h-step, #show.pluge #h-down, #show.pluge #h-up, #show.pluge #h-step { display: none; }
   body.showing { overflow: hidden; }
 </style>
 </head>
@@ -95,7 +95,7 @@
   <p class="small">Phones often show their first few steps above black as black. With the brightness from step 2, in the dark,
     tap the first bar that isn't black. Near black is then drawn from that step up.</p>
   <div class="row small muted num" id="floorinfo"></div>
-  <div class="row"><button class="primary" id="go-check">Check black</button></div>
+  <div class="row"><button class="primary" id="go-check">Check black</button><button id="go-pluge" title="ITU-R BT.814 PLUGE: on a right screen the +2 % stripes and patch (top) just show, the −2 % ones (bottom) don't">PLUGE</button></div>
 </section>
 
 <section>
@@ -150,7 +150,7 @@
   </div>
 </div>
 
-<script src="lut.js?v=20"></script>
+<script src="lut.js?v=21"></script>
 <script>
 'use strict';
 const BLACK = 64, WHITE = 940, MAX = 1023, COUNT = 9;
@@ -175,7 +175,7 @@ loadPrefs();
 // ---- state in the URL (#k=bars&first=64&step=4&code=940&g=2.4&d=srgb), so a link opens the same thing ----
 function readHash() {
   const q = new URLSearchParams(location.hash.slice(1)), int = (k, lo, hi) => { const v = Number(q.get(k)); return q.has(k) && Number.isInteger(v) && v >= lo && v <= hi ? v : null; };
-  if (['bars', 'full', 'check'].includes(q.get('k'))) S.kind = q.get('k');
+  if (['bars', 'full', 'check', 'pluge'].includes(q.get('k'))) S.kind = q.get('k');
   const c = int('code', 0, MAX), f = int('first', 0, MAX), s = int('step', 1, 4);
   if (c !== null) S.code = c;
   if (f !== null) S.first = f;
@@ -220,18 +220,22 @@ function draw() {
   cv.style.width = cw + 'px'; cv.style.height = ch + 'px';
   if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
   const g = cv.getContext('2d', { alpha: false }), img = g.createImageData(W, H), regs = regions(W);
-  R.paint(img, regs, ropts());
+  if (S.kind === 'pluge') R.paintRects(img, R.pluge(W, H), ropts()); else R.paint(img, regs, ropts());
   g.putImageData(img, 0, 0);
   // Labels over the bars (dim; hidden with the controls).
   $('labels').className = S.kind === 'check' ? 'check' : '';
   $('labels').innerHTML = S.kind === 'bars' ? regs.map(r => `<span style="left:${((r.x0 + r.x1) / 2 / W) * 100}%">${codeName(r.code)}</span>`).join('')
     : S.kind === 'check' ? regs.map(r => `<span class="${r.raw === S.floor ? 'floor' : ''}" style="left:${((r.x0 + r.x1) / 2 / W) * 100}%">${r.raw}</span>`).join('') : '';
-  show.classList.toggle('check', S.kind === 'check');
+  show.classList.toggle('check', S.kind === 'check'); show.classList.toggle('pluge', S.kind === 'pluge');
+  if (S.kind === 'pluge') {   // where the patches are, while the controls show
+    const g = R.PLUGE.HD, at = (x, y, t) => `<span style="left:${x / 19.2}%;top:${y / 10.8}%">${t}</span>`;
+    $('labels').innerHTML = at(455, 300, '+2 % / −2 %') + at(1463, 300, '+2 %') + at(1463, 780, '−2 %');
+  }
   renderHud();
 }
 function renderHud() {
   const codes = barCodes();
-  $('h-lab').textContent = S.kind === 'check' ? `Tap the first bar that isn't black` : S.kind === 'full'
+  $('h-lab').textContent = S.kind === 'check' ? `Tap the first bar that isn't black` : S.kind === 'pluge' ? 'PLUGE: +2 % just shows, −2 % doesn\'t' : S.kind === 'full'
     ? `${codeLong(S.code)} · ${fmtPct(light(S.code))}`
     : `bars ${codeName(codes[0])} … ${codeName(codes[COUNT - 1])}`;
   $('h-step').textContent = S.step === 4 ? '8-bit' : '10-bit';
@@ -264,13 +268,13 @@ function leave() {
   writeHash(false); renderForm();
 }
 function stepBy(n) {
-  if (S.kind === 'check') return;
+  if (S.kind === 'check' || S.kind === 'pluge') return;
   if (S.kind === 'full') S.code = Math.min(MAX, Math.max(0, S.code + n * S.step));
   else S.first = Math.min(MAX - (COUNT - 1) * S.step, Math.max(0, S.first + n * S.step));
   writeHash(true); draw(); poke();
 }
 function toggleStep() {
-  if (S.kind === 'check') return;
+  if (S.kind === 'check' || S.kind === 'pluge') return;
   S.step = S.step === 4 ? 1 : 4;
   if (S.kind === 'bars') S.first = Math.min(S.first, MAX - (COUNT - 1) * S.step);
   writeHash(true); draw(); poke();
@@ -343,6 +347,7 @@ const numField = (id, lo, hi, set) => $(id).addEventListener('change', () => { c
 numField('lb', 0, 1, v => { S.lb = v; });
 numField('lw', 10, 1000, v => { S.lw = v; });
 $('go-check').onclick = () => enter('check');
+$('go-pluge').onclick = () => enter('pluge');
 $('go-full').onclick = () => enter('full');
 $('go-bars').onclick = () => enter('bars');
 

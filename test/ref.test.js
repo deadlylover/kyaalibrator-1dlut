@@ -78,3 +78,23 @@ test('floor: light below the floor code mixes black with it, and still averages 
   R.paint(img, [{ x0: 0, x1: R.N, raw: 3 }]);
   assert.ok(img.data.every((v, i) => (i % 4 === 3 ? v === 255 : v === 3)));
 });
+
+test('PLUGE: BT.814-4 geometry at 1080p, codes, stripes', () => {
+  const r = R.pluge(1920, 1080), at = (x, y) => { let c = null; for (const b of r) if (x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1) c = b.code; return c; };
+  assert.strictEqual(at(0, 0), 64); assert.strictEqual(at(1919, 1079), 64);
+  assert.strictEqual(at(888, 468), 940); assert.strictEqual(at(1031, 611), 940); assert.strictEqual(at(887, 468), 64); assert.strictEqual(at(1032, 611), 64);
+  assert.strictEqual(at(1320, 324), 80); assert.strictEqual(at(1607, 467), 80); assert.strictEqual(at(1320, 612), 48); assert.strictEqual(at(1607, 755), 48);
+  assert.strictEqual(at(1320, 468), 64); assert.strictEqual(at(1608, 400), 64);
+  // left column: 10-line stripes from line 345, +2 % then black then +2 % …, −2 % in the bottom half
+  assert.strictEqual(at(312, 345), 80); assert.strictEqual(at(599, 354), 80); assert.strictEqual(at(400, 355), 64); assert.strictEqual(at(400, 365), 80);
+  assert.strictEqual(at(311, 345), 64); assert.strictEqual(at(600, 345), 64);
+  assert.strictEqual(at(400, 734 - 5), [48, 64][Math.floor((729 - 345) / 10) % 2]);
+  assert.strictEqual(at(400, 735), 64);
+  const top = new Set(), bottom = new Set();
+  for (let y = 345; y <= 734; y++) (y - 345 < 195 ? top : bottom).add(at(400, y));
+  assert.deepStrictEqual([...top].sort(), [64, 80]); assert.deepStrictEqual([...bottom].sort(), [48, 64]);
+  // On a correct screen −2 % is black, +2 % is just above it.
+  assert.strictEqual(R.light(48), R.light(64)); assert.ok(R.light(80) > R.light(64));
+  const img = canvas(192, 108); R.paintRects(img, R.pluge(192, 108));
+  assert.strictEqual(img.data[(54 * 192 + 96) * 4], 255);   // the square is white
+});

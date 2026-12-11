@@ -1430,6 +1430,37 @@
     }
     return img;
   }
+  // Rectangles [{ x0, x1, y0, y1, code }] (half-open, later ones on top), dithered like refPaint.
+  function refPaintRects(img, rects, opts = {}) {
+    const { data: d, width: W, height: H } = img, M = REF_N - 1, mixes = new Map();
+    for (const r of rects) {
+      if (!mixes.has(r.code)) mixes.set(r.code, refMix(refLight(r.code, opts), opts.decode, opts.floor));
+      const { c, f, hi } = mixes.get(r.code), x0 = Math.max(0, r.x0), x1 = Math.min(W, r.x1), y1 = Math.min(H, r.y1);
+      for (let y = Math.max(0, r.y0); y < y1; y++) {
+        const by = (y & M) * REF_N, base = y * W * 4;
+        for (let x = x0; x < x1; x++) { const v = f > REF_BAYER[by + (x & M)] ? hi : c, i = base + x * 4; d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255; }
+      }
+    }
+    return img;
+  }
+  // PLUGE as ITU-R BT.814-4 Annex 2 Figure 2 (HDTV SDR): 10-bit video black 64, +2 % 80, −2 % 48, higher level 940.
+  // Geometry: Table 4 (horizontal) and Table 5 progressive (vertical) at 1920 × 1080, inclusive sample / line numbers
+  // with line 42 as row 0; other sizes scale from it, both axes on their own. Left: 10-line stripes interleaved with
+  // black, +2 % in the top half, −2 % in the bottom; centre: higher-level square; right: coarse +2 % above −2 %.
+  const PLUGE = Object.freeze({ BLACK: 64, LIGHTER: 80, DARKER: 48, HIGHER: 940,
+    HD: Object.freeze({ sb: 312, sc: 599, sd: 888, se: 1031, sf: 1320, sg: 1607, lb: 324, lc: 345, ld: 467, le: 468, lf: 611, lg: 612, lh: 734, li: 755, stripe: 10 }) });
+  function refPluge(W, H) {
+    const g = PLUGE.HD, sx = v => Math.floor((v * (W - 1) + 959) / 1919), sy = v => Math.floor((v * (H - 1) + 539) / 1079);
+    const stripe = Math.max(1, Math.floor((g.stripe * H + 540) / 1080)), box = (x0, x1, y0, y1, code) => ({ x0: sx(x0), x1: sx(x1) + 1, y0: sy(y0), y1: sy(y1) + 1, code });
+    const out = [{ x0: 0, x1: W, y0: 0, y1: H, code: PLUGE.BLACK }];
+    const lc = sy(g.lc), lh = sy(g.lh), half = Math.floor((lh - lc + 1) / 2);
+    for (let y = lc; y <= lh; y += stripe) {
+      if (((y - lc) / stripe) % 2) continue;
+      out.push({ x0: sx(g.sb), x1: sx(g.sc) + 1, y0: y, y1: Math.min(lh + 1, y + stripe), code: y - lc < half ? PLUGE.LIGHTER : PLUGE.DARKER });
+    }
+    out.push(box(g.sd, g.se, g.le, g.lf, PLUGE.HIGHER), box(g.sf, g.sg, g.lb, g.ld, PLUGE.LIGHTER), box(g.sf, g.sg, g.lg, g.li, PLUGE.DARKER));
+    return out;
+  }
   // Nine equal full-height bars across a width, as iTPG Bars with pickWidth 0: [{ x0, x1, code }].
   function refBars(codes, width) {
     const w = Math.floor(width / codes.length);
@@ -1462,7 +1493,7 @@
       GRIDS: WB_GRIDS, grid: wbGrid, gridRow: wbGridRow, setFineKept: wbFineSetKept, finePush: wbFinePush, gridRepairs: wbGridRepairs,
     },
     History,
-    ref: { N: REF_N, BAYER: REF_BAYER, LB: REF_LB, GAMMAS: REF_GAMMAS, DECODES: REF_DECODES, level: refLevel, light: refLight, shown: refShown, mix: refMix, paint: refPaint, bars: refBars },
+    ref: { N: REF_N, BAYER: REF_BAYER, LB: REF_LB, GAMMAS: REF_GAMMAS, DECODES: REF_DECODES, level: refLevel, light: refLight, shown: refShown, mix: refMix, paint: refPaint, paintRects: refPaintRects, PLUGE, pluge: refPluge, bars: refBars },
     itpg: {
       LIMITS: ITPG, COMMANDS: PTN, TYPES: PTN_TYPES, map: itpgMap, codeForRow,
       window: itpgWindow, gradation: itpgGradation, show: itpgShow, off: itpgOff, check: itpgCheck, checkPattern: itpgCheckPattern,
