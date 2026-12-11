@@ -316,10 +316,9 @@ function mount(el) {
       levels.forEach((l, i) => {
         const mk = markFn ? markFn(l) : 0;
         g.fillStyle = col(shade(words, l)); g.fillRect(Math.floor(i * bw), 0, Math.ceil(bw), H - 34);
-        if (mk) {   // the editor's selection: solid for the picked level, dashed for levels on the picked rows
-          const lw = mk === 2 ? 7 : 4;
-          g.strokeStyle = '#4ea1ff'; g.lineWidth = lw; g.setLineDash(mk === 2 ? [] : [14, 10]);
-          g.strokeRect(Math.floor(i * bw) + lw / 2 + 1, lw / 2 + 1, Math.ceil(bw) - lw - 2, H - 36 - lw); g.setLineDash([]);
+        if (mk) {   // the editor's selection, under the bar so the bars stay clean: the picked level, then levels on the picked rows
+          const w = Math.min(bw * 0.6, 48);
+          g.fillStyle = mk === 2 ? '#4ea1ff' : 'rgba(78,161,255,0.35)'; g.fillRect(i * bw + (bw - w) / 2, H - 33, w, mk === 2 ? 4 : 2);
         }
         g.fillStyle = mk === 2 ? '#4ea1ff' : '#888'; g.font = `${mk === 2 ? 'bold ' : ''}20px -apple-system, sans-serif`; g.textAlign = 'center';
         g.fillText(p.id === 'grey' ? `${pct(l)}` : String(l), i * bw + bw / 2, H - 10);
@@ -363,7 +362,7 @@ function mount(el) {
         const x0 = X(b.startX), y0 = Y(b.startY), x1 = X(b.startX + b.width), y1 = Y(b.startY + b.height), grey = b.fillR === b.fillG && b.fillG === b.fillB;
         g.fillStyle = col(shadeRGB([b.fillR, b.fillG, b.fillB])); g.fillRect(x0, y0, x1 - x0, y1 - y0);
         const full = b.width === T.LIMITS.PANEL_W && b.height === T.LIMITS.PANEL_H, picked = grey && b.fillG === patMark && (!full || s.items.length === 1);
-        if (picked) { g.strokeStyle = '#4ea1ff'; g.lineWidth = 6; g.strokeRect(x0 + 3, y0 + 3, x1 - x0 - 6, y1 - y0 - 6); }
+        if (picked) { const w = Math.min(x1 - x0, 48); g.fillStyle = '#4ea1ff'; g.fillRect((x0 + x1 - w) / 2, H - 33, w, 4); }
         if ((!full || s.items.length === 1) && (x1 - x0 >= 14 || picked)) labels.push([(x0 + x1) / 2, grey ? codeName(b.fillG) : `${b.fillR}/${b.fillG}/${b.fillB}`, picked]);
         else if (i === 0) labels.push([null, `on ${grey ? b.fillG : `${b.fillR}/${b.fillG}/${b.fillB}`}`, false]);
       });
