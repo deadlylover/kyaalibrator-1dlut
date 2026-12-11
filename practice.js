@@ -10,23 +10,35 @@
 //   input signal (setInput): full-range RGB (about 0.92 · code) or video range (one whole row per code), as a C4 at
 //   Contrast 85 / Black Level 50. Panels: a measured LG C4 (practice-c4.js, if loaded: the real panel with no corrections:
 //   blue-white, crushed shadows that go green-yellow) or a generic one with made-up flaws (posterisation, blue cut-off, tint).
-//   State persists through the store app.html passes in (lgweblut.practice.*).
+//   LG's internal test pattern generator (iTPG): PTN_SINGLE_WINBOX_ATTR / PTN_SINGLE_GRADATION_ATTR define windows and
+//   bars, PTN_CTRL shows them instead of the input (or turns them off). Bodies are checked with LGLUT.itpg.check and a
+//   refused one is answered with an error. As measured on a C4 (2026-12-11): a pattern shows only at
+//   PTN_CTRL (a new window alone changes nothing on screen), code → row as external video range, and the 1D LUT
+//   applies to it (itpg1D, on by default; off shows the pattern without the table). Assumed: it stays through a
+//   closed socket.
+//   State persists through the store app.html passes in (lgweblut.practice.*); the pattern itself does not.
 (function () {
 'use strict';
 const L = globalThis.LGLUT, E = L.edit, N = L.LUT_SIZE, MAXW = 32767;
 const K_TABLES = 'lgweblut.practice.tables', K_MODE = 'lgweblut.practice.mode', K_HIDE = 'lgweblut.practice.hideMode', K_PANEL = 'lgweblut.practice.panel';
+const K_ITPG1D = 'lgweblut.practice.itpg1d';
+const T = L.itpg;
 const MODES = ['expert2', 'expert1', 'filmMaker', 'cinema', 'game'];
 const BANNER_MS = 5000, APPLY_MS = 40;
 
 let store = null;
 const listeners = new Set();
-const tv = { mode: 'expert2', tables: {}, cal: false, gamut: 'auto', hideMode: false, bannerUntil: 0, panel: 'generic' };
+const tv = { mode: 'expert2', tables: {}, cal: false, gamut: 'auto', hideMode: false, bannerUntil: 0, panel: 'generic',
+             // iTPG: what has been defined (by id), and what PTN_CTRL put on screen (null: the input shows)
+             itpg: { windows: [], bars: [], shown: null }, itpg1D: true };
 const changed = () => { for (const fn of listeners) { try { fn(); } catch {} } };
 // An editor can pick levels by clicking the screen (onPick) and outline what it has picked (setMark: level → 0 none,
 // 1 touched, 2 picked). Both are optional; the screen redraws when they change.
-let pickFn = null, markFn = null;
+let pickFn = null, markFn = null, patMark = null;
 function onPick(fn) { pickFn = fn || null; changed(); }
 function setMark(fn) { markFn = fn || null; changed(); }
+// The code a page has picked in the LG test pattern (outlined on screen; not something the TV draws).
+function setPatternMark(code) { patMark = Number.isInteger(code) ? code : null; changed(); }
 // What the simulated source sends: a row mapping (LGLUT.edit.rowMapping).
 let input = E.rowMapping(E.MAPPINGS.full);
 function setInput(map) { input = map; changed(); }
@@ -49,6 +61,7 @@ function load(s) {
   tv.hideMode = store.get(K_HIDE) === '1';
   const pn = store.get(K_PANEL);
   tv.panel = PANELS.some(x => x.id === pn) ? pn : PANELS[0].id;
+  tv.itpg1D = store.get(K_ITPG1D) !== '0';
 }
 function save() {
   if (!store) return;
@@ -56,11 +69,34 @@ function save() {
   store.set(K_MODE, tv.mode);
   store.set(K_HIDE, tv.hideMode ? '1' : '0');
   store.set(K_PANEL, tv.panel);
+  store.set(K_ITPG1D, tv.itpg1D ? '1' : '0');
 }
 function setMode(m) { if (MODES.includes(m) && m !== tv.mode) { tv.mode = m; save(); changed(); } }
 function setPanel(id) { if (PANELS.some(x => x.id === id) && id !== tv.panel) { tv.panel = id; save(); changed(); } }
 function setHideMode(on) { tv.hideMode = !!on; save(); changed(); }
-function reset() { for (const m of MODES) tv.tables[m] = factoryTable(); tv.cal = false; tv.gamut = 'auto'; save(); changed(); }
+// Whether the 1D LUT applies to the LG test pattern: unknown on a real TV, so it's the user's pick here.
+function setItpg1D(on) { tv.itpg1D = !!on; save(); changed(); }
+function reset() {
+  for (const m of MODES) tv.tables[m] = factoryTable();
+  tv.cal = false; tv.gamut = 'auto'; tv.itpg = { windows: [], bars: [], shown: null };
+  save(); changed();
+}
+// An iTPG command. → null, or the reason it was refused.
+function itpgCommand(p) {
+  try { T.check(p); } catch (e) { return e.message; }
+  const g = tv.itpg;
+  if (p.command === T.COMMANDS.window) g.windows[p.winId] = p;
+  else if (p.command === T.COMMANDS.bar) g.bars[p.barId] = p;
+  else if (p.enable === 'false' || p.enable === false) { g.shown = null; changed(); }
+  else {
+    const bars = p.ptnType !== T.TYPES.windows, defs = (bars ? g.bars : g.windows).slice(0, p.numOfBox);
+    const missing = Array.from({ length: p.numOfBox }, (_, i) => i).filter(i => !defs[i]);
+    if (missing.length) return `${bars ? 'bar' : 'window'} ${missing.join(', ')} not defined`;
+    g.shown = { type: p.ptnType, items: defs.slice(), at: Date.now() };
+    changed();
+  }
+  return null;
+}
 
 // ---- the socket ----
 class Socket {
@@ -93,6 +129,7 @@ class Socket {
       return ok({ data, dataCount: 3 * N, dataType: 'unsigned integer16' }, 25);
     }
     if (uri.endsWith('setExternalPqData')) {
+      if (Object.values(T.COMMANDS).includes(p.command)) { const why = itpgCommand(p); return why ? err(why) : ok({}); }
       if (p.command === 'CAL_START') {
         const mode = MODES.find(x => L.calPictureMode(x) === p.picMode);
         if (!mode) return err(`practice TV has no ${p.picMode} mode`);
@@ -188,9 +225,11 @@ function mount(el) {
       <details class="menu" id="pr-more"><summary title="Panel, picture-mode reporting, reset">⚙ TV ▾</summary><div class="menu-body">
         <label title="The measured C4 is a real panel with no corrections: a blue-white and crushed, green-yellow shadows">Panel <select id="pr-panel">${PANELS.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></label>
         <label title="2024 and later TVs refuse to tell apps the picture mode; then you pick it yourself"><input type="checkbox" id="pr-hide"> TV hides its picture mode (like 2024+ TVs)</label>
+        <label title="On an LG C4 the 1D LUT applies to its own test pattern (iTPG), as measured. Off: the pattern skips the table, to see the difference"><input type="checkbox" id="pr-itpg1d-menu"> LG test pattern goes through the 1D LUT (as measured on a C4)</label>
         <button id="pr-reset" class="small" title="Every mode back to the factory (identity) table">Reset practice TV…</button>
       </div></details>
       <span id="pr-state" class="muted small"></span>
+      <span id="pr-itpg" class="small" hidden><b>LG test pattern on</b> (the input is hidden) · <label title="On an LG C4 the 1D LUT applies to its own test pattern (iTPG), as measured. Off: the pattern skips the table, to see the difference"><input type="checkbox" id="pr-itpg1d"> through the 1D LUT</label><span class="muted">(on, as measured on a C4)</span></span>
     </div>
     <canvas id="pr-screen" width="1600" height="420"></canvas>`;
   const $ = id => el.querySelector('#' + id), cv = $('pr-screen');
@@ -200,6 +239,8 @@ function mount(el) {
   $('pr-mode').onchange = () => setMode($('pr-mode').value);
   $('pr-panel').onchange = () => setPanel($('pr-panel').value);
   $('pr-hide').onchange = () => setHideMode($('pr-hide').checked);
+  $('pr-itpg1d').onchange = () => setItpg1D($('pr-itpg1d').checked);
+  $('pr-itpg1d-menu').onchange = () => setItpg1D($('pr-itpg1d-menu').checked);
   $('pr-reset').onclick = async () => {
     $('pr-more').open = false;
     const ask = globalThis.LGApp && globalThis.LGApp.ask;
@@ -210,14 +251,59 @@ function mount(el) {
   document.addEventListener('click', e => { if ($('pr-more') && !$('pr-more').contains(e.target)) $('pr-more').open = false; });
   $('pr-boost').value = 16;
   const pattern = () => PATTERNS.find(x => x.id === $('pr-pat').value);
-  const levelAt = e => {   // the 8-bit level under the pointer
+  // LG test pattern: the panel's 16:9 picture centred in the strip above the labels, kept 16:9 on the page however the
+  // canvas is stretched. → { x, y, w, h } in canvas units.
+  const frame = () => {
+    const W = cv.width, H = cv.height - 34, sx = W / (cv.clientWidth || W), sy = cv.height / (cv.clientHeight || cv.height);
+    let fh = H, fw = fh / sy * 16 / 9 * sx;
+    if (fw > W) { fw = W; fh = fw / sx * 9 / 16 * sy; }
+    return { x: (W - fw) / 2, y: (H - fh) / 2, w: fw, h: fh };
+  };
+  // What the pattern shows at a panel pixel: [r, g, b] codes, or null outside it.
+  const itpgAt = (px, py) => {
+    const s = tv.itpg.shown;
+    if (!s || px < 0 || py < 0 || px >= T.LIMITS.PANEL_W || py >= T.LIMITS.PANEL_H) return null;
+    if (s.type === T.TYPES.windows) {
+      for (let i = s.items.length - 1; i >= 0; i--) {
+        const b = s.items[i];
+        if (px >= b.startX && px < b.startX + b.width && py >= b.startY && py < b.startY + b.height) return [b.fillR, b.fillG, b.fillB];
+      }
+      return null;   // nothing defined there: the TV's own background (taken as black)
+    }
+    // Bars: vertical stripes stepping left to right (ptnType 1) or horizontal ones stepping down (2). Several bars
+    // share the screen in equal bands: a guess, nothing says how a TV lays them out.
+    const vert = s.type === T.TYPES.vertical, n = s.items.length;
+    const b = s.items[Math.min(n - 1, Math.floor((vert ? py / T.LIMITS.PANEL_H : px / T.LIMITS.PANEL_W) * n))];
+    const i = Math.floor((vert ? px : py) / b.strideSize);
+    return [[b.startR, b.stepR], [b.startG, b.stepG], [b.startB, b.stepB]].map(([a, d]) => Math.min(T.LIMITS.MAX_CODE, a + i * d));
+  };
+  const panelXY = e => {
+    const r = cv.getBoundingClientRect(), f = frame();
+    const cx = (e.clientX - r.left) / r.width * cv.width, cy = (e.clientY - r.top) / r.height * cv.height;
+    return [(cx - f.x) / f.w * T.LIMITS.PANEL_W, (cy - f.y) / f.h * T.LIMITS.PANEL_H];
+  };
+  // The input's 8-bit level that reads the same row as a pattern code (what the editor picks).
+  const levelOfCode = code => {
+    const row = T.map.rowOfCode(code), [a, b] = input.levelRange(8);
+    let best = a, bd = Infinity;
+    for (let l = a; l <= b; l++) { const d = Math.abs(input.rowOfCode(input.code8(l)) - row); if (d < bd) { bd = d; best = l; } }
+    return best;
+  };
+  const levelAt = e => {   // the 8-bit level under the pointer (null: none)
+    if (tv.itpg.shown) { const c = itpgAt(...panelXY(e)); return c ? levelOfCode(c[1]) : null; }
     const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, p = pattern();
     if (p.bars) { const lv = p.bars(...ends()); return lv[Math.max(0, Math.min(lv.length - 1, Math.floor(x * lv.length)))]; }
     const [a, b] = p.ramp(...ends());
     return Math.round(a + (b - a) * Math.max(0, Math.min(1, x)));
   };
-  cv.addEventListener('click', e => { if (pickFn) pickFn(levelAt(e)); });
+  cv.addEventListener('click', e => { const l = levelAt(e); if (pickFn && l !== null) pickFn(l); });
   cv.addEventListener('pointermove', e => {
+    if (tv.itpg.shown) {
+      const c = itpgAt(...panelXY(e));
+      cv.style.cursor = pickFn && c ? 'pointer' : '';
+      cv.title = c ? `LG test pattern: code ${c[0] === c[1] && c[1] === c[2] ? c[1] : c.join(' / ')}, row ${T.map.rowOfCode(c[1])} if it reads like video range${pickFn ? ': click to pick it in the editor' : ''}` : '';
+      return;
+    }
     cv.style.cursor = pickFn ? 'pointer' : '';
     const l = levelAt(e);
     cv.title = pickFn ? `${pattern().id === 'grey' ? `${pct(l)} % · ` : ''}8-bit ${l}: click to pick it in the editor` : '';
@@ -229,7 +315,8 @@ function mount(el) {
     const words = E.wordsFromBase64(tv.tables[tv.mode]);
     const col = rgb => `rgb(${rgb.map(y => Math.round(255 * toSig(y, boost))).join(',')})`;
     g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
-    if (p.bars) {
+    if (tv.itpg.shown) drawItpg(g, words, col);
+    else if (p.bars) {
       const levels = p.bars(...ends()), bw = W / levels.length;
       levels.forEach((l, i) => {
         const mk = markFn ? markFn(l) : 0;
@@ -262,15 +349,67 @@ function mount(el) {
     }
     for (const o of $('pr-pat').options) { const t = PATTERNS.find(x => x.id === o.value).name(...ends()); if (o.textContent !== t) o.textContent = t; }
     $('pr-mode').value = tv.mode; $('pr-hide').checked = tv.hideMode; $('pr-panel').value = panelNow().id;
+    $('pr-itpg').hidden = !tv.itpg.shown; $('pr-itpg1d').checked = $('pr-itpg1d-menu').checked = tv.itpg1D;
     $('pr-state').textContent = `calibration mode ${tv.cal ? `ON (${L.pictureModeName(tv.cal)})` : 'off'} · gamut ${tv.gamut === 'native' ? 'Native' : 'Auto'}`
       + (tv.cal && tv.cal !== tv.mode ? ` · ⚠ writes go to ${L.pictureModeName(tv.cal)}, which isn't on screen` : '');
     $('pr-state').className = tv.cal && tv.cal !== tv.mode ? 'bad small' : 'muted small';
     $('pr-state').hidden = !tv.cal && tv.gamut !== 'native';   // nothing to say while it is in its normal state
+  }
+  // The LG test pattern instead of the input: each code → the row it's assumed to read (video range) → the table on
+  // screen, or straight to the panel as if the table were identity when the 1D isn't set to apply.
+  function drawItpg(g, words, col) {
+    const W = cv.width, H = cv.height, f = frame(), s = tv.itpg.shown, pan = panelNow();
+    const shadeRGB = rgb => pan.out(rgb.map((code, c) => { const r = T.map.rowOfCode(code); return (tv.itpg1D ? words[c * N + r] : E.identityWord(r)) / MAXW; }));
+    const X = px => f.x + px / T.LIMITS.PANEL_W * f.w, Y = py => f.y + py / T.LIMITS.PANEL_H * f.h;
+    g.fillStyle = '#000'; g.fillRect(f.x, f.y, f.w, f.h);   // nothing defined: taken as black
+    const labels = [];   // [x, text, picked]
+    if (s.type === T.TYPES.windows) {
+      s.items.forEach((b, i) => {
+        const x0 = X(b.startX), y0 = Y(b.startY), x1 = X(b.startX + b.width), y1 = Y(b.startY + b.height), grey = b.fillR === b.fillG && b.fillG === b.fillB;
+        g.fillStyle = col(shadeRGB([b.fillR, b.fillG, b.fillB])); g.fillRect(x0, y0, x1 - x0, y1 - y0);
+        const full = b.width === T.LIMITS.PANEL_W && b.height === T.LIMITS.PANEL_H, picked = grey && b.fillG === patMark && (!full || s.items.length === 1);
+        if (picked) { g.strokeStyle = '#4ea1ff'; g.lineWidth = 3; g.strokeRect(x0 - 3, y0 - 3, x1 - x0 + 6, y1 - y0 + 6); }
+        if (!full || s.items.length === 1) labels.push([(x0 + x1) / 2, grey ? String(b.fillG) : `${b.fillR}/${b.fillG}/${b.fillB}`, picked]);
+        else if (i === 0) labels.push([null, `on ${grey ? b.fillG : `${b.fillR}/${b.fillG}/${b.fillB}`}`, false]);
+      });
+    } else {
+      const vert = s.type === T.TYPES.vertical, n = s.items.length;
+      s.items.forEach((b, k) => {
+        const steps = Math.ceil((vert ? T.LIMITS.PANEL_W : T.LIMITS.PANEL_H) / b.strideSize);
+        for (let i = 0; i < steps; i++) {
+          const rgb = [[b.startR, b.stepR], [b.startG, b.stepG], [b.startB, b.stepB]].map(([a, d]) => Math.min(T.LIMITS.MAX_CODE, a + i * d));
+          const a0 = i * b.strideSize, a1 = Math.min((i + 1) * b.strideSize, vert ? T.LIMITS.PANEL_W : T.LIMITS.PANEL_H);
+          const lastStep = i === steps - 1, end = vert ? T.LIMITS.PANEL_W : T.LIMITS.PANEL_H;
+          const [bx0, bx1, by0, by1] = vert ? [a0, lastStep ? end : a1, k * T.LIMITS.PANEL_H / n, (k + 1) * T.LIMITS.PANEL_H / n] : [k * T.LIMITS.PANEL_W / n, (k + 1) * T.LIMITS.PANEL_W / n, a0, lastStep ? end : a1];
+          g.fillStyle = col(shadeRGB(rgb)); g.fillRect(X(bx0), Y(by0), X(bx1) - X(bx0) + 0.5, Y(by1) - Y(by0) + 0.5);
+          if (k === 0 && vert && (i === 0 || i === steps - 1 || rgb[1] === patMark)) labels.push([X((bx0 + bx1) / 2), String(rgb[1]), rgb[1] === patMark]);
+          if (k === 0 && vert && rgb[1] === patMark) {
+            const x = X((bx0 + bx1) / 2);
+            g.fillStyle = '#4ea1ff'; g.beginPath(); g.moveTo(x, H - 34); g.lineTo(x - 9, H - 22); g.lineTo(x + 9, H - 22); g.fill();
+          }
+        }
+      });
+    }
+    g.textAlign = 'center';
+    for (const [x, t, picked] of labels) {
+      if (x === null) continue;
+      g.fillStyle = picked ? '#4ea1ff' : '#888'; g.font = `${picked ? 'bold ' : ''}18px -apple-system, sans-serif`;
+      g.fillText(t, x, s.type === T.TYPES.windows ? H - 10 : H - 3);
+    }
+    if (f.x > 150) {   // what this is, in the space beside the picture
+      g.fillStyle = '#888'; g.font = '18px -apple-system, sans-serif'; g.textAlign = 'right';
+      const bg = labels.find(l => l[0] === null);
+      const lines = ['LG test pattern', '(iTPG, simulated)', s.type === T.TYPES.windows ? `${s.items.length} window${s.items.length === 1 ? '' : 's'}${bg ? ` ${bg[1]}` : ''}` : `step ramp, ${s.items[0].strideSize} px`,
+        tv.itpg1D ? 'through the 1D LUT' : 'skipping the 1D LUT', tv.itpg1D ? '(as on a C4)' : '(not as on a C4)'];
+      lines.forEach((t, i) => g.fillText(t, f.x - 14, f.y + 26 + i * 24));
+      g.textAlign = 'left';
+      g.fillText('codes are 10-bit,', f.x + f.w + 14, f.y + 26); g.fillText('read as video range', f.x + f.w + 14, f.y + 50); g.fillText('(64 black, 940 white)', f.x + f.w + 14, f.y + 74);
+    }
   }
   listeners.add(draw);
   draw();
   return () => listeners.delete(draw);
 }
 
-globalThis.LGPractice = { load, Socket, mount, reset, setMode, setPanel, onPick, setMark, setInput, get state() { return tv; }, MODES, PANELS, panel, shade, shadeCode };
+globalThis.LGPractice = { load, Socket, mount, reset, setMode, setPanel, onPick, setMark, setInput, setPatternMark, setItpg1D, get state() { return tv; }, MODES, PANELS, panel, shade, shadeCode };
 })();
