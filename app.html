@@ -1066,7 +1066,7 @@ const PAT_KINDS = [
   { id: 'full', name: 'Full field', title: 'The whole screen at the picked level only: the most accurate for measuring with a probe' },
 ];
 const PAT_MARK_PREF = 'lgweblut.itpgMarkPick';
-const patUI = { el: null, kind: 'off', pick: null, asked: false, words: null, onPick: null, mark: store.get(PAT_MARK_PREF) === '1' };
+const patUI = { el: null, kind: 'off', pick: null, asked: false, words: null, onPick: null, mark: store.get(PAT_MARK_PREF) === '1', guide: null };
 function patDescribe(p) {
   if (!p) return 'off';
   const c = p.codes[p.pick] ?? p.codes[0];
@@ -1128,7 +1128,7 @@ function mountPattern(el) {
   cv.onclick = e => { const c = patViewCode(e); if (c !== null && patUI.onPick) patUI.onPick(c); };
   cv.onmousemove = e => {
     const c = patViewCode(e), T = LGLUT.itpg;
-    cv.title = c === null ? '' : `code ${c}${c % 4 ? '' : ` (8-bit ${c / 4})`}${c === T.LIMITS.BLACK ? ', black' : ''} → row ${T.map.rowOfCode(c)}${patUI.onPick ? ': click to pick it' : ''}`;
+    cv.title = c === null ? '' : `${pat.shown || pat.want ? '' : 'Guide on this page (not on the TV): '}code ${c}${c % 4 ? '' : ` (8-bit ${c / 4})`}${c === T.LIMITS.BLACK ? ', black' : ''} → row ${T.map.rowOfCode(c)}${patUI.onPick ? ': click to pick it' : ''}`;
     cv.style.cursor = c !== null && patUI.onPick ? 'pointer' : '';
   };
   renderPattern();
@@ -1146,8 +1146,19 @@ function patViewBars(p) {
   }
   return bars;
 }
+// With no pattern on the TV the strip still shows the Bars around the pick, as a guide on the page only. Like the
+// real Bars they stay put while the pick is one of them.
+function patGuide() {
+  const T = LGLUT.itpg, pick = patUI.pick;
+  if (!pick) return (patUI.guide = null);
+  const { code } = T.codeForRow(pick.row), step = pick.bits === 10 ? 1 : 4, g = patUI.guide;
+  const keep = g && g.step === step && g.codes.includes(code) && new Set(g.codes).size === g.codes.length;
+  const p = T.ladder({ code, step, fill: true, pickWidth: 0, ...(keep ? { first: g.codes[0] } : {}) });
+  return (patUI.guide = p);
+}
+const patViewSpec = () => pat.shown || pat.want || patGuide();
 function patViewCode(e) {
-  const p = pat.shown || pat.want, cv = e.currentTarget;
+  const p = patViewSpec(), cv = e.currentTarget;
   if (!p) return null;
   const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * LGLUT.itpg.LIMITS.PANEL_W;
   const b = patViewBars(p).find(b => x >= b.x0 && x < b.x1);
@@ -1156,8 +1167,9 @@ function patViewCode(e) {
 function drawPatView() {
   const cv = patUI.el && patUI.el.querySelector('#pat-view');
   if (!cv) return;
-  const p = pat.shown || pat.want;
-  cv.hidden = practice || !p || !ws || !canWrite();
+  // A pattern on the TV is drawn on the Practice TV's own screen, so practice shows only the guide here.
+  const onTV = pat.shown || pat.want, p = onTV ? (practice || !ws || !canWrite() ? null : onTV) : patGuide();
+  cv.hidden = !p || !patUI.words;
   if (cv.hidden) return;
   const T = LGLUT.itpg, g = cv.getContext('2d'), W = cv.width, H = cv.height, lab = 30, X = x => x / T.LIMITS.PANEL_W * W;
   const words = patUI.words, N = LGLUT.LUT_SIZE;
@@ -1180,6 +1192,7 @@ function drawPatView() {
   }
   const pk = bars.find(b => b.pick);
   if (pk) { g.strokeStyle = '#4ea1ff'; g.lineWidth = 4; g.strokeRect(X(pk.x0) + 2, 2, X(pk.x1) - X(pk.x0) - 4, H - lab - 4); }
+  cv.title = onTV ? '' : 'The picked level and its neighbours through your table, as Bars would show them. Only on this page';
 }
 function followPattern(pick, { words = null, onPick = null } = {}) {
   patUI.words = words; patUI.onPick = onPick;
@@ -1191,9 +1204,9 @@ function followPattern(pick, { words = null, onPick = null } = {}) {
 function renderPattern() {
   const el = patUI.el;
   if (!el) return;
-  const show = !!ws;
-  el.hidden = !show;
-  if (!show) return;
+  el.hidden = !ws && !patUI.pick;
+  el.querySelector('.patbar').hidden = !ws;
+  if (!ws) { drawPatView(); return; }
   for (const b of el.querySelectorAll('button[data-pat]')) {
     b.classList.toggle('on', b.dataset.pat === patUI.kind);
     b.disabled = !canWrite();
