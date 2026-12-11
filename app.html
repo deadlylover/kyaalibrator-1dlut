@@ -65,6 +65,8 @@
     background: color-mix(in srgb, var(--try) 12%, transparent); border: 1px solid color-mix(in srgb, var(--try) 45%, transparent); }
   button.try-btn { background: var(--try); border-color: var(--try); color: #fff; font-weight: 600; font-size: 15px; padding: 7px 16px; border-radius: 8px; }
   button.try-btn:hover:not(:disabled) { filter: brightness(1.08); }
+  .patbar.nudge { outline: 2px solid var(--try); outline-offset: 4px; border-radius: 6px; }   /* pattern off: point at Bars, what most people want */
+  .patbar.nudge button[data-pat="ladder"] { color: var(--try); font-weight: 700; }
   .patbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 8px; }
   .patfoot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: -2px 0 8px; }
   #pat-view { display: block; width: 100%; height: 90px; border-radius: 4px; margin-bottom: 8px; }
@@ -363,7 +365,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=42';
+  s.src = 'editor.js?v=43';
   s.onerror = () => { ed.innerHTML = '<h2>Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }
@@ -1239,7 +1241,7 @@ async function patChoose(kind) {
 }
 function mountPattern(el) {
   patUI.el = el;
-  el.innerHTML = `<div class="patbar"><b>Pattern on the TV</b> <button class="q" data-q="q-pat" title="What is this?">?</button>
+  el.innerHTML = `<div class="patbar"><b>TV test pattern (iTPG)</b> <button class="q" data-q="q-pat" title="What is this?">?</button>
     <span class="seg" id="pat-kinds">${PAT_KINDS.map(k => `<button class="small" data-pat="${k.id}" title="${k.title}">${k.name}</button>`).join('')}</span>
     <label class="small" id="pat-markrow" title="Makes the picked bar wider on the TV, so you can see which one you're adjusting. Each new pick then changes the pattern, and the TV tints the screen for one frame at every change. Off: the bars stay put and only the strip on this page marks the pick"><input type="checkbox" id="pat-mark"> Widen the picked bar</label>
     <span id="pat-info" class="small muted"></span></div>
@@ -1354,6 +1356,7 @@ function renderPattern() {
     b.classList.toggle('on', b.dataset.pat === patUI.kind);
     b.disabled = !canWrite();
   }
+  el.querySelector('.patbar').classList.toggle('nudge', patUI.kind === 'off' && canWrite());
   el.querySelector('#pat-mark').disabled = !canWrite();
   if (!canWrite()) { const info = el.querySelector('#pat-info'); info.className = 'small muted'; info.textContent = 'Off on this page: a pattern writes to the TV.'; drawPatView(); return; }
   el.querySelector('#pat-markrow').hidden = patUI.kind !== 'ladder';
