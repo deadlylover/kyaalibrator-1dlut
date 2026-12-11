@@ -115,8 +115,9 @@ const DEFAULT_PREFS = {
   mode: 'delta', units: 'words', step: 'w32', feather: 8, channels: [1, 1, 1], show: [1, 1, 1], tool: 'select',
   view: { x0: -0.5, x1: 160 }, mapping: 'video', custom: { blackCode: 0, whiteCode: 1023, whiteRow: 941 }, bits: 8, tab: 'rows',
   tview: 'rows', tdelta: 'id',     // Table tab: one line per row or per input level; Δ columns from identity or compare
-  panel: 'rows', wbTab: '22', wbStep: 'click', wbStepDark: 'tenth', wbStepFine: 'tenth', wbSpread: 0, wbSpreadCodes: 0, wbShape: 'lg',
-  calIdle: 5, v: 3,
+  panel: 'wb', wbTab: '220', wbStep: 'click', wbStepDark: 'tenth', wbStepFine: 'tenth', wbSpread: 0, wbSpreadCodes: 0, wbShape: 'lg',
+  rowsPanel: 0,   // the Rows panel is hidden unless turned on in ⚙ Chart → Advanced
+  calIdle: 5, v: 4,
 };
 const CAL_IDLE = [2, 5, 10, 20, 30];   // minutes without activity before live ends calibration mode
 
@@ -521,6 +522,9 @@ function build() {
           <div class="line"><select id="ed-map"></select></div>
           <div class="line small" id="ed-custom" hidden>black code <input id="ed-cblack" type="number" min="0" max="1022"> white code <input id="ed-cwhite" type="number" min="1" max="1023"> → row <input id="ed-crow" type="number" min="1" max="1023"></div>
           <p class="d" id="ed-mapinfo"></p>
+          <div class="hd">Advanced</div>
+          <label class="line small"><input type="checkbox" id="ed-rowsadv"> Single-row editor (Rows panel)</label>
+          <p class="d">Edits the table row by row instead of through white balance. For experts; most people never need it.</p>
         </div></div></details>
       </div>
       <div id="ed-toolhint" class="ed-toolhint"></div>
@@ -752,8 +756,9 @@ function sanitizePrefs(p) {
   if (!['history', 'states', 'uploads'].includes(p.tab)) p.tab = d.tab;   // 'session' moved to the title bar
   if (p.tview !== 'levels') p.tview = 'rows';
   if (p.tdelta !== 'cmp') p.tdelta = 'id';
-  if (p.panel !== 'wb') p.panel = 'rows';
-  if (!['2', '22', '220', '877'].includes(p.wbTab)) p.wbTab = '22';
+  p.rowsPanel = p.rowsPanel ? 1 : 0;
+  if (p.panel !== 'wb' && p.panel !== 'rows' || !p.rowsPanel) p.panel = 'wb';
+  if (!['2', '22', '220', '877'].includes(p.wbTab)) p.wbTab = d.wbTab;
   for (const [g, k] of Object.entries(WB_SPREAD_PREF)) if (!WB_SPREADS[g].includes(p[k])) p[k] = d[k];
   for (const k of ['wbStep', 'wbStepDark', 'wbStepFine']) if (!WB_STEPS.some(s => s.id === p[k])) p[k] = d[k];
   if (p.wbShape !== 'smooth') p.wbShape = 'lg';
@@ -769,6 +774,8 @@ function loadPrefs() {
       if (!(p.v >= 2)) { S.prefs.step = DEFAULT_PREFS.step; S.prefs.feather = DEFAULT_PREFS.feather; }
       // v3: the input signal starts on video range, which has the measured formula, instead of full-range RGB.
       if (!(p.v >= 3) && S.prefs.mapping === 'full') S.prefs.mapping = 'video';
+      // v4: the editor opens on White balance → 220-point, the easiest way in. Moved once.
+      if (!(p.v >= 4)) { S.prefs.panel = DEFAULT_PREFS.panel; S.prefs.wbTab = DEFAULT_PREFS.wbTab; }
       S.prefs.v = DEFAULT_PREFS.v;
     }
   }
@@ -1300,6 +1307,7 @@ function wbReachText(t) {
 function renderWB() {
   const open = wbOpen(), l = layer(), wb = wbNow();
   for (const b of $('ed-panels').children) b.classList.toggle('on', b.dataset.panel === S.prefs.panel);
+  $('ed-panels').hidden = !S.prefs.rowsPanel; $('ed-rowsadv').checked = !!S.prefs.rowsPanel;
   $('ed-wbon').textContent = !l ? '' : l.wb.on ? ' · on' : ' · bypassed';
   $('ed-insp').hidden = open; $('ed-wb').hidden = !open;
   $('ed-undernote').hidden = !l;
@@ -3220,6 +3228,7 @@ function wire() {
   for (const [id, k] of [['ed-cblack', 'blackCode'], ['ed-cwhite', 'whiteCode'], ['ed-crow', 'whiteRow']]) {
     $(id).addEventListener('change', e => { S.prefs.custom = { ...S.prefs.custom, [k]: Math.round(Number(e.target.value)) }; mapChanged(); });
   }
+  $('ed-rowsadv').addEventListener('change', e => { setPref('rowsPanel', e.target.checked ? 1 : 0); if (!e.target.checked) setPanel('wb'); });
   $('ed-bits').addEventListener('click', e => { const b = e.target.closest('button[data-bits]'); if (b) { setPref('bits', +b.dataset.bits); renderGuideFind(); } });
   $('ed-find').addEventListener('input', renderGuideFind);
   $('ed-find').addEventListener('keydown', e => {

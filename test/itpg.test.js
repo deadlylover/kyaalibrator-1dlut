@@ -167,3 +167,17 @@ test('the code assumed to read a row: the video-range formula, nearest code for 
   }
   assert.strictEqual(T.codeForRow(4).code, 68);   // 8-bit level 17
 });
+
+test('even bars keep their layout while the pick moves among them', () => {
+  const a = T.ladder({ code: 80, step: 4, fill: true, pickWidth: 0 });
+  const b = T.ladder({ code: 84, step: 4, fill: true, pickWidth: 0, first: a.codes[0] });
+  assert.deepStrictEqual(b.codes, a.codes);
+  assert.deepStrictEqual(b.bodies, a.bodies);   // nothing to send: the TV would tint a frame for no reason
+  assert.strictEqual(b.pick, a.pick + 1);
+  const wins = a.bodies.filter(x => x.winId > 0);
+  assert.strictEqual(wins.reduce((s, x) => s + x.width, 0), T.LIMITS.PANEL_W);
+  const marked = T.ladder({ code: 84, step: 4, fill: true, pickWidth: 640, first: a.codes[0] });
+  assert.deepStrictEqual(marked.codes, a.codes);
+  assert.strictEqual(marked.bodies[marked.pick + 1].width, 640);
+  assert.throws(() => T.ladder({ code: 85, step: 4, fill: true, pickWidth: 0, first: a.codes[0] }), /not one of the bars/);
+});
