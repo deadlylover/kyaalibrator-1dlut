@@ -262,10 +262,6 @@ const CSS = `
 #editor .grow { flex: 1 1 auto; }
 #editor .ed-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
 #editor .ed-head h2 { margin: 0 6px 0 0; }
-#editor .pill { display: inline-block; padding: 1px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); font-size: 12px; white-space: nowrap; max-width: 560px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
-#editor .pill.ok { color: var(--ok); border-color: currentColor; }
-#editor .pill.bad { color: var(--bad); border-color: currentColor; }
-#editor .pill.live { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 600; }
 #editor .ed-bar, #editor .ed-tv, #editor .ed-views { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
 #editor .ed-tv { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
 #editor .ed-tv.live { border-color: var(--bad); box-shadow: inset 0 0 0 1px var(--bad); }
@@ -318,13 +314,21 @@ const CSS = `
 #editor #ed-chartmenu > summary { display: inline-flex; align-items: center; gap: 6px; }
 #editor .ed-toolhint { flex: 1 1 320px; font-size: 12.5px; line-height: 1.4; margin: 0; padding: 5px 10px; border-radius: 6px; border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 #editor .ed-toolhint b.cW { color: var(--fg); }
-#editor .ed-bar { gap: 5px; }
-#editor .ed-bar > button, #editor .ed-bar summary { padding: 4px 10px; }
-#editor .ed-bar.live { background: color-mix(in srgb, var(--bad) 10%, transparent); border-radius: 8px; box-shadow: 0 0 0 1px var(--bad); padding: 3px 4px; }
+/* Toolbar: what you do to the table (left), what goes to and from the TV (right, boxed, its status first). The TV
+   group wraps to its own line as a whole when the two don't fit. */
+#editor .ed-bar { gap: 8px 16px; justify-content: space-between; }
+#editor .ed-grp { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+#editor .ed-grp > button, #editor .ed-grp > details > summary { padding: 4px 10px; }
+#editor #ed-undo, #editor #ed-redo { min-width: 34px; padding: 3px 8px; font-size: 17px; line-height: 1.2; }
+#editor .ed-tvgrp { margin-left: auto; border: 1px solid var(--line); border-radius: 10px; padding: 3px 3px 3px 10px; }
+#editor .ed-tvgrp.live { background: color-mix(in srgb, var(--bad) 10%, transparent); border-color: var(--bad); }
+#editor .ed-sync { font-size: 12.5px; color: var(--muted); white-space: nowrap; margin-right: 4px; }
+#editor .ed-sync.ok { color: var(--ok); }
+#editor .ed-sync.bad { color: var(--bad); }
+#editor #ed-src { color: var(--muted); margin: 0 0 4px; overflow-wrap: anywhere; }
 #editor button.go-live { background: var(--try); border-color: var(--try); color: #fff; font-weight: 600; padding: 5px 14px; animation: ed-pulse 2.2s ease-in-out 3; }
 #editor button.go-live:hover:not(:disabled) { filter: brightness(1.08); }
 @keyframes ed-pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--try) 60%, transparent); } 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--try) 0%, transparent); } }
-#editor #ed-livehint { color: var(--try); font-weight: 600; }
 #editor .ed-ba > button { min-width: 62px; }
 #editor .ed-ba > button[data-ba="1"].on { background: var(--accent); }
 #editor .ed-beforebar { margin: 2px 0 6px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--bg)); font-size: 12.5px; }
@@ -428,11 +432,19 @@ html.cmp-open, html.cmp-open body { overflow: hidden; background: #000; }
   #editor #ed-wb .wbs input[type=range]::-moz-range-track { height: 44px; }
   #editor #ed-wb .wbs input[type=range]::-webkit-slider-thumb { width: 26px; height: 26px; margin-top: 9px; border-width: 3px; }
   #editor #ed-wb .wbs input[type=range]::-moz-range-thumb { width: 26px; height: 26px; border-width: 3px; }
-  #editor .ed-cmpsub, #editor #ed-src, #editor #ed-wbvals, #editor #ed-livehint, #editor #ed-tvbar .sep, #editor #ed-tvbar .grow, #editor #ed-tvbar .lbl { display: none; }
+  #editor .ed-cmpsub, #editor #ed-wbvals, #editor #ed-tvbar .sep { display: none; }
+  /* Phones: one row of buttons, then the TV status and continuous upload full width. */
   #editor #ed-tvbar { gap: 6px; flex-wrap: wrap; align-items: stretch; }
-  #editor #ed-tvbar > * { flex: 1 1 auto; }
-  #editor #ed-tvbar > button, #editor #ed-tvbar > details > summary { min-width: 44px; min-height: 40px; box-sizing: border-box; padding: 0 8px; display: flex; align-items: center; justify-content: center; }
+  #editor .ed-grp { display: contents; }
+  #editor .ed-grp > * { flex: 1 1 auto; }
+  #editor .ed-grp > button, #editor .ed-grp > details > summary { min-width: 44px; min-height: 40px; box-sizing: border-box; padding: 0 8px; display: flex; align-items: center; justify-content: center; }
   #editor #ed-undo, #editor #ed-redo { font-size: 20px; }
+  #editor .ed-sync { flex: 1 1 100%; order: 8; margin: 2px 0 0; }
+  #editor #ed-helpbtn .hl, #editor .ed-head h2 { display: none; }   /* Session is the header on phones */
+  #editor #ed-helpbtn { min-width: 36px; }
+  /* Practice TV controls: Pattern full width, then the menu and Brighten on one line. */
+  #editor #practice .pr-ctl > label:has(#pr-pat) { order: -1; flex: 1 1 100%; display: flex; align-items: center; gap: 6px; }
+  #editor #practice #pr-pat { flex: 1; min-width: 0; }
   #editor #ed-live { flex: 1 1 100%; order: 9; min-height: 44px; }
   #editor #ed-tvmore { display: flex; flex-direction: column; gap: 4px; padding-bottom: 6px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
 }
@@ -589,6 +601,7 @@ function build() {
   <details class="menu" id="ed-sessmenu"><summary id="ed-saved" title="Your session: every edit, save state and upload, saved in this browser as you go. Export, import or start over here"><span class="si">${ICON.session}</span><span class="sl"><b>Session</b><span class="ss" id="ed-sessstat">not saved yet</span></span><span class="caret">▾</span></summary><div class="menu-body rich">
     <div class="hd">Your work in this browser</div>
     <p class="d">Every state, save state, upload and lock is saved here as you go, and comes back after a reload.</p>
+    <p id="ed-src" class="small" hidden></p>
     <p id="ed-sessinfo" class="small"></p>
     <button id="ed-sx"><b>Export session</b><span class="d">Download all of it as one .json: keep a copy somewhere safe, or move it to another browser.</span></button>
     <button id="ed-si"><b>Import session…</b><span class="d">Open a session .json. It replaces the current session (asks first).</span></button>
@@ -596,11 +609,8 @@ function build() {
     <button id="ed-compact"><b>Compact history</b><span class="d">Drop states nothing points at. Keeps the current state, save states, uploads, backups and the steps that led to them.</span></button>
     <button id="ed-new" class="danger"><b>Start a new session…</b><span class="d">Clears this browser's session so you start empty. Export first to keep it.</span></button>
   </div></details>
-  <span id="ed-src" class="pill" hidden></span>
-  <span id="ed-sync" class="pill" hidden></span>
-  <span id="ed-livepill" class="pill live" hidden>CONTINUOUS UPLOAD</span>
   <span class="grow"></span>
-  <button id="ed-helpbtn" class="small" title="How to use the editor, and the keyboard shortcuts (?)">? Help</button>
+  <button id="ed-helpbtn" class="small" title="How to use the editor, and the keyboard shortcuts (?)">?<span class="hl"> Help</span></button>
 </div>
 <div id="ed-empty" class="ed-empty">
   <p><b>Start from your TV's table</b>, a file or a backup.</p>
@@ -609,6 +619,7 @@ function build() {
 </div>
 <div id="ed-main" hidden>
   <div class="ed-bar" id="ed-tvbar">
+    <span class="ed-grp" id="ed-filegrp">
     <details class="menu" id="ed-loadmenu"><summary title="Open a LUT to edit: read the TV, a file, or a backup">Open ▾</summary><div class="menu-body" id="ed-loadbody"></div></details>
     <details class="menu" id="ed-exportmenu"><summary title="Download the current state">Export ▾</summary><div class="menu-body">
       <button id="ed-xcube">Current state as .cube</button>
@@ -616,21 +627,22 @@ function build() {
       <button id="ed-xsession">Whole session as .json (history, save states, uploads)</button>
     </div></details>
     <span class="sep"></span>
-    <button id="ed-undo" title="Undo (⌘Z / Ctrl+Z)">↶<span class="lbl"> Undo</span></button>
-    <button id="ed-redo" title="Redo (⇧⌘Z / Ctrl+Y)">↷<span class="lbl"> Redo</span></button>
+    <button id="ed-undo" title="Undo (⌘Z / Ctrl+Z)">↶</button>
+    <button id="ed-redo" title="Redo (⇧⌘Z / Ctrl+Y)">↷</button>
     <button id="ed-snap" title="Save state: give the current state a name so it's easy to come back to, compare against or upload later (⌘S / Ctrl+S)">★ Save state</button>
-    <span class="grow"></span>
+    </span>
+    <span class="ed-grp ed-tvgrp" id="ed-tvgrp">
+    <span id="ed-sync" class="ed-sync" hidden></span>
     <button id="ed-read" title="Read the TV's 1D LUT for the picture mode on screen">Read TV</button>
     <button id="ed-upload" title="Back up the TV's LUT, then upload the current state once (U)">Upload</button>
-    <span class="sep"></span>
-    <span id="ed-livehint" class="small" hidden title="Continuous upload writes every edit to the Practice TV as you make it">see edits as you make them →</span>
     <button id="ed-live" title="Enter calibration mode once (one TV banner) and write every change as you make it, until you stop it">● Continuous upload</button>
-    <details class="menu" id="ed-tvmenu"><summary title="A/B flip, continuous upload idle limit, CAL_END, backups">TV ▾</summary><div class="menu-body right">
+    <details class="menu" id="ed-tvmenu"><summary title="A/B flip, continuous upload idle limit, CAL_END, backups">More ▾</summary><div class="menu-body right">
       <button id="ed-flip" title="Upload the compare state and the current state in turn, to judge them on the TV">A/B flip</button>
       <label class="small" title="Continuous upload ends calibration mode (CAL_END) after this long with no edits, keys or clicks in the page">Continuous upload stops after <select id="ed-calidle"></select> idle</label>
       <button id="ed-dlbackup">Download last backup (.json)</button>
       <button id="ed-calend" title="Only needed if an upload was interrupted and the TV stayed in calibration mode">Send CAL_END</button>
     </div></details>
+    </span>
   </div>
   <div id="ed-calbar" class="ed-msg" hidden><span id="ed-calstate"></span> <button id="ed-calkeep" class="small" hidden>Keep going</button></div>
   <div id="ed-resume" class="ed-resume" hidden><span id="ed-resumetext"></span> <button id="ed-resumenew" class="small">New session…</button><button id="ed-resumeok" class="small" title="Hide this">Keep going</button></div>
@@ -2912,15 +2924,12 @@ function renderTop() {
   const src = $('ed-src'), sync = $('ed-sync');
   src.hidden = sync.hidden = !has;
   $('ed-prnote').hidden = !(has && App.practice && App.connected);
-  $('ed-livepill').hidden = !S.live.on;
-  $('ed-livepill').textContent = App.practice ? 'CONTINUOUS UPLOAD · PRACTICE TV' : 'CONTINUOUS UPLOAD';
   renderSession();
   if (!has) { renderStart(); return; }
   const root = rootOf(S.hist.current), head = S.hist.head;
-  src.textContent = `${root.label}${head.id !== root.id ? ` → ${head.name ? `★ ${head.name}` : head.label}` : ''}`;
-  src.title = `Editing: ${src.textContent}`;
+  src.textContent = `Editing: ${root.label}${head.id !== root.id ? ` → ${head.name ? `★ ${head.name}` : head.label}` : ''}`;
   const d = S.tv ? E.diffSummary(S.tv.words, cur()) : null;
-  sync.className = 'pill' + (!App.connected ? ' bad' : d ? (d.rows ? '' : ' ok') : '');
+  sync.className = 'ed-sync' + (!App.connected ? ' bad' : d ? (d.rows ? '' : ' ok') : '');
   sync.textContent = !App.connected ? 'TV not connected'
     : App.busy ? (S.uploading ? (S.live.on ? 'Writing…' : 'Uploading…') : 'Talking to the TV…')
     : !d ? 'TV: not seen yet (Read TV)' : d.rows ? `TV differs: ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)})` : `TV matches${S.tv.unverified ? ' (unverified)' : ''} ✓`;
@@ -3057,7 +3066,6 @@ function renderBars() {
   $('ed-live').textContent = S.live.on ? `■ Stop continuous upload${S.live.busy ? ' (writing…)' : ''}` : pr ? '● Continuous upload to Practice TV' : '● Continuous upload';
   $('ed-live').title = pr ? 'Write every change to the simulated Practice TV as you make it (no real TV is involved)'
     : wr ? 'Enter calibration mode once (one TV banner) and write every change as you make it, until you stop it' : App.NO_WRITE;
-  $('ed-livehint').hidden = !(pr && conn && !S.live.on && !S.live.used);
   if (document.activeElement !== $('ed-calidle')) $('ed-calidle').value = S.prefs.calIdle;
   const ci = App.cal;
   $('ed-calbar').hidden = !S.live.on;
@@ -3069,7 +3077,7 @@ function renderBars() {
   }
   $('ed-flip').disabled = !conn || busy || S.live.on || !wr;
   $('ed-flip').textContent = S.flip && S.flip.showing ? `A/B flip (TV shows ${S.flip.showing.toUpperCase()})` : 'A/B flip';
-  $('ed-tvbar').classList.toggle('live', S.live.on);
+  $('ed-tvgrp').classList.toggle('live', S.live.on);
 }
 function backupLabel(b, hosts) {
   return `${b.first ? 'Original (first backup this browser took)' : 'Last backup'} · ${esc(b.mode || '?')}${hosts > 1 ? ` · ${esc(b.rec.host || '?')}` : ''} · ${esc(when(b.at))}`;
@@ -3225,8 +3233,8 @@ function placeBar() {
     menu.querySelector('summary').textContent = 'More ▾';
   } else {
     $('ed-redo').after(btns[0]);
-    $('ed-livehint').previousElementSibling.before(btns[1], btns[2]);
-    menu.querySelector('summary').textContent = 'TV ▾';
+    $('ed-live').before(btns[1], btns[2]);
+    menu.querySelector('summary').textContent = 'More ▾';
   }
 }
 // − / +: one step on press, then repeats while held (as a key does).

@@ -29,8 +29,7 @@
   .qbox p { margin: 0 0 5px; } .qbox p:last-child { margin: 0; }
   @media (pointer: coarse) { button.q { width: 28px; height: 28px; font-size: 14px; } }
   @media (max-width: 760px) {
-    /* Phones, connected: the folded bar keeps the status and picture mode; model and firmware are in the log. Color Gamut
-       → Auto shows once an upload or continuous upload has left the TV on Native (or after pressing it). */
+    /* Phones, connected: the folded bar keeps the status and picture mode; model and firmware are in the log. */
     #tvinfo .fw { display: none; }
     body.connected .tvrow .grow { flex-basis: 100%; height: 0; }
   }
@@ -73,8 +72,8 @@
   .patfoot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: -2px 0 8px; }
   #pat-view { display: block; width: 100%; height: 90px; border-radius: 4px; margin-bottom: 8px; }
   #practice { margin-top: 10px; } #pr-itpg .warn { color: var(--try); font-weight: 600; } #practice .pr-ctl { margin: 6px 0; } #practice canvas { height: 210px; }
-  /* The TV card: one row. Not connected: IP, Connect, or the Practice TV. Connected: what the TV is, calibration mode,
-     Color Gamut, Disconnect. */
+  /* The TV card: one row. Not connected: IP, Connect, or the Practice TV. Connected: what the TV is, TV settings ▾
+     (calibration mode, Color Gamut; "Calibration mode on · Turn off" outside it while on), Disconnect. */
   h1 { display: flex; align-items: center; gap: 8px; }
   #tvcard { padding: 10px 14px; }
   .tvrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
@@ -90,7 +89,13 @@
   #tvinfo b { color: var(--fg); font-weight: 500; }
   @media (max-width: 1000px) { #tvinfo .fw { display: none; } }
   button.try-btn { font-size: 14px; padding: 5px 14px; }
-  #calRow { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+  #tvSet .menu-body { width: 320px; gap: 4px; }
+  #tvSet .hd { font-size: 12px; font-weight: 600; color: var(--muted); margin: 4px 2px 0; }
+  #tvSet .hd:first-child { margin-top: 0; }
+  #tvSet .d { font-size: 11.5px; color: var(--muted); line-height: 1.4; margin: 0 2px 6px; white-space: normal; }
+  #tvSet .line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  #calOff { border-color: var(--try); color: var(--try); font-weight: 600; }
+  @media (max-width: 760px) { #tvSet > .menu-body.right { left: 8px; right: 8px; width: auto; } }
   .seg { display: inline-flex; } .seg button { border-radius: 0; margin-left: -1px; } .seg button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
   .seg button:last-child { border-radius: 0 6px 6px 0; }
   .seg button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -131,7 +136,7 @@
 network. You edit it here and send it back; every upload backs up what the TV had first.</p>
 <p id="q-about-write"></p>
 <p><b>Calibration mode</b> is the TV's own mode for loading tables: turning it on shows the TV's "calibration start" banner
-once, then each change lands without a banner. It also switches Color Gamut to Native; <b>Color Gamut → Auto</b> puts it back.</p></div>
+once, then each change lands without a banner. It also switches Color Gamut to Native. Both are in <b>TV settings ▾</b>; continuous upload turns calibration mode on and off by itself.</p></div>
 
 <!-- One card for the TV: connect when there is none, then a single line of what it is and what it's doing. -->
 <section id="tvcard">
@@ -144,10 +149,15 @@ once, then each change lands without a banner. It also switches Color Gamut to N
     <span id="status" class="muted">Not connected.</span>
     <span id="tvinfo" class="on-only"></span>
     <span class="grow"></span>
-    <span id="calRow" class="on-only" title="The TV's mode for loading tables. On: the TV shows its calibration banner once; after that edits are written without it. Turns itself off after a while with no activity">Calibration mode
-      <span class="seg" id="calSeg"><button data-cal="0">Off</button><button data-cal="1">On</button></span></span>
-    <button id="gamutAuto" class="on-only" disabled title="Calibration mode switches Color Gamut to Native; this sets the current picture mode back to Auto">Color Gamut → Auto</button>
-    <span id="gamutStatus" class="muted small on-only"></span>
+    <button id="calOff" class="small on-only" hidden title="Sends CAL_END: the TV leaves calibration mode">Calibration mode on · Turn off</button>
+    <details class="menu on-only" id="tvSet"><summary title="Calibration mode and Color Gamut">TV settings ▾</summary><div class="menu-body right">
+      <div class="hd">Calibration mode</div>
+      <div class="line"><span class="seg" id="calSeg"><button data-cal="0">Off</button><button data-cal="1">On</button></span></div>
+      <p class="d">You don't need this: continuous upload turns it on and off by itself. On keeps it on between runs, so the TV shows its calibration banner only once. Turns itself off after a while with no activity.</p>
+      <div class="hd">Color Gamut</div>
+      <div class="line"><button id="gamutAuto" disabled>Set back to Auto</button> <span id="gamutStatus" class="muted small"></span></div>
+      <p class="d">Calibration mode switches the picture mode's Color Gamut to Native. This sets it back to Auto.</p>
+    </div></details>
     <button id="disconnect" class="small on-only" disabled>Disconnect</button>
     <button id="forget" class="small off-only" title="Forget this TV's pairing key: the next connect asks on the TV again">Forget pairing</button>
   </div>
@@ -209,7 +219,7 @@ once, then each change lands without a banner. It also switches Color Gamut to N
 </script>
 <script src="lut.js?v=21"></script>
 <script src="practice-c4.js?v=1"></script>
-<script src="practice.js?v=13"></script>
+<script src="practice.js?v=14"></script>
 <script>
 if (!globalThis.LGLUT) throw new Error('lut.js did not load (stale cache?) — reload the page');
 const { decode1DLUT, cube1DText, upload1DBody, calStartBody, calEndBody, calPictureMode } = globalThis.LGLUT;
@@ -324,6 +334,9 @@ function renderCal() {
     b.disabled = !ws || !canWrite() || (busy && !cal.open);
   }
   $('calSeg').title = !canWrite() ? NO_WRITE : cal.open ? `On for ${modeName(cal.mode)}` : '';
+  $('calOff').hidden = !cal.open;
+  $('calOff').disabled = !ws;
+  $('calOff').title = cal.open ? `Sends CAL_END: the TV leaves calibration mode (${modeName(cal.mode)})` : '';
 }
 async function calSwitch(on) {
   if (on === cal.open) return;
@@ -333,7 +346,8 @@ async function calSwitch(on) {
     ok: 'Turn on' }) });
   if (!r.ok && !r.cancelled) setStatus(`Calibration mode didn't turn on: ${r.aborted || r.error}`, 'bad');
 }
-$('calSeg').onclick = e => { const b = e.target.closest('button[data-cal]'); if (b && !b.disabled) calSwitch(b.dataset.cal === '1'); };
+$('calSeg').onclick = e => { const b = e.target.closest('button[data-cal]'); if (b && !b.disabled) { $('tvSet').open = false; calSwitch(b.dataset.cal === '1'); } };
+$('calOff').onclick = () => calSwitch(false);
 (listeners.cal = listeners.cal || []).push(() => renderCal());
 const GAMUT_TITLE = 'Calibration mode switches Color Gamut to Native; this sets the current picture mode back to Auto';
 function setConnected(on) {
@@ -367,7 +381,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=45';
+  s.src = 'editor.js?v=47';
   s.onerror = () => { ed.innerHTML = '<h2>Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }
@@ -1172,7 +1186,7 @@ async function endLeftoverPattern(host) {
   catch (e) { log(`PTN_CTRL off for an earlier page's LG test pattern was refused (${e.message}): a C4 refuses an off when the pattern is already off`); }
   store.remove(PAT_MARK + host);
 }
-// Idle limit: the same as continuous upload's (TV ▾). Bright static windows are a burn-in risk on OLED.
+// Idle limit: the same as continuous upload's (More ▾). Bright static windows are a burn-in risk on OLED.
 ['pointerdown', 'keydown', 'wheel'].forEach(t => document.addEventListener(t, () => { pat.lastActivity = Date.now(); }, { capture: true, passive: true }));
 setInterval(() => {
   if (!(pat.want || pat.shown) || pat.paused || Date.now() - pat.lastActivity < cal.idleMs) return;
