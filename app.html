@@ -1000,9 +1000,8 @@ setInterval(() => {
 // steps). The pattern follows the pick. The code for a row assumes the video-range formula (LGLUT.itpg.codeForRow).
 const PAT_KINDS = [
   { id: 'off', name: 'Off', title: 'Show the input picture again' },
-  { id: 'full', name: 'Full field', title: 'The whole screen at the picked level' },
-  { id: 'ladder', name: 'Ladder', title: 'The picked level and its neighbours as nine full-height grey bars covering the screen. The picked one is wider' },
-  { id: 'ramp', name: 'Ramp', title: 'Steps from black up, one level each, holding the picked level' },
+  // Bars only for now (full field and ramp stay in lut.js): measured on a C4 they read within ~1 % near black.
+  { id: 'ladder', name: 'Bars', title: 'The picked level and its neighbours as nine full-height grey bars covering the screen, the picked one wider. Near black, black is the leftmost bar' },
 ];
 const patUI = { el: null, kind: 'off', pick: null, asked: false, words: null, onPick: null };
 function patDescribe(p) {
