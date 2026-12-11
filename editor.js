@@ -399,10 +399,38 @@ html.cmp-open, html.cmp-open body { overflow: hidden; background: #000; }
   /* Menus open as a sheet across the screen instead of hanging off its edge. */
   #editor .menu-body, #editor .menu-body.rich, #editor .menu-body.wide, #editor #ed-sessmenu .menu-body {
     position: fixed; left: 8px; right: 8px; top: 12vh; width: auto; min-width: 0; max-width: none; max-height: 76vh; overflow: auto; flex-direction: column; }
-  #editor .ed-left { display: contents; }
+  #editor .ed-left, #editor .ed-right { display: contents; }
   #editor #ed-prslot, #editor #ed-prnote, #editor #ed-patslot { order: 1; }
-  #editor .ed-right { order: 2; }
+  #editor #ed-panels, #editor #ed-wb, #editor #ed-insp { order: 2; }
   #editor .ed-charthead, #editor .ed-chartwrap, #editor .ed-views, #editor .ed-tl { order: 3; }
+  #editor .ed-side { order: 4; }
+  /* The everyday loop on a phone: tap a bar, ‹ level ›, Luminance − +. Those get thumb-sized; the rest folds away. */
+  /* Level ‹ ›: wide and tall, across the panel (the button pressed most after the − +). */
+  #editor #ed-wb .ed-titlerow h3 { flex: 1 1 100%; display: flex; align-items: center; gap: 10px; }
+  #editor #ed-wb .ed-wbnum { flex: 1; gap: 8px; }
+  #editor #ed-wb .ed-wbnum button { flex: 1; width: auto; height: 60px; font-size: 40px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+  #editor #ed-wb .ed-wbnum button:active:not(:disabled) { background: color-mix(in srgb, var(--accent) 25%, var(--card)); }
+  #editor #ed-wb .ed-wbnum input { height: 58px; width: 3ch; font-size: 28px; }
+  /* Each colour on two lines: name and value, then − slider + across the whole width. */
+  #editor #ed-wb .wbs { grid-template-columns: 48px 1fr 48px; grid-template-areas: "n n v" "dn r up"; gap: 0 10px; padding: 4px 10px 6px; margin-bottom: 2px; }
+  #editor #ed-wb .wbs.on { background: color-mix(in srgb, var(--c) 9%, transparent); }
+  #editor #ed-wb .wbs .wbn { grid-area: n; font-size: 15px; align-self: end; }
+  #editor #ed-wb .wbs button[data-d="-1"] { grid-area: dn; } #editor #ed-wb .wbs button[data-d="1"] { grid-area: up; }
+  #editor #ed-wb .wbs button { height: 44px; min-height: 44px; font-size: 24px; border-radius: 10px; }
+  #editor #ed-wb .wbs input[type=text] { grid-area: v; justify-self: end; width: 72px; font-size: 16px; font-weight: 600; border: 0; background: none; padding: 2px 0; }
+  #editor #ed-wb .wbs input[type=range] { grid-area: r; height: 44px;
+    background: linear-gradient(var(--muted), var(--muted)) center / 2px 16px no-repeat, linear-gradient(var(--line), var(--line)) center / 100% 6px no-repeat; }
+  #editor #ed-wb .wbs input[type=range]::-webkit-slider-runnable-track { height: 44px; }
+  #editor #ed-wb .wbs input[type=range]::-moz-range-track { height: 44px; }
+  #editor #ed-wb .wbs input[type=range]::-webkit-slider-thumb { width: 26px; height: 26px; margin-top: 9px; border-width: 3px; }
+  #editor #ed-wb .wbs input[type=range]::-moz-range-thumb { width: 26px; height: 26px; border-width: 3px; }
+  #editor .ed-cmpsub, #editor #ed-wbvals, #editor #ed-wbchartline, #editor #ed-livehint, #editor #ed-tvbar .sep, #editor #ed-tvbar .grow, #editor #ed-tvbar .lbl { display: none; }
+  #editor #ed-tvbar { gap: 6px; flex-wrap: wrap; align-items: stretch; }
+  #editor #ed-tvbar > * { flex: 1 1 auto; }
+  #editor #ed-tvbar > button, #editor #ed-tvbar > details > summary { min-width: 44px; min-height: 40px; box-sizing: border-box; padding: 0 8px; display: flex; align-items: center; justify-content: center; }
+  #editor #ed-undo, #editor #ed-redo { font-size: 20px; }
+  #editor #ed-live { flex: 1 1 100%; order: 9; min-height: 44px; }
+  #editor #ed-tvmore { display: flex; flex-direction: column; gap: 4px; padding-bottom: 6px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
 }
 #editor .ed-titlerow h3 { flex: 1; min-width: 0; }
 #editor .ed-movebtns { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; flex: none; }
@@ -584,8 +612,8 @@ function build() {
       <button id="ed-xsession">Whole session as .json (history, save states, uploads)</button>
     </div></details>
     <span class="sep"></span>
-    <button id="ed-undo" title="Undo (⌘Z / Ctrl+Z)">↶ Undo</button>
-    <button id="ed-redo" title="Redo (⇧⌘Z / Ctrl+Y)">↷ Redo</button>
+    <button id="ed-undo" title="Undo (⌘Z / Ctrl+Z)">↶<span class="lbl"> Undo</span></button>
+    <button id="ed-redo" title="Redo (⇧⌘Z / Ctrl+Y)">↷<span class="lbl"> Redo</span></button>
     <button id="ed-snap" title="Save state: give the current state a name so it's easy to come back to, compare against or upload later (⌘S / Ctrl+S)">★ Save state</button>
     <span class="grow"></span>
     <button id="ed-read" title="Read the TV's 1D LUT for the picture mode on screen">Read TV</button>
@@ -695,7 +723,7 @@ function build() {
       <div class="ed-titlerow"><h3 class="ed-seltitle ed-wbhead"><span id="ed-wbtitle"></span><span class="ed-wbnum" id="ed-wbmove"><button data-wbmove="-1">‹</button><input id="ed-wbfinelv" type="text" inputmode="numeric" autocomplete="off" spellcheck="false"><span id="ed-wbptname"></span><button data-wbmove="1">›</button></span></h3>
         <span class="seg" id="ed-wbtabs"><button data-wbtab="220" class="small">220-point<span class="dot1"></span></button><button data-wbtab="877" class="small">877-point<span class="dot1"></span></button><button data-wbtab="22" class="small">22-point<span class="dot1"></span></button><button data-wbtab="2" class="small">2-point<span class="dot1"></span></button></span></div>
       <div id="ed-wbreach" class="ed-wbreach"></div>
-      <div class="ed-wbline" id="ed-cmpline"><button id="ed-cmpopen" title="Fill this screen with what the TV should show for the bars on the TV, and adjust from there: for a phone held next to the TV. Match its brightness to the TV on a full field first">◐ Compare on this screen</button><span class="small muted">phone next to the TV: match by eye</span></div>
+      <div class="ed-wbline" id="ed-cmpline"><button id="ed-cmpopen" title="Fill this screen with what the TV should show for the bars on the TV, and adjust from there: for a phone held next to the TV. Match its brightness to the TV on a full field first">◐ Compare on this screen</button><span class="small muted ed-cmpsub">phone next to the TV: match by eye</span></div>
       <div class="ed-wbnote" id="ed-wbinputnote" hidden><span></span> <button class="small" id="ed-wbtovideo">Switch to video range</button></div>
       <div class="ed-wbline adv-ranges" id="ed-wbfine" hidden><span id="ed-wbspreadbox">Spread <span class="seg" id="ed-wbspread"></span></span></div>
       <div class="ed-wbnote" id="ed-wbblack" hidden><span></span> <button class="small" id="ed-wbunlock"></button></div>
@@ -711,7 +739,7 @@ function build() {
           <button id="ed-wblg"><b>Put back LG's 22 points</b><span class="d">At the rows the TV uses, row = 942 × level. Added points go; the other values stay.</span></button>
           <button id="ed-wbinput"><b>Line up with the input signal</b><span class="d">Each level moves to the row that level of your source reads. Use it if Contrast isn't 85: LG's rows were only measured there.</span></button>
         </div></details></div>
-      <div class="ed-wbline">Chart <span class="seg" id="ed-wbchart"><button data-wbchart="table" class="small" title="The whole table, as set in ⚙ Chart">Table</button><button data-wbchart="wb" class="small" title="Only what white balance adds or takes away">WB change</button></span><button id="ed-wbfit" class="small" title="Zoom the chart to the rows this slider changes (F)">Zoom to these rows</button></div>
+      <div class="ed-wbline" id="ed-wbchartline">Chart <span class="seg" id="ed-wbchart"><button data-wbchart="table" class="small" title="The whole table, as set in ⚙ Chart">Table</button><button data-wbchart="wb" class="small" title="Only what white balance adds or takes away">WB change</button></span><button id="ed-wbfit" class="small" title="Zoom the chart to the rows this slider changes (F)">Zoom to these rows</button></div>
       <div id="ed-wbpush" class="ed-wbpush" hidden></div>
       <div id="ed-wbwarn" class="ed-wbwarn" hidden><span id="ed-wbwarntext"></span> <button id="ed-wbinstead" class="small" title="Takes the same amount off all three, so the colour change stays and nothing is cut off">Lower the other two instead</button></div>
       <div class="ed-wbline"><details class="menu" id="ed-wbresetmenu"><summary title="Put white balance sliders back to 0. Only white balance: the table underneath stays">Reset ▾</summary><div class="menu-body rich">
@@ -814,7 +842,7 @@ function build() {
   $('ed-legend').innerHTML = CH.map((c, i) => `<label style="color:${CH_COL[i]}"><input type="checkbox" data-show="${i}">${['Red', 'Green', 'Blue'][i]}</label>`).join('');
   $('ed-helpbox').innerHTML = `<div class="row" style="margin:0 0 6px"><b>Getting started</b><span class="grow"></span><button id="ed-helpclose" class="small">Close</button></div>
 <ol>
-<li><b>See changes as you make them.</b> Press <b>● Continuous upload</b> (top right): every edit is written to the TV straight away. Or edit first and press <b>Upload</b> when you're done.</li>
+<li><b>See changes as you make them.</b> Press <b>● Continuous upload</b>: every edit is written to the TV straight away. Or edit first and press <b>Upload</b> when you're done.</li>
 <li><b>Show a test pattern</b> on the TV, such as near-black steps: <b>Pattern on the TV</b> above the chart draws one with no pattern source. (The Practice TV shows its screen there.)</li>
 <li><b>Pick a level that looks wrong on the TV:</b> click it in the strip under the chart or on the chart, or step with <b>‹ ›</b> on either side of the level number (← →). Go by the screen, not the numbers: a good table often has uneven steps, because it evens out the panel.</li>
 <li><b>Fix it</b> with the sliders on the right. <b>Luminance</b> makes the level brighter or darker; <b>Red</b>, <b>Green</b> and <b>Blue</b> change its tint. <b>Step</b> is how far one press goes. A level never moves the ones next to it. <b>877-point</b> works the same, with one point for every 10-bit code.</li>
@@ -1809,7 +1837,7 @@ function load(words, label, meta = {}) {
   if (S.live.on) pauseLive('a different LUT was loaded; start it again to upload that one');
   if (!S.sel && wbOpen()) wbStart();
   if (!S.sel) select({ lo: 0, hi: 0, anchor: 0, code: null }, { reveal: false, wb: false });
-  after(null, `Loaded ${label}${App.practice && !S.live.on ? '. Press ● Continuous upload to Practice TV (top right): every edit then shows on the simulated screen above the chart as you make it' : ''}`);
+  after(null, `Loaded ${label}${App.practice && !S.live.on ? '. Press ● Continuous upload to Practice TV: every edit then shows on the simulated screen above the chart as you make it' : ''}`);
 }
 function loadRecord(rec, what) {
   let w;
@@ -3143,6 +3171,22 @@ function renderCompare() {
   $('ed-cmpmsg').textContent = why || (m ? m.textContent : '');
   $('ed-cmpmsg').className = !why && m && m.classList.contains('bad') ? 'bad' : '';
 }
+// Phones: Save state, Read TV and Upload move into the TV menu (shown as More ▾); the bar keeps Open, Export, undo / redo
+// and continuous upload. The same buttons move, so their handlers and states stay as they are.
+const PHONE = matchMedia('(max-width: 760px)');
+function placeBar() {
+  const menu = $('ed-tvmenu'), body = menu.querySelector('.menu-body'), btns = ['ed-snap', 'ed-read', 'ed-upload'].map($);
+  if (PHONE.matches) {
+    let box = $('ed-tvmore');
+    if (!box) { box = document.createElement('div'); box.id = 'ed-tvmore'; body.prepend(box); }
+    box.append(...btns);
+    menu.querySelector('summary').textContent = 'More ▾';
+  } else {
+    $('ed-redo').after(btns[0]);
+    $('ed-livehint').previousElementSibling.before(btns[1], btns[2]);
+    menu.querySelector('summary').textContent = 'TV ▾';
+  }
+}
 // − / +: one step on press, then repeats while held (as a key does).
 function cmpRepeat(dir) {
   clearTimeout(CMP.rep); CMP.rep = 0;
@@ -3156,6 +3200,8 @@ function wireCompare() {
   if (App.pattern && 'boost' in App.pattern) { pb.value = String(App.pattern.boost); pb.onchange = () => { App.pattern.boost = +pb.value; }; }
   else pb.closest('.line').hidden = true;
   $('ed-cmpopen').onclick = cmpOpen;
+  placeBar(); PHONE.addEventListener('change', placeBar);
+  $('ed-tvmenu').addEventListener('click', e => { if (e.target.closest('#ed-tvmore button')) $('ed-tvmenu').open = false; });
   $('ed-cmpclose').onclick = cmpClose;
   $('ed-cmpprev').onclick = () => wbStep(-1);
   $('ed-cmpnext').onclick = () => wbStep(1);

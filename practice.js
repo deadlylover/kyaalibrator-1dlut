@@ -220,9 +220,9 @@ function mount(el) {
     <div class="row pr-ctl">
       <b title="Simulated: test pattern → the 1D LUT of the mode on screen → the panel">Practice TV</b>
       <label>Pattern <select id="pr-pat">${PATTERNS.map(p => `<option value="${p.id}">${p.name(...ends())}</option>`).join('')}</select></label>
-      <label title="Brightens the preview so you can see shadow steps on a normal monitor. It isn't on the &quot;TV&quot;">Boost <select id="pr-boost">${[1, 4, 16, 64].map(b => `<option value="${b}">${b}×</option>`).join('')}</select></label>
       <label title="Like pressing the remote's picture-mode button">Mode <select id="pr-mode">${MODES.map(m => `<option value="${m}">${L.pictureModeName(m)}</option>`).join('')}</select></label>
       <details class="menu" id="pr-more"><summary title="Panel, picture-mode reporting, reset">⚙ TV ▾</summary><div class="menu-body">
+        <label title="Brightens this simulated screen (light × this) so shadow steps show on a dim or LCD monitor. It isn't on the &quot;TV&quot;">Brighten the screen <select id="pr-boost">${[1, 4, 16, 64].map(b => `<option value="${b}">${b === 1 ? 'off (1×)' : `${b}×`}</option>`).join('')}</select></label>
         <label title="The measured C4 is a real panel with no corrections: a blue-white and crushed, green-yellow shadows">Panel <select id="pr-panel">${PANELS.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></label>
         <label title="2024 and later TVs refuse to tell apps the picture mode; then you pick it yourself"><input type="checkbox" id="pr-hide"> TV hides its picture mode (like 2024+ TVs)</label>
         <label title="On an LG C4 the 1D LUT applies to its own test pattern (iTPG), as measured. Off: the pattern skips the table, to see the difference"><input type="checkbox" id="pr-itpg1d-menu"> LG test pattern goes through the 1D LUT (as measured on a C4)</label>
@@ -234,7 +234,7 @@ function mount(el) {
     <canvas id="pr-screen" width="1600" height="420"></canvas>`;
   const $ = id => el.querySelector('#' + id), cv = $('pr-screen');
   cv.style.height = '210px'; cv.style.background = '#000';
-  $('pr-pat').onchange = () => { const p = PATTERNS.find(x => x.id === $('pr-pat').value); $('pr-boost').value = p.boost; draw(); };
+  $('pr-pat').onchange = draw;
   $('pr-boost').onchange = draw;
   $('pr-mode').onchange = () => setMode($('pr-mode').value);
   $('pr-panel').onchange = () => setPanel($('pr-panel').value);
@@ -249,7 +249,7 @@ function mount(el) {
     if (yes) reset();
   };
   document.addEventListener('click', e => { if ($('pr-more') && !$('pr-more').contains(e.target)) $('pr-more').open = false; });
-  $('pr-boost').value = 16;
+  $('pr-boost').value = 1;
   const pattern = () => PATTERNS.find(x => x.id === $('pr-pat').value);
   // LG test pattern: the panel stretched over the whole strip above the labels, as the editor's view of a real TV's
   // pattern draws it (wide bars are easier to judge than a small 16:9 picture). → { x, y, w, h } in canvas units.

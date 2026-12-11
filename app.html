@@ -22,6 +22,14 @@
   :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6e6e73; --bg: #fff; --card: #f5f5f7; --line: #d2d2d7; --accent: #0071e3; --bad: #c4291c; --ok: #1a7f37; --try: #d9480f; }
   @media (prefers-color-scheme: dark) { :root { --fg: #f5f5f7; --muted: #a1a1a6; --bg: #111; --card: #1c1c1e; --line: #3a3a3c; --accent: #4ea1ff; --bad: #ff6b5e; --ok: #4cc764; --try: #e8590c; } }
   html.black, html.black body { background: #000; }
+  @media (max-width: 760px) {
+    /* Phones, connected: the folded bar keeps the status and picture mode; model and firmware are in the log. Color Gamut
+       → Auto shows once an upload or continuous upload has left the TV on Native (or after pressing it). */
+    body.compact #info tr[data-k="model"], body.compact #info tr[data-k="firmware"] { display: none !important; }
+    body.compact #gamutRow:has(#gamutStatus.muted) { display: none !important; }
+  }
+  /* Touch: bigger targets; 16 px text in fields, or iPhone Safari zooms the page when one is tapped. */
+  @media (pointer: coarse) { button, summary, select { min-height: 36px; } details.menu > summary { display: inline-flex; align-items: center; } input[type=text], input[type=number], select { font-size: 16px; } }
   @media (max-width: 760px) { details.menu > .menu-body { position: fixed; left: 8px; right: 8px; top: 12vh; min-width: 0; max-height: 76vh; overflow: auto; } }
   [hidden] { display: none !important; }
   body { font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); max-width: 880px; margin: 24px auto; padding: 0 16px; }
@@ -185,7 +193,7 @@
 </script>
 <script src="lut.js?v=19"></script>
 <script src="practice-c4.js?v=1"></script>
-<script src="practice.js?v=9"></script>
+<script src="practice.js?v=10"></script>
 <script>
 if (!globalThis.LGLUT) throw new Error('lut.js did not load (stale cache?) — reload the page');
 const { decode1DLUT, cube1DText, upload1DBody, calStartBody, calEndBody, calPictureMode } = globalThis.LGLUT;
@@ -317,7 +325,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=36';
+  s.src = 'editor.js?v=37';
   s.onerror = () => { ed.innerHTML = '<h2>4 · Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }
@@ -504,7 +512,7 @@ async function loadInfo() {
     const m = await screenMode();
     rows.push(['Picture mode', m.source === 'tv' ? (m.mode ? `${modeName(m.mode)} · ${m.mode}` : 'not reported') : "this TV doesn't let apps read it: pick it below"]);
   } catch (e) { rows.push(['Picture mode', `not reported (${e.message})`]); }
-  $('info').innerHTML = rows.map(([k, v]) => `<tr><th class="muted">${k}</th><td>${String(v).replace(/[<&]/g, c => ({ '<': '&lt;', '&': '&amp;' })[c])}</td></tr>`).join('');
+  $('info').innerHTML = rows.map(([k, v]) => `<tr data-k="${k.toLowerCase().replace(/\W+/g, '-')}"><th class="muted">${k}</th><td>${String(v).replace(/[<&]/g, c => ({ '<': '&lt;', '&': '&amp;' })[c])}</td></tr>`).join('');
 }
 
 function showRead(rec, what) {
