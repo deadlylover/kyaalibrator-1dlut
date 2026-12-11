@@ -1201,7 +1201,7 @@ function renderPattern() {
   if (pat.error) { t = `${t ? `${t} · ` : ''}⚠ ${pat.error}`; cls = 'small bad'; }
   else if (pat.paused && pat.want) t += ` · paused`;
   else if (pat.sending) t += ` · sending…`;
-  else if (pat.shown) t += ` · on ${where}`;
+  else if (pat.shown) t += ` · on ${where} · Esc turns it off, and so do ${Math.round(cal.idleMs / 60000)} min with no activity in this page`;
   else if (pat.idleOff) t += ` · went off after ${pat.idleOff} min with no activity`;
   if (patUI.kind !== 'off' && !pat.error) t += practice ? ' · the code → row is assumed, as on a real TV' : ' · checked on one LG C4 only';
   info.className = cls; info.textContent = t;
