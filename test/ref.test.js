@@ -24,8 +24,8 @@ test('mix: the two codes around the light, the share in between', () => {
     const got = (1 - f) * R.shown(c, decode) + f * R.shown(c + 1, decode);
     assert.ok(Math.abs(got - L0) < 1e-12 * Math.max(1, 1 / L0), `${decode} ${L0}`);
   }
-  assert.deepStrictEqual(R.mix(0), { c: 0, f: 0 });
-  assert.deepStrictEqual(R.mix(1), { c: 255, f: 0 });
+  assert.deepStrictEqual(R.mix(0), { c: 0, f: 0, hi: 1 });
+  assert.deepStrictEqual(R.mix(1), { c: 255, f: 0, hi: 255 });
 });
 
 test('paint: each 64 × 64 tile averages to the light, near black included', () => {
@@ -48,4 +48,33 @@ test('bars: equal widths, the last takes the rest', () => {
   assert.strictEqual(b.length, 9); assert.strictEqual(b[0].x0, 0); assert.strictEqual(b[8].x1, 1000);
   for (let i = 1; i < 9; i++) assert.strictEqual(b[i].x0, b[i - 1].x1);
   assert.ok(b.slice(0, 8).every(r => r.x1 - r.x0 === 111));
+});
+
+test('bt1886 with a black: black at lb, white at 1, 2.4 power of (V + b)', () => {
+  const o = { gamma: 'bt1886', lb: 5e-5 };
+  assert.ok(Math.abs(R.light(64, o) - 5e-5) < 1e-15);
+  assert.ok(Math.abs(R.light(940, o) - 1) < 1e-12);
+  // 0.005 nit black at 100 nit: 8-bit 17 is about 0.009 nit, 24 about 0.083 nit.
+  assert.ok(Math.abs(R.light(68, o) * 100 - 0.0090) < 0.0005, String(R.light(68, o) * 100));
+  assert.ok(Math.abs(R.light(96, o) * 100 - 0.083) < 0.003, String(R.light(96, o) * 100));
+  assert.ok(Math.abs(R.light(502, { gamma: 'bt1886', lb: 0 }) - 0.5 ** 2.4) < 1e-12);
+});
+
+test('floor: light below the floor code mixes black with it, and still averages right', () => {
+  const codes = [68, 72, 80, 96, 120, 502];
+  for (const floor of [2, 3, 5]) {
+    const img = canvas(R.N * codes.length);
+    R.paint(img, codes.map((code, i) => ({ x0: i * R.N, x1: (i + 1) * R.N, code })), { floor });
+    codes.forEach((code, i) => {
+      const want = R.light(code), seen = new Set();
+      for (let y = 0; y < R.N; y++) for (let x = i * R.N; x < (i + 1) * R.N; x++) seen.add(img.data[(y * img.width + x) * 4]);
+      for (const v of seen) assert.ok(v === 0 || v >= floor, `floor ${floor} code ${code} uses ${v}`);
+      const got = avg(img, i * R.N, (i + 1) * R.N);
+      const { c, hi } = R.mix(want, 'srgb', floor), step = R.shown(hi) - R.shown(c);
+      assert.ok(Math.abs(got - want) <= step / 8192 + 1e-15, `floor ${floor} code ${code}: ${got} vs ${want}`);
+    });
+  }
+  const img = canvas(R.N);
+  R.paint(img, [{ x0: 0, x1: R.N, raw: 3 }]);
+  assert.ok(img.data.every((v, i) => (i % 4 === 3 ? v === 255 : v === 3)));
 });

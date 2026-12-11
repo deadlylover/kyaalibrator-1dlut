@@ -1371,6 +1371,9 @@
   // is already 0.03 %), so each patch mixes two neighbouring codes pixel by pixel (64 × 64 ordered dither) in the share
   // whose average is the light exactly (to 1/4096 of a step). decode: how the screen shows sRGB ('srgb' = the sRGB
   // curve, as Apple's colour management does; '2.2' = a plain power 2.2).
+  // gamma 'bt1886' is the full BT.1886 curve with a black above 0: L = a · (V + b)^2.4, lb = black / white (0.005 nit
+  // at 100 nit = 5e-5), so black shows at lb and white at 1. floor: the first 8-bit code the screen really shows (a
+  // phone may show code 1 as black); light below it mixes black with that code instead of with code 1.
   const REF_N = 64;
   const REF_BAYER = (() => {
     let m = [[0]];
@@ -1381,28 +1384,36 @@
     }
     return Float32Array.from(m.flat(), k => (k + 0.5) / (REF_N * REF_N));
   })();
-  const REF_GAMMAS = Object.freeze(['2.4', '2.2', 'srgb']), REF_DECODES = Object.freeze(['srgb', '2.2']);
+  const REF_GAMMAS = Object.freeze(['2.4', '2.2', 'srgb', 'bt1886']), REF_DECODES = Object.freeze(['srgb', '2.2']);
   const srgbToLinear = x => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4);
   const refLevel = (code, { black = 64, white = 940 } = {}) => Math.min(1, Math.max(0, (code - black) / (white - black)));
-  function refLight(code, { gamma = '2.4', black = 64, white = 940 } = {}) {
+  const REF_LB = 5e-5;   // 0.005 nit black at 100 nit white
+  function refLight(code, { gamma = '2.4', black = 64, white = 940, lb = REF_LB } = {}) {
     const v = refLevel(code, { black, white });
+    if (gamma === 'bt1886') {
+      const k = Math.min(0.5, Math.max(0, lb)) ** (1 / 2.4);
+      return (1 - k) ** 2.4 * (v + k / (1 - k)) ** 2.4;
+    }
     return gamma === 'srgb' ? srgbToLinear(v) : v ** Number(gamma);
   }
   const refShown = (c, decode = 'srgb') => (decode === '2.2' ? (c / 255) ** 2.2 : srgbToLinear(c / 255));
-  // The 8-bit code c below light L and the share f of pixels one code up: f · shown(c + 1) + (1 − f) · shown(c) = L.
-  function refMix(L, decode = 'srgb') {
-    if (!(L > 0)) return { c: 0, f: 0 };
-    if (L >= 1) return { c: 255, f: 0 };
+  // The 8-bit code c below light L and the share f of pixels at hi (one code up): f · shown(hi) + (1 − f) · shown(c) = L.
+  // Below the floor's light: black and the floor code.
+  function refMix(L, decode = 'srgb', floor = 1) {
+    if (!(L > 0)) return { c: 0, f: 0, hi: 1 };
+    if (L >= 1) return { c: 255, f: 0, hi: 255 };
+    if (floor > 1 && floor < 255 && L < refShown(floor, decode)) return { c: 0, f: L / refShown(floor, decode), hi: floor };
     let lo = 0, hi = 255;
     while (hi - lo > 1) { const m = (lo + hi) >> 1; if (refShown(m, decode) <= L) lo = m; else hi = m; }
     const a = refShown(lo, decode), b = refShown(lo + 1, decode);
-    return { c: lo, f: (L - a) / (b - a) };
+    return { c: lo, f: (L - a) / (b - a), hi: lo + 1 };
   }
   // Paint full-height regions [{ x0, x1, code }] into RGBA pixels { data, width, height } (device pixels, 1:1).
+  // A region with raw instead of code is that 8-bit value as it is (the screen's own black check).
   function refPaint(img, regions, opts = {}) {
     const { data: d, width: W, height: H } = img, M = REF_N - 1;
     const regs = regions.map(r => {
-      const { c, f } = refMix(refLight(r.code, opts), opts.decode), hi = Math.min(255, c + 1), rows = [];
+      const { c, f, hi } = r.raw !== undefined ? { c: r.raw, f: 0, hi: r.raw } : refMix(refLight(r.code, opts), opts.decode, opts.floor), rows = [];
       for (let y = 0; y < REF_N; y++) {
         const row = new Uint8Array(REF_N);
         for (let x = 0; x < REF_N; x++) row[x] = f > REF_BAYER[y * REF_N + x] ? hi : c;
@@ -1451,7 +1462,7 @@
       GRIDS: WB_GRIDS, grid: wbGrid, gridRow: wbGridRow, setFineKept: wbFineSetKept, finePush: wbFinePush, gridRepairs: wbGridRepairs,
     },
     History,
-    ref: { N: REF_N, BAYER: REF_BAYER, GAMMAS: REF_GAMMAS, DECODES: REF_DECODES, level: refLevel, light: refLight, shown: refShown, mix: refMix, paint: refPaint, bars: refBars },
+    ref: { N: REF_N, BAYER: REF_BAYER, LB: REF_LB, GAMMAS: REF_GAMMAS, DECODES: REF_DECODES, level: refLevel, light: refLight, shown: refShown, mix: refMix, paint: refPaint, bars: refBars },
     itpg: {
       LIMITS: ITPG, COMMANDS: PTN, TYPES: PTN_TYPES, map: itpgMap, codeForRow,
       window: itpgWindow, gradation: itpgGradation, show: itpgShow, off: itpgOff, check: itpgCheck, checkPattern: itpgCheckPattern,

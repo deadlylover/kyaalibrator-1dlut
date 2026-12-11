@@ -3140,6 +3140,14 @@ function cmpClose() {
   if (App.awake) App.awake('compare', false);
   renderSoon();
 }
+// Target and the phone's black, as the reference page (ref.html) on this phone saved them; its defaults otherwise.
+function cmpRefOpts() {
+  let p = {};
+  try { p = JSON.parse(App.store.get('lgweblut.ref') || '{}') || {}; } catch {}
+  const o = { gamma: L.ref.GAMMAS.includes(p.gamma) ? p.gamma : 'bt1886', decode: L.ref.DECODES.includes(p.decode) ? p.decode : 'srgb',
+    lb: (Number.isFinite(p.lb) ? p.lb : 0.005) / (Number.isFinite(p.lw) && p.lw >= 10 ? p.lw : 100), floor: Number.isInteger(p.floor) ? p.floor : 1 };
+  return o;
+}
 // The bars as the TV has them, in this canvas's pixels.
 function cmpRegions(W) {
   const v = App.pattern && App.pattern.bars ? App.pattern.bars() : null;
@@ -3148,13 +3156,13 @@ function cmpRegions(W) {
 function cmpDraw() {
   const cv = $('ed-cmpcv'), dpr = window.devicePixelRatio || 1, cw = window.innerWidth, ch = window.innerHeight;
   const W = Math.round(cw * dpr), H = Math.round(ch * dpr), regs = cmpRegions(W);
-  const key = `${W}x${H}|${regs.map(r => `${r.x0}:${r.code}`).join(',')}`;
+  const key = `${W}x${H}|${regs.map(r => `${r.x0}:${r.code}`).join(',')}|${App.store.get('lgweblut.ref') || ''}`;
   if (key !== CMP.key) {   // only when the bars change: a full repaint is a few million pixels
     CMP.key = key;
     cv.style.width = `${cw}px`; cv.style.height = `${ch}px`;
     if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
     const g = cv.getContext('2d', { alpha: false }), img = g.createImageData(W, H);
-    L.ref.paint(img, regs);
+    L.ref.paint(img, regs, cmpRefOpts());
     g.putImageData(img, 0, 0);
   }
   $('ed-cmplabels').innerHTML = regs.map(r => `<span class="${r.pick ? 'pick' : ''}" style="left:${((r.x0 + r.x1) / 2 / W) * 100}%">${r.code === L.itpg.LIMITS.BLACK ? 'black' : r.code % 4 ? r.code : r.code / 4}</span>`).join('');

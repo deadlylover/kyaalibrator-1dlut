@@ -52,7 +52,11 @@
   #hud .lab { padding: 0 6px; min-width: 9em; text-align: center; }
   #labels { position: absolute; inset: 0; pointer-events: none; transition: opacity .3s; }
   #labels.gone { opacity: 0; }
-  #labels span { position: absolute; top: calc(10px + env(safe-area-inset-top)); transform: translateX(-50%); color: #555; font: 13px -apple-system, sans-serif; }
+  #labels span { position: absolute; top: calc(10px + env(safe-area-inset-top)); transform: translateX(-50%); color: #3a3a3a; font: 13px -apple-system, sans-serif; }
+  #labels.check.gone { opacity: 1; }
+  #labels.check span { color: #888; font-size: 17px; }
+  #labels .floor { color: var(--accent) !important; font-weight: 700; }
+  #show.check #h-down, #show.check #h-up, #show.check #h-step { display: none; }
   body.showing { overflow: hidden; }
 </style>
 </head>
@@ -87,7 +91,15 @@
 </section>
 
 <section>
-  <h2>3 · Compare near black</h2>
+  <h2>3 · Check the phone's black</h2>
+  <p class="small">Phones often show their first few steps above black as black. With the brightness from step 2, in the dark,
+    tap the first bar that isn't black. Near black is then drawn from that step up.</p>
+  <div class="row small muted num" id="floorinfo"></div>
+  <div class="row"><button class="primary" id="go-check">Check black</button></div>
+</section>
+
+<section>
+  <h2>4 · Compare near black</h2>
   <p class="small">Nine grey bars from black up, like LG's test pattern Bars when the picked level is near black. Put both side by side and judge which bars you can tell apart, and how bright each looks.</p>
   <div class="row small">
     <span class="seg" id="steps">
@@ -105,10 +117,15 @@
     <div class="row small">
       <label>The TV should follow
         <select id="gamma">
-          <option value="2.4">BT.1886 (gamma 2.4 on an OLED)</option>
+          <option value="bt1886">BT.1886 with a black level</option>
+          <option value="2.4">BT.1886 with black at 0 (gamma 2.4)</option>
           <option value="2.2">Gamma 2.2</option>
           <option value="srgb">sRGB</option>
         </select></label>
+    </div>
+    <div class="row small" id="blackrow">
+      <label>Black <input type="number" id="lb" min="0" max="1" step="0.001" inputmode="decimal"> nit</label>
+      <label>TV white <input type="number" id="lw" min="10" max="1000" step="1" inputmode="numeric"> nit</label>
     </div>
     <div class="row small">
       <label>This screen shows sRGB with
@@ -117,7 +134,7 @@
           <option value="2.2">gamma 2.2</option>
         </select></label>
     </div>
-    <p class="small muted">Codes are 10-bit video levels: 64 is black, 940 is white, as LG's test pattern and the editor use them. Each level is drawn as the light it should give, as a share of this screen's white, and the browser's colour management takes it to the panel. Near black that light is finer than the screen's 8-bit steps, so each bar mixes two neighbouring steps pixel by pixel to the exact average; at normal distance it looks even. The phone's own near black isn't perfect either: treat it as a guide, not a measurement.</p>
+    <p class="small muted">Codes are 10-bit video levels: 64 is black, 940 is white, as LG's test pattern and the editor use them. BT.1886 with a black level lifts the first steps above black the way a TV with that black would show them (0.005 nit at 100 nit white: 8-bit 17 is about 0.009 nit, 24 about 0.08 nit); with black at 0, 17 is about 0.0002 nit, which no phone shows. Each level is drawn as the light it should give, as a share of this screen's white, and the browser's colour management takes it to the panel. Near black that light is finer than the screen's 8-bit steps, so each bar mixes two neighbouring steps pixel by pixel to the exact average; at normal distance it looks even. The phone's own near black isn't perfect either: treat it as a guide, not a measurement.</p>
   </details>
 </section>
 
@@ -133,32 +150,51 @@
   </div>
 </div>
 
-<script src="lut.js?v=19"></script>
+<script src="lut.js?v=20"></script>
 <script>
 'use strict';
 const BLACK = 64, WHITE = 940, MAX = 1023, COUNT = 9;
 const $ = id => document.getElementById(id);
-const S = { kind: 'full', code: 940, first: BLACK, step: 4, gamma: '2.4', decode: 'srgb' };
+const S = { kind: 'full', code: 940, first: BLACK, step: 4, gamma: 'bt1886', decode: 'srgb', lb: 0.005, lw: 100, floor: 1 };
+// Kept on this phone (and read by the editor's Compare view): the target and the black check.
+const PREF = 'lgweblut.ref';
+function loadPrefs() {
+  let p = {};
+  try { p = JSON.parse(localStorage.getItem(PREF) || '{}') || {}; } catch (e) { /* none */ }
+  if (LGLUT.ref.GAMMAS.includes(p.gamma)) S.gamma = p.gamma;
+  if (LGLUT.ref.DECODES.includes(p.decode)) S.decode = p.decode;
+  if (Number.isFinite(p.lb) && p.lb >= 0 && p.lb <= 1) S.lb = p.lb;
+  if (Number.isFinite(p.lw) && p.lw >= 10 && p.lw <= 1000) S.lw = p.lw;
+  if (Number.isInteger(p.floor) && p.floor >= 1 && p.floor <= 32) S.floor = p.floor;
+}
+function savePrefs() {
+  try { localStorage.setItem(PREF, JSON.stringify({ gamma: S.gamma, decode: S.decode, lb: S.lb, lw: S.lw, floor: S.floor })); } catch (e) { /* private mode: fine */ }
+}
+loadPrefs();
 
 // ---- state in the URL (#k=bars&first=64&step=4&code=940&g=2.4&d=srgb), so a link opens the same thing ----
 function readHash() {
   const q = new URLSearchParams(location.hash.slice(1)), int = (k, lo, hi) => { const v = Number(q.get(k)); return q.has(k) && Number.isInteger(v) && v >= lo && v <= hi ? v : null; };
-  if (q.get('k') === 'bars' || q.get('k') === 'full') S.kind = q.get('k');
+  if (['bars', 'full', 'check'].includes(q.get('k'))) S.kind = q.get('k');
   const c = int('code', 0, MAX), f = int('first', 0, MAX), s = int('step', 1, 4);
   if (c !== null) S.code = c;
   if (f !== null) S.first = f;
   if (s === 1 || s === 4) S.step = s;
-  if (['2.4', '2.2', 'srgb'].includes(q.get('g'))) S.gamma = q.get('g');
+  if (LGLUT.ref.GAMMAS.includes(q.get('g'))) S.gamma = q.get('g');
+  const lb = Number(q.get('lb')), lw = Number(q.get('lw'));
+  if (q.has('lb') && lb >= 0 && lb <= 1) S.lb = lb;
+  if (q.has('lw') && lw >= 10 && lw <= 1000) S.lw = lw;
   if (['srgb', '2.2'].includes(q.get('d'))) S.decode = q.get('d');
   return q.get('show') === '1';
 }
 function writeHash(show) {
-  const h = `k=${S.kind}&code=${S.code}&first=${S.first}&step=${S.step}&g=${S.gamma}&d=${S.decode}${show ? '&show=1' : ''}`;
+  const h = `k=${S.kind}&code=${S.code}&first=${S.first}&step=${S.step}&g=${S.gamma}${S.gamma === 'bt1886' ? `&lb=${S.lb}&lw=${S.lw}` : ''}&d=${S.decode}${show ? '&show=1' : ''}`;
   history.replaceState(null, '', '#' + h);
 }
 
 // ---- levels (lut.js: LGLUT.ref) ----
-const R = LGLUT.ref, ropts = () => ({ gamma: S.gamma, decode: S.decode });
+const R = LGLUT.ref, ropts = () => ({ gamma: S.gamma, decode: S.decode, lb: S.lb / S.lw, floor: S.floor });
+const CHECK = Array.from({ length: COUNT }, (_, i) => i);   // the black check: 8-bit 0 … 8 as they are
 const level = code => R.level(code);
 const light = code => R.light(code, ropts());
 
@@ -176,7 +212,8 @@ const barCodes = () => Array.from({ length: COUNT }, (_, i) => Math.min(MAX, S.f
 
 // ---- drawing ----
 const cv = $('cv'), show = $('show');
-const regions = W => (S.kind === 'full' ? [{ x0: 0, x1: W, code: S.code }] : R.bars(barCodes(), W));
+const regions = W => (S.kind === 'full' ? [{ x0: 0, x1: W, code: S.code }]
+  : S.kind === 'check' ? R.bars(CHECK, W).map(r => ({ x0: r.x0, x1: r.x1, raw: r.code })) : R.bars(barCodes(), W));
 function draw() {
   const dpr = window.devicePixelRatio || 1, cw = window.innerWidth, ch = window.innerHeight;
   const W = Math.round(cw * dpr), H = Math.round(ch * dpr);
@@ -186,12 +223,15 @@ function draw() {
   R.paint(img, regs, ropts());
   g.putImageData(img, 0, 0);
   // Labels over the bars (dim; hidden with the controls).
-  $('labels').innerHTML = S.kind === 'bars' ? regs.map(r => `<span style="left:${((r.x0 + r.x1) / 2 / W) * 100}%">${codeName(r.code)}</span>`).join('') : '';
+  $('labels').className = S.kind === 'check' ? 'check' : '';
+  $('labels').innerHTML = S.kind === 'bars' ? regs.map(r => `<span style="left:${((r.x0 + r.x1) / 2 / W) * 100}%">${codeName(r.code)}</span>`).join('')
+    : S.kind === 'check' ? regs.map(r => `<span class="${r.raw === S.floor ? 'floor' : ''}" style="left:${((r.x0 + r.x1) / 2 / W) * 100}%">${r.raw}</span>`).join('') : '';
+  show.classList.toggle('check', S.kind === 'check');
   renderHud();
 }
 function renderHud() {
   const codes = barCodes();
-  $('h-lab').textContent = S.kind === 'full'
+  $('h-lab').textContent = S.kind === 'check' ? `Tap the first bar that isn't black` : S.kind === 'full'
     ? `${codeLong(S.code)} · ${fmtPct(light(S.code))}`
     : `bars ${codeName(codes[0])} … ${codeName(codes[COUNT - 1])}`;
   $('h-step').textContent = S.step === 4 ? '8-bit' : '10-bit';
@@ -224,11 +264,13 @@ function leave() {
   writeHash(false); renderForm();
 }
 function stepBy(n) {
+  if (S.kind === 'check') return;
   if (S.kind === 'full') S.code = Math.min(MAX, Math.max(0, S.code + n * S.step));
   else S.first = Math.min(MAX - (COUNT - 1) * S.step, Math.max(0, S.first + n * S.step));
   writeHash(true); draw(); poke();
 }
 function toggleStep() {
+  if (S.kind === 'check') return;
   S.step = S.step === 4 ? 1 : 4;
   if (S.kind === 'bars') S.first = Math.min(S.first, MAX - (COUNT - 1) * S.step);
   writeHash(true); draw(); poke();
@@ -238,7 +280,15 @@ $('h-close').onclick = e => { e.stopPropagation(); leave(); };
 $('h-down').onclick = e => { e.stopPropagation(); stepBy(-1); };
 $('h-up').onclick = e => { e.stopPropagation(); stepBy(1); };
 $('h-step').onclick = e => { e.stopPropagation(); toggleStep(); };
-show.addEventListener('click', () => { if ($('hud').classList.contains('gone')) poke(); else { clearTimeout(hudTimer); $('hud').classList.add('gone'); $('labels').classList.add('gone'); } });
+show.addEventListener('click', e => {
+  if (e.target.closest('#hud')) return;
+  if (S.kind === 'check') {   // a tap picks the bar under it: the phone shows that step and up
+    const i = Math.min(COUNT - 1, Math.floor(e.clientX / window.innerWidth * COUNT));
+    S.floor = Math.max(1, CHECK[i]); savePrefs(); draw(); poke();
+    $('h-lab').textContent = S.floor > 1 ? `Black up to ${S.floor - 1}; drawing from ${S.floor}` : 'Every step shows: nothing to change';
+    return;
+  }
+  if ($('hud').classList.contains('gone')) poke(); else { clearTimeout(hudTimer); $('hud').classList.add('gone'); $('labels').classList.add('gone'); } });
 // Swipe left / right steps the level.
 let sx = null;
 show.addEventListener('touchstart', e => { sx = e.touches.length === 1 ? e.touches[0].clientX : null; }, { passive: true });
@@ -274,6 +324,8 @@ function renderForm() {
     ? `8-bit ${codes.map(c => c / 4).join(', ')}`
     : `10-bit ${codes.join(', ')}`;
   $('gamma').value = S.gamma; $('decode').value = S.decode;
+  $('lb').value = S.lb; $('lw').value = S.lw; $('blackrow').hidden = S.gamma !== 'bt1886';
+  $('floorinfo').textContent = S.floor > 1 ? `This phone shows black up to step ${S.floor - 1}: near black is drawn from step ${S.floor}.` : 'Not checked, or every step shows.';
 }
 $('presets').onclick = e => { const b = e.target.closest('button[data-code]'); if (!b) return; S.code = Number(b.dataset.code); writeHash(false); renderForm(); };
 $('steps').onclick = e => {
@@ -285,8 +337,12 @@ $('steps').onclick = e => {
 const intField = (id, set) => $(id).addEventListener('change', () => { const v = Math.round(Number($(id).value)); if (Number.isFinite(v)) set(Math.min(MAX, Math.max(0, v))); writeHash(false); renderForm(); });
 intField('code', v => { S.code = v; });
 intField('first', v => { S.first = Math.min(v, MAX - (COUNT - 1) * S.step); });
-$('gamma').onchange = () => { S.gamma = $('gamma').value; writeHash(false); renderForm(); };
-$('decode').onchange = () => { S.decode = $('decode').value; writeHash(false); renderForm(); };
+$('gamma').onchange = () => { S.gamma = $('gamma').value; savePrefs(); writeHash(false); renderForm(); };
+$('decode').onchange = () => { S.decode = $('decode').value; savePrefs(); writeHash(false); renderForm(); };
+const numField = (id, lo, hi, set) => $(id).addEventListener('change', () => { const v = Number($(id).value); if (Number.isFinite(v) && v >= lo && v <= hi) set(v); savePrefs(); writeHash(false); renderForm(); });
+numField('lb', 0, 1, v => { S.lb = v; });
+numField('lw', 10, 1000, v => { S.lw = v; });
+$('go-check').onclick = () => enter('check');
 $('go-full').onclick = () => enter('full');
 $('go-bars').onclick = () => enter('bars');
 
