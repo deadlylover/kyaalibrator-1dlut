@@ -52,6 +52,7 @@
     background: color-mix(in srgb, var(--try) 12%, transparent); border: 1px solid color-mix(in srgb, var(--try) 45%, transparent); }
   button.try-btn { background: var(--try); border-color: var(--try); color: #fff; font-weight: 600; font-size: 15px; padding: 7px 16px; border-radius: 8px; }
   button.try-btn:hover:not(:disabled) { filter: brightness(1.08); }
+  .patbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 8px; }
   #practice { margin-top: 10px; } #practice .pr-ctl { margin: 6px 0; } #practice canvas { height: 210px; }
   /* Connected with the editor open: sections 1–3 fold into one slim bar (the editor has Read, Export and backups). */
   body.compact { margin-top: 10px; }
@@ -168,7 +169,7 @@
     if (st) { st.className = 'bad'; st.textContent = msg; }
   });
 </script>
-<script src="lut.js?v=13"></script>
+<script src="lut.js?v=14"></script>
 <script src="practice-c4.js?v=1"></script>
 <script src="practice.js?v=7"></script>
 <script>
@@ -272,6 +273,7 @@ function setConnected(on) {
   $('gamutRow').hidden = !canWrite();
   refreshButtons();
   setCompact();
+  renderPattern();
   emit('connection', on);
 }
 // Sections 1–3 fold into one slim bar while connected with the editor open.
@@ -294,7 +296,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=26';
+  s.src = 'editor.js?v=27';
   s.onerror = () => { ed.innerHTML = '<h2>4 · Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }
@@ -357,6 +359,7 @@ function openSocket(host) {
       if (ws === sock) {
         ws = null;
         if (cal.open) closeCalLocal('the TV disconnected (calibration mode may still be on: it is ended on the next connect)');
+        patLost();
         setConnected(false); setStatus('Disconnected.');
       }
     };
@@ -438,6 +441,7 @@ async function connect(asPractice = false) {
     if (practice) showPractice(true);
     log('registered');
     await endLeftoverSession(host);
+    await endLeftoverPattern(host);
     await loadInfo();
     if (practice) await read1D();   // straight to the editor: nothing to pair or protect on the Practice TV
   } catch (err) {
@@ -612,7 +616,7 @@ async function uploadRows(rows, opts = {}) {
   const label = opts.label || 'table';
   setBusy(true);
   try {
-    let calOpen = false, sent = false;   // calOpen: CAL_START went out and no CAL_END has been answered yet
+    let calOpen = false, sent = false, paused = false;   // calOpen: CAL_START went out and no CAL_END has been answered yet
     const at = step => e => { throw new Error(`${step}: ${e.message}`); };   // name the step a TV error came from
     try {
       // 1. Which memory: only the mode on screen, so the backup (GET reads the active mode) is of the same memory.
@@ -634,6 +638,7 @@ async function uploadRows(rows, opts = {}) {
 
       // 3. CAL_START → 1D_DPG_DATA → CAL_END. Outside calibration mode the TV answers a 1D write with success but
       //    doesn't apply it. CAL_END follows whenever CAL_START went out, answered or not (on its own it changes nothing).
+      await patPause(); paused = true;   // the LG test pattern goes off before calibration mode, back after
       calOpen = true;
       await request('externalpq/setExternalPqData', calStartBody(picMode), 30000).catch(at('CAL_START'));
       await request('externalpq/setExternalPqData', body, 30000).catch(at('1D_DPG_DATA'));
@@ -650,6 +655,7 @@ async function uploadRows(rows, opts = {}) {
           res.error = `${res.error ? `${res.error}; then ` : ''}CAL_END failed (${e.message}): the TV may still be in calibration mode. Reconnect and press Send CAL_END`;
         }
       }
+      if (paused) patResume();
     }
     if (!sent || calOpen) return res;
     res.ok = true;
@@ -758,7 +764,7 @@ async function startCalSession(opts = {}) {
   if (busy) { res.error = 'the TV is busy with another request'; return res; }
   if (cal.open) { res.error = 'a calibration session is already open'; return res; }
   setBusy(true);
-  let calSent = false;
+  let calSent = false, paused = false;
   try {
     const { mode, source } = await screenMode();
     if (!mode) throw new Error("this TV doesn't let apps read the picture mode: pick the one on screen in section 2");
@@ -773,6 +779,7 @@ async function startCalSession(opts = {}) {
     log(`backup taken (${mode}, ${backup.at})`);
     const verdict = opts.check ? await opts.check(backup) : true;
     if (verdict !== true) { res.aborted = String(verdict || 'stopped'); log(`continuous upload stopped before CAL_START: ${res.aborted}`); return res; }
+    await patPause(); paused = true;
     markCal(mode); calSent = true;
     await request('externalpq/setExternalPqData', calStartBody(picMode), 30000);
     Object.assign(cal, { open: true, mode, picMode, modeSource: source, expect: bytesOf(backup.data), startedAt: Date.now(), lastActivity: Date.now(), writing: false });
@@ -785,7 +792,7 @@ async function startCalSession(opts = {}) {
     if (calSent) {   // CAL_START went out but wasn't answered: end it (on its own CAL_END changes nothing)
       try { await request('externalpq/setExternalPqData', calEndBody(), 30000); log('CAL_END sent'); clearCalMark(); } catch (e2) { log(`CAL_END failed: ${e2.message}`); }
     }
-  } finally { setBusy(false); }
+  } finally { if (paused) patResume(); setBusy(false); }
   return res;
 }
 
@@ -986,7 +993,7 @@ setInterval(() => {
 const PAT_KINDS = [
   { id: 'off', name: 'Off', title: 'Show the input picture again' },
   { id: 'full', name: 'Full field', title: 'The whole screen at the picked level' },
-  { id: 'ladder', name: 'Ladder', title: 'The picked level and its neighbours as nine patches on black. The picked one is taller' },
+  { id: 'ladder', name: 'Ladder', title: 'The picked level and its neighbours as nine grey bars on black. The picked one is taller' },
   { id: 'ramp', name: 'Ramp', title: 'Steps from black up, one level each, holding the picked level' },
 ];
 const patUI = { el: null, kind: 'off', pick: null, asked: false };
@@ -1002,7 +1009,7 @@ function patBuild() {
   const T = LGLUT.itpg, k = patUI.kind, pick = patUI.pick;
   if (k === 'off' || !pick) return null;
   const { code } = T.codeForRow(pick.row), step = pick.bits === 10 ? 1 : 4;
-  return k === 'full' ? T.fullField(code) : k === 'ladder' ? T.ladder({ code, step, pickExtra: 120 }) : T.ramp({ code, step });
+  return k === 'full' ? T.fullField(code) : k === 'ladder' ? T.ladder({ code, step, height: 900, pickExtra: 400 }) : T.ramp({ code, step });
 }
 function patRefresh() {
   const p = patBuild();
@@ -1109,7 +1116,11 @@ const stamp = () => stampOf(lastRead.at);
 
 $('connect').onclick = () => connect(false);
 $('practiceBtn').onclick = () => connect(true);
-$('disconnect').onclick = async () => { if (cal.open) await endCalSession('Disconnect pressed'); if (ws) ws.close(); };
+$('disconnect').onclick = async () => {
+  if (pat.want || pat.shown || pat.sending) await patternOff('Disconnect pressed');
+  if (cal.open) await endCalSession('Disconnect pressed');
+  if (ws) ws.close();
+};
 $('forget').onclick = () => {
   const host = $('host').value.trim();
   store.remove(KEY_PREFIX + host);
@@ -1146,6 +1157,8 @@ window.LGApp = {
   // Live calibration session; events: cal ({ open, mode, startedAt, idleMs, endsIn, warnMs, reason? }).
   get cal() { return calInfo(); },
   startCalSession, calWrite, endCalSession, touchCal, setCalIdle,
+  // LG test pattern (iTPG); events: pattern ({ want, shown, sending, paused, error, idleOff }).
+  pattern: { mount: mountPattern, follow: followPattern, off: patternOff, pause: patPause, resume: patResume, get state() { return patInfo(); } },
 };
 if (WRITE_ENABLED) loadEditor();
 </script>

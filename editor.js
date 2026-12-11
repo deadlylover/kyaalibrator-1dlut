@@ -18,6 +18,8 @@
 //     then each change is written ~0.15 s after the last one with no banner; every write first checks the screen
 //     still shows what live last wrote (a picture-mode change would send writes to the hidden CAL_START mode). It
 //     ends (CAL_END) on Stop, the idle limit, a disconnect, another LUT loaded, or a failed check. Session autosaves to the parent's localStorage (lgweblut.editor.*) and exports to .json.
+//   Pattern on the TV (LG's test pattern, iTPG): app.html owns it (LGApp.pattern); this file only gives it a slot under
+//     the Practice TV and the picked row (syncPattern).
 (function () {
 'use strict';
 const L = globalThis.LGLUT, E = L && L.edit, W = L && L.wb, App = globalThis.LGApp, host = document.getElementById('editor');
@@ -497,6 +499,7 @@ function build() {
     <div class="ed-left">
       <div id="ed-prslot"></div>
       <div id="ed-prnote" class="ed-prnote small" hidden></div>
+      <div id="ed-patslot" hidden></div>
       <div class="ed-charthead">
         <span class="seg tools" id="ed-tools"></span>
         <span class="grow"></span>
@@ -2822,9 +2825,16 @@ function renderGuideFind() {
   const code = codeOfLevel(l, bits);
   $('ed-findinfo').textContent = `${bits === 8 ? `→ code ${code} ` : ''}→ row ${rowText(m.rowOfCode(code))} · Enter picks it`;
 }
+// "Pattern on the TV" (LG's test pattern, app.html owns it): it follows the picked row, in 8-bit or 10-bit steps.
+function syncPattern() {
+  if (!App.pattern) return;
+  const s = S.hist.size ? markSel() : null, pick = s ? { row: s.code ? s.code.x : Math.round((s.lo + s.hi) / 2), bits: S.prefs.bits } : null;
+  App.pattern.follow(pick);
+}
 function render() {
   renderTop();
   syncPractice();
+  syncPattern();
   if (!S.hist.size) return;
   renderBars();
   drawChart(); drawStrip(); drawNav(); drawTimeline();
@@ -3396,6 +3406,7 @@ function onKey(e) {
 // ---------------------------------------------------------------- start
 
 build();
+if (App.pattern) App.pattern.mount($('ed-patslot'));
 wire();
 rebuildMap();
 render();

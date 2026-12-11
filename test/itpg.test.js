@@ -74,6 +74,10 @@ test('the ladder stays within black…white and marks the pick', () => {
   assert.strictEqual(mid.bodies[1].startX, Math.floor((3840 - (5 * 400 + 4 * 20)) / 2));
   const tall = T.ladder({ code: 74, step: 2, pickExtra: 120 });
   assert.deepStrictEqual(tall.bodies.slice(1, -1).map(b => b.height), [400, 400, 400, 400, 520, 400, 400, 400, 400]);
+  assert.deepStrictEqual([tall.bodies[5].startY, tall.bodies[4].startY], [820, 880]);   // half above, half below
+  const bars = T.ladder({ code: 72, step: 4, height: 900, pickExtra: 400 });
+  assert.deepStrictEqual(bars.bodies.slice(1, -1).map(b => [b.startY, b.height]).slice(1, 4), [[630, 900], [430, 1300], [630, 900]]);
+  assert.strictEqual(T.ladder({ code: 72, height: 2000, pickExtra: 900 }).bodies[3].height, 2160);   // never past the panel
   assert.throws(() => T.ladder({ code: 74, count: 10 }), /count/);
   assert.throws(() => T.ladder({ code: 74, size: 500 }), /fit/);
 });

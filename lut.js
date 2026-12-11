@@ -1261,18 +1261,20 @@
   const patch = ({ code, background = ITPG.BLACK, area = 0.1, bool = false } = {}) =>
     ({ kind: 'patch', bodies: [itpgWindow({ id: 1, fill: code, ...windowRect(area) }), itpgWindow({ id: 0, fill: background }), itpgShow({ boxes: 2, bool })],
        codes: [code], pick: 0, background });
-  // Up to 9 square patches in a centred row on a full-screen background (window 0): the picked code and its
-  // neighbours `step` apart. The row shifts to stay within black…white when it can, so the pick isn't always in the
-  // middle. pickExtra makes the picked patch that much taller, so it can be told apart on the TV.
-  function ladder({ code, step = 4, count = 9, background = ITPG.BLACK, black = ITPG.BLACK, white = ITPG.WHITE, size = 400, gap = 20, pickExtra = 0, bool = false } = {}) {
+  // Up to 9 patches (size wide, height high; square by default) in a centred row on a full-screen background (window
+  // 0): the picked code and its neighbours `step` apart. The row shifts to stay within black…white when it can, so the
+  // pick isn't always in the middle. pickExtra makes the picked patch that much taller, half above and half below,
+  // so it stands out on the TV with no marker of another level near it.
+  function ladder({ code, step = 4, count = 9, background = ITPG.BLACK, black = ITPG.BLACK, white = ITPG.WHITE, size = 400, height = size, gap = 20, pickExtra = 0, bool = false } = {}) {
     intIn(code, 0, ITPG.MAX_CODE, 'code'); intIn(step, 1, ITPG.MAX_CODE, 'step'); intIn(count, 1, ITPG.WINDOWS - 1, 'count (patches)');
     let k = Math.min(Math.floor((count - 1) / 2), Math.max(0, Math.floor((code - black) / step)));
     k = Math.min(count - 1, Math.max(k, count - 1 - Math.max(0, Math.floor((white - code) / step))));
     const codes = Array.from({ length: count }, (_, i) => Math.max(0, Math.min(ITPG.MAX_CODE, code + (i - k) * step)));
-    const x0 = Math.floor((ITPG.PANEL_W - (count * size + (count - 1) * gap)) / 2), y = Math.floor((ITPG.PANEL_H - size) / 2);
+    const x0 = Math.floor((ITPG.PANEL_W - (count * size + (count - 1) * gap)) / 2), y = Math.floor((ITPG.PANEL_H - height) / 2);
     if (x0 < 0) throw new Error(`${count} patches of ${size} px don't fit on the panel`);
+    const tall = Math.min(ITPG.PANEL_H, height + pickExtra), ty = Math.floor((ITPG.PANEL_H - tall) / 2);
     const bodies = [itpgWindow({ id: 0, fill: background })];
-    codes.forEach((c, i) => bodies.push(itpgWindow({ id: i + 1, fill: c, x: x0 + i * (size + gap), y, w: size, h: Math.min(ITPG.PANEL_H - y, size + (i === k ? pickExtra : 0)) })));
+    codes.forEach((c, i) => bodies.push(itpgWindow({ id: i + 1, fill: c, x: x0 + i * (size + gap), y: i === k ? ty : y, w: size, h: i === k ? tall : height })));
     bodies.push(itpgShow({ boxes: count + 1, bool }));
     return { kind: 'ladder', bodies, codes, pick: k, background, step };
   }
