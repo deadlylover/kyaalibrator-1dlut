@@ -66,6 +66,8 @@
   button.try-btn { background: var(--try); border-color: var(--try); color: #fff; font-weight: 600; font-size: 15px; padding: 7px 16px; border-radius: 8px; }
   button.try-btn:hover:not(:disabled) { filter: brightness(1.08); }
   .patbar.nudge { outline: 2px solid var(--try); outline-offset: 4px; border-radius: 6px; }   /* pattern off: point at Bars, what most people want */
+  #pat-hint { display: none; color: var(--try); font-weight: 600; } .patbar.nudge #pat-hint { display: inline; } #pat-hint .arr-u { display: none; }
+  @media (max-width: 760px) { #pat-hint .arr-l { display: none; } #pat-hint .arr-u { display: inline; } }
   .patbar.nudge button[data-pat="ladder"] { color: var(--try); font-weight: 700; }
   .patbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 8px; }
   .patfoot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: -2px 0 8px; }
@@ -1243,6 +1245,7 @@ function mountPattern(el) {
   patUI.el = el;
   el.innerHTML = `<div class="patbar"><b>TV test pattern (iTPG)</b> <button class="q" data-q="q-pat" title="What is this?">?</button>
     <span class="seg" id="pat-kinds">${PAT_KINDS.map(k => `<button class="small" data-pat="${k.id}" title="${k.title}">${k.name}</button>`).join('')}</span>
+    <span id="pat-hint" class="small"><span class="arr-l">←</span><span class="arr-u">↑</span> recommended: Bars on the TV</span>
     <label class="small" id="pat-markrow" title="Makes the picked bar wider on the TV, so you can see which one you're adjusting. Each new pick then changes the pattern, and the TV tints the screen for one frame at every change. Off: the bars stay put and only the strip on this page marks the pick"><input type="checkbox" id="pat-mark"> Widen the picked bar</label>
     <span id="pat-info" class="small muted"></span></div>
     <div class="qbox" id="q-pat" hidden><p>The TV draws its own test pattern (LG's iTPG), so no pattern source is needed.
