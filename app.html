@@ -79,7 +79,8 @@
   #pat-info { margin-left: auto; }
   .patbar.inpr { margin: 0; gap: 6px; } .patbar.inpr > b { font-weight: 500; } .patbar.inpr #pat-info { margin-left: 0; } .patbar.inpr .q { display: none; }
   #practice:has(.patbar.inpr) #pr-itpg > b { display: none; }
-  .patfoot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 14px; margin: -2px 0 6px; }
+  .patfoot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; margin: -2px 0 6px; }
+  .patfoot label { margin: 0; gap: 5px; color: var(--muted); } .patfoot #pat-phone { margin-left: auto; }
   #pat-phone { color: var(--muted); text-decoration: none; }
   #pat-phone:hover { color: var(--accent); text-decoration: underline; }
   #pat-view { display: block; width: 100%; height: 84px; border-radius: 6px; margin-bottom: 6px; }
@@ -409,7 +410,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=62';
+  s.src = 'editor.js?v=63';
   s.onerror = () => { ed.innerHTML = '<h2>Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }
@@ -1233,13 +1234,13 @@ const PAT_KINDS = [
   { id: 'full', name: 'Full field', title: 'The whole screen at the picked level. Best for a probe' },
 ];
 const PAT_MARK_PREF = 'lgweblut.itpgMarkPick', PAT_BOOST_PREF = 'lgweblut.patBoost';
-// Brightening for the strip (⚙ Chart in the editor): 1× by default, as the screen shows it.
+// Brightening for the strip (Brighten under it; the Practice TV has its own in its row, same pref): 1× by default.
 const PAT_BOOSTS = [1, 4, 16, 64];
 const patBoost = () => (PAT_BOOSTS.includes(+store.get(PAT_BOOST_PREF)) ? +store.get(PAT_BOOST_PREF) : 1);
 function setPatBoost(b) {   // one Brighten for the strip and the Practice TV's screen
   if (!PAT_BOOSTS.includes(+b)) return;
   store.set(PAT_BOOST_PREF, String(+b)); drawPatView();
-  const e = document.getElementById('ed-patboost'); if (e) e.value = String(+b);
+  const e = document.getElementById('pat-boost'); if (e) e.value = String(+b);
   if (globalThis.LGPractice && LGPractice.redraw) LGPractice.redraw();
 }
 const patUI = { el: null, kind: 'off', pick: null, asked: false, words: null, onPick: null, mark: store.get(PAT_MARK_PREF) === '1', guide: null };
@@ -1298,9 +1299,11 @@ function mountPattern(el) {
     its neighbours. <b>Full field</b>: the picked level on the whole screen, for a probe. Click a bar in the strip to pick it.</p>
     <p>Esc turns it off, and so does a few idle minutes. Tested on an LG C4.</p></div>
     <canvas id="pat-view" width="1600" height="150" hidden></canvas>
-    <div class="patfoot small"><a id="pat-phone" target="_blank" rel="noopener" hidden title="To hold a phone or tablet next to the TV. Share or AirDrop the link">Open these bars on a phone ↗</a></div>`;
+    <div class="patfoot small"><label title="This page only, so near-black steps show on your monitor">Brighten <select id="pat-boost">${PAT_BOOSTS.map(b => `<option value="${b}">${b === 1 ? 'off (1×)' : `${b}×`}</option>`).join('')}</select></label><a id="pat-phone" target="_blank" rel="noopener" hidden title="To hold a phone or tablet next to the TV. Share or AirDrop the link">Open these bars on a phone ↗</a></div>`;
   patUI.bar = el.querySelector('.patbar'); patUI.kinds = el.querySelector('#pat-kinds');
   el.querySelector('#pat-kinds').onclick = e => { const b = e.target.closest('button[data-pat]'); if (b) patChoose(b.dataset.pat); };
+  const pb = el.querySelector('#pat-boost');
+  pb.value = String(patBoost()); pb.onchange = () => setPatBoost(+pb.value);
   const mk = patUI.bar.querySelector('#pat-mark');
   mk.checked = patUI.mark;
   mk.onchange = () => { patUI.mark = mk.checked; store.set(PAT_MARK_PREF, mk.checked ? '1' : '0'); pat.lastActivity = Date.now(); if (patUI.kind === 'ladder') patRefresh(); };
@@ -1364,6 +1367,7 @@ function drawPatView() {
   // A pattern on the TV is drawn on the Practice TV's own screen, so practice shows only the guide here.
   const onTV = pat.shown || pat.want, p = onTV ? (practice || !ws || !canWrite() ? null : onTV) : patGuide();
   cv.hidden = !p || !patUI.words;
+  const pbl = patUI.el.querySelector('#pat-boost'); if (pbl) pbl.parentNode.hidden = cv.hidden;
   if (cv.hidden) return;
   // Kept at the box's device pixels (a fixed 1600 × 150 squeezed into the box squashed the labels); U = pixels per CSS px.
   const d = devicePixelRatio || 1, cw = Math.round(cv.clientWidth * d), ch = Math.round(cv.clientHeight * d);

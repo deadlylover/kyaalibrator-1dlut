@@ -714,9 +714,6 @@ function build() {
           <div class="line legend" id="ed-legend"></div>
           <div class="hd">Strip under the chart</div>
           <div class="line"><span class="seg" id="ed-bits"><button data-bits="8" class="small">8-bit levels</button><button data-bits="10" class="small">10-bit codes</button></span></div>
-          <div class="hd">Pattern strip</div>
-          <div class="line small">Brighten <select id="ed-patboost">${[1, 4, 16, 64].map(b => `<option value="${b}">${b === 1 ? 'off (1×)' : `${b}×`}</option>`).join('')}</select></div>
-          <p class="d">For when near-black steps don't show on your monitor. The TV is unchanged.</p>
           <div class="hd">Input signal</div>
           <div class="line"><select id="ed-map"></select></div>
           <div class="line small" id="ed-custom" hidden>black code <input id="ed-cblack" type="number" min="0" max="1022"> white code <input id="ed-cwhite" type="number" min="1" max="1023"> → row <input id="ed-crow" type="number" min="1" max="1023"></div>
@@ -757,7 +754,7 @@ function build() {
         <span id="ed-findinfo" class="muted small adv-rows"></span>
         <button id="ed-inputbtn" class="small" title="Which row each input level reads. Click to change"></button>
       </div>
-      <div class="ed-tl"><canvas id="ed-timeline"></canvas><div id="ed-tltip" class="tip" hidden></div></div>
+      <div class="ed-tl adv-rows"><canvas id="ed-timeline"></canvas><div id="ed-tltip" class="tip" hidden></div></div>
     </div>
     <div class="ed-right">
     <span class="seg" id="ed-panels"><button data-panel="rows" title="Edit single rows of the table">Rows</button><button data-panel="wb" title="Like LG's white balance menu, with finer steps">White balance<span id="ed-wbon"></span></button></span>
@@ -845,7 +842,7 @@ function build() {
       </div>
     </div>
     <div class="ed-panel ed-side">
-      <span class="seg" id="ed-tabs"><button data-tab="rows" class="small">Table</button><button data-tab="history" class="small">History</button><button data-tab="states" class="small">Save states</button><button data-tab="uploads" class="small">Uploads</button></span>
+      <span class="seg" id="ed-tabs"><button data-tab="rows" class="small adv-rows">Table</button><button data-tab="history" class="small">History</button><button data-tab="states" class="small">Save states</button><button data-tab="uploads" class="small">Uploads</button></span>
       <div id="ed-pane-rows">
       <div class="ed-tbar">
         <span class="seg" id="ed-tview"><button data-tview="rows" class="small" title="All 1024 rows. Double-click a value to type it">Every row</button><button data-tview="levels" class="small" title="One line per input level. Click one to pick it">By level</button></span>
@@ -2639,6 +2636,7 @@ function liveWrites() {
   return m;
 }
 function drawTimeline() {
+  if (!advRows()) return;
   const cv = $('ed-timeline'), { g, w, h } = fitCanvas(cv), th = theme();
   g.clearRect(0, 0, w, h);
   // Slots: every event except ok continuous writes, which show as a green band under the state they wrote.
@@ -2844,7 +2842,7 @@ function renderTableBars(lv) {
     : `${plural(an().counts.edited, 'row')} changed${locked ? ` · 🔒 ${locked} locked` : ''}${m.unread.length ? ` · <span title="Read by no video code at these settings (– in the table, hollow dots on the chart). Keep them in line with their neighbours">${m.unread.length} rows unused (–)</span>` : ''}`;
 }
 function renderTable() {
-  if (S.prefs.tab !== 'rows') return;
+  if (sideTab() !== 'rows') return;
   const lv = S.prefs.tview === 'levels', box = $('ed-table'), words = shown(), m = S.map, ref = tableRef();
   for (const b of $('ed-tview').children) b.classList.toggle('on', b.dataset.tview === S.prefs.tview);
   for (const b of $('ed-tdelta').children) {
@@ -2895,8 +2893,10 @@ function historyItem(node, anc, ups) {
     + `<span class="dot k-${node.kind}"></span><span class="lbl">${node.name ? `<b>★ ${esc(node.name)}</b> · ` : ''}${esc(node.label)}</span>`
     + `<span class="meta">${badge} ${esc(when(node.at))} <span class="acts"><button data-act="cmp" title="Compare with this state">◐</button><button data-act="name" title="Save (name) this state">★</button></span></span></div>`;
 }
+// Table and the timeline are Row editing only (roon, 2026-12-13, idea 6); the pref keeps 'rows' for when it's back on.
+const sideTab = () => (S.prefs.tab === 'rows' && !advRows() ? 'history' : S.prefs.tab);
 function renderSide() {
-  const tab = S.prefs.tab;
+  const tab = sideTab();
   for (const b of $('ed-tabs').querySelectorAll('button')) b.classList.toggle('on', b.dataset.tab === tab);
   for (const t of ['rows', 'history', 'states', 'uploads']) $(`ed-pane-${t}`).hidden = t !== tab;
   const key = [tab, S.ver, S.hist.events.length, S.hist.current, S.cmp, S.prefs.units].join('|');
@@ -2906,7 +2906,7 @@ function renderSide() {
     const made = S.hist.events.filter(e => e.type === 'node'), anc = S.hist.ancestors(), ups = new Map();
     for (const e of S.hist.events) if (e.type === 'upload') { if (!ups.has(e.id)) ups.set(e.id, []); ups.get(e.id).push(e); }
     $('ed-hlist').innerHTML = made.slice(-400).reverse().map(e => S.hist.get(e.id)).filter(Boolean).map(n => historyItem(n, anc, ups.get(n.id))).join('')
-      + (made.length > 400 ? '<p class="muted small">Older states are on the timeline.</p>' : '');
+      + (made.length > 400 ? `<p class="muted small">${advRows() ? 'Older states are on the timeline.' : 'The latest 400 states.'}</p>` : '');
   } else if (tab === 'states') {
     const named = [...S.hist.nodes.values()].filter(n => n.name).sort((a, b) => b.id - a.id), w = cur();
     $('ed-slist').innerHTML = named.length ? named.map(n => {
@@ -3268,9 +3268,6 @@ function cmpRepeat(dir) {
   again(450);
 }
 function wireCompare() {
-  const pb = $('ed-patboost');
-  if (App.pattern && 'boost' in App.pattern) { pb.value = String(App.pattern.boost); pb.onchange = () => { App.pattern.boost = +pb.value; }; }
-  else pb.closest('.line').hidden = true;
   $('ed-cmpopen').onclick = cmpOpen;
   $('ed-tvmenu').addEventListener('click', e => { if (e.target.closest('.menu-body button')) $('ed-tvmenu').open = false; });
   $('ed-cmpclose').onclick = cmpClose;
