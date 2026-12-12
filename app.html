@@ -29,18 +29,26 @@
   .qbox p { margin: 0 0 5px; } .qbox p:last-child { margin: 0; }
   @media (pointer: coarse) { button.q { width: 28px; height: 28px; font-size: 14px; } }
   @media (max-width: 760px) {
-    /* Phones, connected: the folded bar keeps the status and picture mode; model and firmware are in the log. */
-    #tvinfo .fw { display: none; }
+    body { margin: 10px auto; padding: 0 10px; }
+    section { padding: 10px; margin-bottom: 10px; }
+    #tvcard { padding: 8px 10px; }
+    /* Phones, connected: keep status + picture mode; model and firmware are in the log. */
+    #tvinfo .mdl, #tvinfo .fw { display: none; }
+    body.connected .tvrow { gap: 6px 8px; }
     body.connected .tvrow .grow { flex-basis: 100%; height: 0; }
+    #pat-info { margin-left: 0; flex-basis: 100%; }
+    #practice .pr-ctl { gap: 6px 8px; padding: 6px 8px; }
+    #practice .pr-ctl > label:has(#pr-pat) { order: -1; flex: 1 1 100%; display: flex; align-items: center; gap: 6px; }
+    #practice #pr-pat { flex: 1; min-width: 0; }
   }
   /* Touch: bigger targets; 16 px text in fields, or iPhone Safari zooms the page when one is tapped. */
   @media (pointer: coarse) { button, summary, select { min-height: 36px; } details.menu > summary { display: inline-flex; align-items: center; } input[type=text], input[type=number], select { font-size: 16px; } }
   @media (max-width: 760px) { details.menu > .menu-body { position: fixed; left: 8px; right: 8px; top: 12vh; min-width: 0; max-height: 76vh; overflow: auto; } }
   [hidden] { display: none !important; }
-  body { font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); max-width: 880px; margin: 24px auto; padding: 0 16px; }
-  h1 { font-size: 20px; margin: 0 0 4px; }
-  .sub { color: var(--muted); margin: 0 0 20px; }
-  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
+  body { font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); max-width: 880px; margin: 16px auto; padding: 0 16px; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  .sub { color: var(--muted); margin: 0 0 16px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
   h2 { font-size: 14px; margin: 0 0 8px; }
   label { display: inline-flex; gap: 6px; align-items: center; margin-right: 12px; }
   input[type=text] { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); width: 160px; }
@@ -64,14 +72,19 @@
     background: color-mix(in srgb, var(--try) 12%, transparent); border: 1px solid color-mix(in srgb, var(--try) 45%, transparent); }
   button.try-btn { background: var(--try); border-color: var(--try); color: #fff; font-weight: 600; font-size: 15px; padding: 7px 16px; border-radius: 8px; }
   button.try-btn:hover:not(:disabled) { filter: brightness(1.08); }
-  .patbar.nudge { outline: 2px solid var(--try); outline-offset: 4px; border-radius: 6px; }   /* pattern off: point at Bars, what most people want */
-  #pat-hint { display: none; color: var(--try); font-weight: 600; } .patbar.nudge #pat-hint { display: inline; } #pat-hint .arr-u { display: none; }
-  @media (max-width: 760px) { #pat-hint .arr-l { display: none; } #pat-hint .arr-u { display: inline; } }
-  .patbar.nudge button[data-pat="ladder"] { color: var(--try); font-weight: 700; }
-  .patbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 8px; }
-  .patfoot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: -2px 0 8px; }
-  #pat-view { display: block; width: 100%; height: 90px; border-radius: 4px; margin-bottom: 8px; }
-  #practice { margin-top: 10px; } #pr-itpg .warn { color: var(--try); font-weight: 600; } #practice .pr-ctl { margin: 6px 0; } #practice canvas { height: 210px; }
+  /* Pattern bar: calm single-row header; when off, subtly highlight Bars without a loud box. */
+  .patbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 4px 0 6px; }
+  .patbar.nudge button[data-pat="ladder"] { color: var(--try); font-weight: 600; }
+  #pat-info { margin-left: auto; }
+  .patfoot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 14px; margin: -2px 0 6px; }
+  #pat-phone { color: var(--muted); text-decoration: none; }
+  #pat-phone:hover { color: var(--accent); text-decoration: underline; }
+  #pat-view { display: block; width: 100%; height: 84px; border-radius: 6px; margin-bottom: 6px; }
+  #practice { margin-top: 8px; } #pr-itpg .warn { color: var(--try); font-weight: 600; }
+  #practice .pr-ctl { margin: 0; padding: 6px 10px; background: var(--bg); border: 1px solid var(--line); border-bottom: 0; border-radius: 8px 8px 0 0; gap: 6px 10px; font-size: 12.5px; }
+  #practice .pr-ctl label { margin: 0; gap: 5px; }
+  #practice .pr-ctl summary { padding: 3px 8px; font-size: 12.5px; }
+  #practice canvas { height: 210px; border-radius: 0 0 8px 8px; }
   /* The TV card: one row. Not connected: IP, Connect, or the Practice TV. Connected: what the TV is, TV settings ▾
      (calibration mode, Color Gamut; "Calibration mode on · Turn off" outside it while on), Disconnect. */
   h1 { display: flex; align-items: center; gap: 8px; }
@@ -217,9 +230,9 @@ once, then each change lands without a banner. It also switches Color Gamut to N
     if (st) { st.className = 'bad'; st.textContent = msg; }
   });
 </script>
-<script src="lut.js?v=21"></script>
+<script src="lut.js?v=22"></script>
 <script src="practice-c4.js?v=1"></script>
-<script src="practice.js?v=14"></script>
+<script src="practice.js?v=15"></script>
 <script>
 if (!globalThis.LGLUT) throw new Error('lut.js did not load (stale cache?) — reload the page');
 const { decode1DLUT, cube1DText, upload1DBody, calStartBody, calEndBody, calPictureMode } = globalThis.LGLUT;
@@ -233,9 +246,22 @@ if (!WRITE_ENABLED) $('q-about-write').hidden = false;
 // ? buttons anywhere on the page (the editor's too): open or close the box they name.
 document.addEventListener('click', e => {
   const b = e.target.closest('button.q[data-q]'), box = b && document.getElementById(b.dataset.q);
-  if (!box) return;
-  box.hidden = !box.hidden; b.classList.toggle('on', !box.hidden);
+  if (box) { box.hidden = !box.hidden; b.classList.toggle('on', !box.hidden); }
+  // Close any open pop-up menu when clicking outside it.
+  for (const m of document.querySelectorAll('details.menu[open]')) if (!m.contains(e.target)) m.open = false;
 });
+// Only one pop-up menu open at a time, and Escape closes any open menu.
+document.addEventListener('toggle', e => {
+  const m = e.target;
+  if (m && m.matches && m.matches('details.menu') && m.open) {
+    for (const o of document.querySelectorAll('details.menu[open]')) if (o !== m) o.open = false;
+  }
+}, true);
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  const open = document.querySelectorAll('details.menu[open]');
+  if (open.length) { for (const m of open) m.open = false; e.stopImmediatePropagation(); }
+}, true);
 const KEY_PREFIX = 'lgweblut.clientKey.';
 let ws = null, counter = 0, pending = new Map(), lastRead = null;
 let practice = false;   // connected to the simulated Practice TV (practice.js), not a real one
@@ -381,7 +407,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=47';
+  s.src = 'editor.js?v=55';
   s.onerror = () => { ed.innerHTML = '<h2>Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }
@@ -596,8 +622,9 @@ async function loadInfo() {
     tvModeText = m.source === 'tv' && m.mode ? modeName(m.mode) : '';
   } catch (e) { rows.push(['Picture mode', `not reported (${e.message})`]); tvModeText = ''; }
   const esc1 = v => String(v).replace(/[<&]/g, c => ({ '<': '&lt;', '&': '&amp;' })[c]), get = k => (rows.find(r => r[0] === k) || [])[1];
-  $('tvinfo').innerHTML = (get('Model') ? `<b>${esc1(get('Model'))}</b>` : '')
-    + (get('Firmware') ? `<span class="fw"> · firmware ${esc1(get('Firmware'))}</span>` : '') + (tvModeText ? ` · ${esc1(tvModeText)}` : '');
+  $('tvinfo').innerHTML = (get('Model') ? `<span class="mdl"><b>${esc1(get('Model'))}</b></span>` : '')
+    + (get('Firmware') ? `<span class="fw"> · firmware ${esc1(get('Firmware'))}</span>` : '')
+    + (tvModeText ? `<span class="mdl"> · </span>${esc1(tvModeText)}` : '');
   $('info').innerHTML = rows.map(([k, v]) => `<tr data-k="${k.toLowerCase().replace(/\W+/g, '-')}"><th class="muted">${k}</th><td>${String(v).replace(/[<&]/g, c => ({ '<': '&lt;', '&': '&amp;' })[c])}</td></tr>`).join('');
 }
 
@@ -1262,10 +1289,9 @@ async function patChoose(kind) {
 }
 function mountPattern(el) {
   patUI.el = el;
-  el.innerHTML = `<div class="patbar"><b>TV test pattern (iTPG)</b> <button class="q" data-q="q-pat" title="What is this?">?</button>
+  el.innerHTML = `<div class="patbar"><b>TV test pattern</b> <button class="q" data-q="q-pat" title="What is this?">?</button>
     <span class="seg" id="pat-kinds">${PAT_KINDS.map(k => `<button class="small" data-pat="${k.id}" title="${k.title}">${k.name}</button>`).join('')}</span>
-    <span id="pat-hint" class="small"><span class="arr-l">←</span><span class="arr-u">↑</span> recommended: Bars on the TV</span>
-    <label class="small" id="pat-markrow" title="Makes the picked bar wider on the TV, so you can see which one you're adjusting. Each new pick then changes the pattern, and the TV tints the screen for one frame at every change. Off: the bars stay put and only the strip on this page marks the pick"><input type="checkbox" id="pat-mark"> Widen the picked bar</label>
+    <label class="small" id="pat-markrow" title="Makes the picked bar wider on the TV, so you can see which one you're adjusting. Each new pick then changes the pattern, and the TV tints the screen for one frame at every change. Off: the bars stay put and only the strip on this page marks the pick"><input type="checkbox" id="pat-mark"> Widen picked bar</label>
     <span id="pat-info" class="small muted"></span></div>
     <div class="qbox" id="q-pat" hidden><p>The TV draws its own test pattern (LG's iTPG), so no pattern source is needed.
     <b>Bars</b>: the picked level and its neighbours, black at the left near black. <b>Full field</b>: the whole screen at the
@@ -1273,7 +1299,7 @@ function mountPattern(el) {
     <p>Esc turns the pattern off, and so do a few minutes with nothing happening on the page. Which table row a code
     reads was measured on one LG C4.</p></div>
     <canvas id="pat-view" width="1600" height="150" hidden></canvas>
-    <div class="patfoot small"><a id="pat-phone" target="_blank" rel="noopener" hidden title="Opens a page that draws these levels for a phone or tablet held next to the TV. Open it on the phone: share or AirDrop the link">📱 Open these bars on another phone</a></div>`;
+    <div class="patfoot small"><a id="pat-phone" target="_blank" rel="noopener" hidden title="Opens a page that draws these levels for a phone or tablet held next to the TV. Open it on the phone: share or AirDrop the link">Open these bars on a phone ↗</a></div>`;
   el.querySelector('#pat-kinds').onclick = e => { const b = e.target.closest('button[data-pat]'); if (b) patChoose(b.dataset.pat); };
   const mk = el.querySelector('#pat-mark');
   mk.checked = patUI.mark;
@@ -1390,18 +1416,14 @@ function renderPattern() {
   el.querySelector('#pat-mark').disabled = !canWrite();
   if (!canWrite()) { const info = el.querySelector('#pat-info'); info.className = 'small muted'; info.textContent = 'Off on this page: a pattern writes to the TV.'; drawPatView(); return; }
   el.querySelector('#pat-markrow').hidden = patUI.kind !== 'ladder';
-  const info = el.querySelector('#pat-info'), T = LGLUT.itpg, pick = patUI.pick;
+  const info = el.querySelector('#pat-info');
   let t = '', cls = 'small muted';
-  if (pick) {
-    const c = T.codeForRow(pick.row), l8 = c.code % 4 ? '' : ` (8-bit ${c.code / 4})`;
-    t = `code ${c.exact ? '' : '≈ '}${c.code}${l8} → row ${c.row}${c.exact ? '' : ` (row ${pick.row} is read by no code)`}`;
-  }
-  const where = practice ? 'the Practice TV' : 'the TV';
-  if (pat.error) { t = `${t ? `${t} · ` : ''}⚠ ${pat.error}`; cls = 'small bad'; }
-  else if (pat.paused && pat.want) t += ` · paused`;
-  else if (pat.sending) t += ` · sending…`;
-  else if (pat.shown) t += ` · on ${where} (Esc: off)`;
-  else if (pat.idleOff) t += ` · off after ${pat.idleOff} min idle`;
+  const where = practice ? 'Practice TV' : 'TV';
+  if (pat.error) { t = `⚠ ${pat.error}`; cls = 'small bad'; }
+  else if (pat.paused && pat.want) t = 'paused';
+  else if (pat.sending) t = 'sending…';
+  else if (pat.shown) t = `on ${where} (Esc: off)`;
+  else if (pat.idleOff) t = `off after ${pat.idleOff} min idle`;
   info.className = cls; info.textContent = t;
   drawPatView();
 }

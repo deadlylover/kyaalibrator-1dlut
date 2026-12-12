@@ -226,7 +226,7 @@ function mount(el) {
         <button id="pr-reset" class="small" title="Every mode back to the factory (identity) table">Reset practice TV…</button>
       </div></details>
       <label>Pattern <select id="pr-pat">${PATTERNS.map(p => `<option value="${p.id}">${p.name(...ends())}</option>`).join('')}</select></label>
-      <label title="Brightens only this simulated screen (light × this), so near-black steps show on your monitor. Same setting as ⚙ Chart → Brighten. Nothing is sent to the TV">Brighten view <select id="pr-boost">${[1, 4, 16, 64].map(b => `<option value="${b}">${b === 1 ? 'off (1×)' : `${b}×`}</option>`).join('')}</select></label>
+      <label title="Brightens only this simulated screen (light × this), so near-black steps show on your monitor. Same setting as ⚙ Chart → Brighten. Nothing is sent to the TV">Brighten <select id="pr-boost">${[1, 4, 16, 64].map(b => `<option value="${b}">${b === 1 ? 'off (1×)' : `${b}×`}</option>`).join('')}</select></label>
       <span id="pr-itpg" class="small" hidden title="LG's own test pattern, simulated: it hides the input. Numbers are 8-bit levels"><b>LG test pattern on</b><span id="pr-itpg1d-off" class="warn" hidden> · drawn without the 1D LUT (simulation only, see Practice TV ▾)</span></span>
       <span id="pr-state" class="bad small" hidden></span>
     </div>
