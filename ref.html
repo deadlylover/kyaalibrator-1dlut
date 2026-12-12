@@ -62,21 +62,21 @@
 </head>
 <body>
 <h1>Reference screen</h1>
-<p class="sub">Your phone or tablet shows what a correctly set up TV should show, so you can compare the two side by side by eye. Made for an iPhone with Safari; other well-behaved screens work the same way.</p>
+<p class="sub">Shows what a correctly set up TV should look like, to hold next to it and compare by eye. Made for iPhone Safari.</p>
 
 <section>
   <h2>1 · Set up the phone once</h2>
   <ul class="small">
     <li><b>Auto-Brightness off</b> (Settings › Accessibility › Display &amp; Text Size, at the bottom), so the phone keeps the brightness you set.</li>
     <li><b>True Tone off</b> and <b>Night Shift off</b> (Settings › Display &amp; Brightness); <b>Reduce White Point off</b>.</li>
-    <li>For the whole screen: Share › <b>Add to Home Screen</b> and open it from there. Safari's bars then go away; only the clock stays at the top. Turn the phone sideways.</li>
-    <li>Hold it next to the TV, facing you straight on, with the room as you watch.</li>
+    <li>For full screen: Share › <b>Add to Home Screen</b> and open it from there. Turn the phone sideways.</li>
+    <li>Hold it next to the TV, facing you, with the room lit as you watch.</li>
   </ul>
 </section>
 
 <section>
   <h2>2 · Match the brightness</h2>
-  <p class="small">Put the same full-field level on the TV (LG's test pattern: Full field) and here. Then move the phone's brightness slider until the two look equally bright. Leave the slider there.</p>
+  <p class="small">Show the same full-field level on the TV (test pattern: Full field) and here, then set the phone's brightness until they match. Leave it there.</p>
   <div class="row">
     <span class="seg" id="presets">
       <button data-code="940">White</button><button data-code="721">75 %</button><button data-code="502">50 %</button><button data-code="283">25 %</button>
@@ -86,21 +86,21 @@
     <label>Code <input type="number" id="code" min="0" max="1023" step="1" inputmode="numeric"></label>
     <span id="codeinfo" class="muted num"></span>
   </div>
-  <p class="small muted">If the TV dims a full white screen (OLED Light set high), match on 50 % instead: it isn't dimmed.</p>
+  <p class="small muted">If the TV dims full white, match on 50 % instead.</p>
   <div class="row"><button class="primary" id="go-full">Show full field</button></div>
 </section>
 
 <section>
   <h2>3 · Check the phone's black</h2>
-  <p class="small">Phones often show their first few steps above black as black. With the brightness from step 2, in the dark,
-    tap the first bar that isn't black. Near black is then drawn from that step up.</p>
+  <p class="small">Phones often show the first few steps above black as black. In the dark, with the brightness from step 2,
+    tap the first bar that isn't black.</p>
   <div class="row small muted num" id="floorinfo"></div>
   <div class="row"><button class="primary" id="go-check">Check black</button><button id="go-pluge" title="ITU-R BT.814 PLUGE: on a right screen the +2 % stripes and patch (top) just show, the −2 % ones (bottom) don't">PLUGE</button></div>
 </section>
 
 <section>
   <h2>4 · Compare near black</h2>
-  <p class="small">Nine grey bars from black up, like LG's test pattern Bars when the picked level is near black. Put both side by side and judge which bars you can tell apart, and how bright each looks.</p>
+  <p class="small">Nine bars from black up, like the TV's Bars near black. Compare which bars you can tell apart and how bright each looks.</p>
   <div class="row small">
     <span class="seg" id="steps">
       <button data-step="4" title="Bars 4 codes apart: 8-bit video levels 16, 17, 18 …">8-bit steps</button><button data-step="1" title="Bars 1 code apart: 10-bit video levels 64, 65, 66 …">10-bit steps</button>
@@ -123,10 +123,9 @@
           <option value="2.2">Gamma 2.2</option>
         </select></label>
     </div>
-    <p class="small" id="srgbnote"><b>sRGB lifts near black.</b> It is piecewise: a straight line (light = signal ÷ 12.92)
-      up to 4 % signal, about 8-bit 25, then a 2.4 power curve. So the first levels above black are much brighter than
-      BT.1886: 8-bit 17 about 4×, 20 about 5×, 24 about 3× (BT.1886 at 0.005 nit black, 100 nit white). Phones are made
-      to show sRGB, so this is the curve a phone shows best. It isn't the TV standard; pick BT.1886 for that.</p>
+    <p class="small" id="srgbnote"><b>sRGB lifts near black.</b> It is a straight line (signal ÷ 12.92) up to about 8-bit 25,
+      then a 2.4 power curve, so the first steps above black are 3–5× brighter than BT.1886 (0.005 nit black, 100 nit white).
+      Phones show sRGB best, but it isn't the TV standard: pick BT.1886 for that.</p>
     <div class="row small" id="blackrow">
       <label>Black <input type="number" id="lb" min="0" max="1" step="0.001" inputmode="decimal"> nit</label>
       <label>TV white <input type="number" id="lw" min="10" max="1000" step="1" inputmode="numeric"> nit</label>

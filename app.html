@@ -76,6 +76,8 @@
   .patbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 4px 0 6px; }
   .patbar.nudge button[data-pat="ladder"] { color: var(--try); font-weight: 600; }
   #pat-info { margin-left: auto; }
+  .patbar.inpr { margin: 0; gap: 6px; } .patbar.inpr > b { font-weight: 500; } .patbar.inpr #pat-info { margin-left: 0; } .patbar.inpr .q { display: none; }
+  #practice:has(.patbar.inpr) #pr-itpg > b { display: none; }
   .patfoot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 14px; margin: -2px 0 6px; }
   #pat-phone { color: var(--muted); text-decoration: none; }
   #pat-phone:hover { color: var(--accent); text-decoration: underline; }
@@ -145,11 +147,11 @@
 </head>
 <body>
 <h1>LG 1D LUT tool <button class="q" data-q="q-about" title="What is this?">?</button></h1>
-<div class="qbox" id="q-about" hidden><p>Reads your LG TV's 1D LUT (its greyscale table) for the picture mode on screen, over your
-network. You edit it here and send it back; every upload backs up what the TV had first.</p>
+<div class="qbox" id="q-about" hidden><p>Reads the 1D LUT (greyscale table) of the picture mode on screen, lets you edit it, and sends it back.
+Every upload backs up the TV's table first.</p>
 <p id="q-about-write"></p>
-<p><b>Calibration mode</b> is the TV's own mode for loading tables: turning it on shows the TV's "calibration start" banner
-once, then each change lands without a banner. It also switches Color Gamut to Native. Both are in <b>TV settings ▾</b>; continuous upload turns calibration mode on and off by itself.</p></div>
+<p><b>Calibration mode</b> is how the TV takes new tables. Turning it on shows a "calibration start" banner once;
+changes after that show nothing. It also sets Color Gamut to Native. Continuous upload handles it for you.</p></div>
 
 <!-- One card for the TV: connect when there is none, then a single line of what it is and what it's doing. -->
 <section id="tvcard">
@@ -158,37 +160,36 @@ once, then each change lands without a banner. It also switches Color Gamut to N
     <label class="off-only">TV IP <input id="host" type="text" placeholder="192.168.1.50" autocomplete="off"></label>
     <button id="connect" class="primary off-only">Connect</button>
     <span class="muted off-only">or</span>
-    <button id="practiceBtn" class="try-btn off-only" title="A simulated TV in this page: try everything, including uploads and continuous upload, without a TV">Try the Practice TV</button>
+    <button id="practiceBtn" class="try-btn off-only" title="A simulated TV in this page. Everything works; nothing is sent anywhere">Try the Practice TV</button>
     <span id="status" class="muted">Not connected.</span>
     <span id="tvinfo" class="on-only"></span>
     <span class="grow"></span>
-    <button id="calOff" class="small on-only" hidden title="Sends CAL_END: the TV leaves calibration mode">Calibration mode on · Turn off</button>
+    <button id="calOff" class="small on-only" hidden title="Leave calibration mode (CAL_END)">Calibration mode on · Turn off</button>
     <details class="menu on-only" id="tvSet"><summary title="Calibration mode and Color Gamut">TV settings ▾</summary><div class="menu-body right">
       <div class="hd">Calibration mode</div>
       <div class="line"><span class="seg" id="calSeg"><button data-cal="0">Off</button><button data-cal="1">On</button></span></div>
-      <p class="d">You don't need this: continuous upload turns it on and off by itself. On keeps it on between runs, so the TV shows its calibration banner only once. Turns itself off after a while with no activity.</p>
+      <p class="d">Continuous upload handles this. On keeps it on between runs, so the banner shows once. Turns off when idle.</p>
       <div class="hd">Color Gamut</div>
       <div class="line"><button id="gamutAuto" disabled>Set back to Auto</button> <span id="gamutStatus" class="muted small"></span></div>
-      <p class="d">Calibration mode switches the picture mode's Color Gamut to Native. This sets it back to Auto.</p>
+      <p class="d">Calibration mode sets Color Gamut to Native.</p>
     </div></details>
     <button id="disconnect" class="small on-only" disabled>Disconnect</button>
-    <button id="forget" class="small off-only" title="Forget this TV's pairing key: the next connect asks on the TV again">Forget pairing</button>
+    <button id="forget" class="small off-only" title="The TV asks to pair again on the next connect">Forget pairing</button>
   </div>
   <div id="certHelp" hidden>
-    <p class="bad"><b>The connection was refused before it opened.</b> Usually the browser hasn't accepted the TV's self-signed certificate yet:</p>
+    <p class="bad"><b>Couldn't connect.</b> Usually the browser hasn't accepted the TV's certificate yet:</p>
     <ol>
       <li>Open <a id="certLink" target="_blank" rel="noopener">https://TV:3001</a> in a new tab.</li>
-      <li>Click past the warning. In Chrome: <i>Advanced → Proceed</i>. In Firefox: <i>Advanced → Accept the Risk</i>. A blank or error page afterwards is fine.</li>
+      <li>Click past the warning. In Chrome: <i>Advanced → Proceed</i>. In Firefox: <i>Advanced → Accept the Risk</i>. A blank or error page after that is fine.</li>
       <li>Come back and press Connect again.</li>
     </ol>
-    <p class="muted">Other causes: the TV is off or on another network, the browser blocked local network access (check the address bar for a permission prompt), or the IP is wrong.</p>
+    <p class="muted">Otherwise: the TV is off or on another network, the IP is wrong, or the browser blocked local network access (look for a prompt in the address bar).</p>
   </div>
   <p id="modePick" hidden><label><span id="modeWarn" hidden>⚠ </span>Picture mode on the TV <select id="modeSel"></select></label>
     <button class="q" data-q="q-mode" title="Why pick it?">?</button>
     <span id="modeNeed" hidden><b>Pick the mode the TV is showing.</b></span></p>
-  <div class="qbox" id="q-mode" hidden>This TV doesn't tell apps its picture mode, so pick the one it is showing (for example
-    Filmmaker or ISF Expert). Reads and backups are labelled with it and uploads write to it: a wrong pick overwrites
-    another mode's LUT, with no backup. Nothing uploads until one is picked.</div>
+  <div class="qbox" id="q-mode" hidden>This TV doesn't report its picture mode. Uploads go to the mode picked here, so a wrong pick
+    overwrites another mode's LUT with no backup. Nothing uploads until one is picked.</div>
   <div id="practiceHome"><div id="practice" hidden></div></div>
   <table id="info" hidden></table>
 </section>
@@ -232,7 +233,7 @@ once, then each change lands without a banner. It also switches Color Gamut to N
 </script>
 <script src="lut.js?v=23"></script>
 <script src="practice-c4.js?v=1"></script>
-<script src="practice.js?v=16"></script>
+<script src="practice.js?v=18"></script>
 <script>
 if (!globalThis.LGLUT) throw new Error('lut.js did not load (stale cache?) — reload the page');
 const { decode1DLUT, cube1DText, upload1DBody, calStartBody, calEndBody, calPictureMode } = globalThis.LGLUT;
@@ -241,7 +242,7 @@ const $ = id => document.getElementById(id);
 // Writing to the TV is opt-in until it has been tested on hardware: ?write=1 (index.html passes it through).
 const WRITE_ENABLED = new URLSearchParams(location.search).get('write') === '1';
 $('q-about-write').textContent = WRITE_ENABLED ? 'Uploads go to the picture mode on screen.'
-  : 'Uploading to a real TV is off on this page (it opens with ?write=1). The Practice TV can always be written.';
+  : 'Uploading to a real TV is off on this page (open it with ?write=1). The Practice TV always works.';
 if (!WRITE_ENABLED) $('q-about-write').hidden = false;
 // ? buttons anywhere on the page (the editor's too): open or close the box they name.
 document.addEventListener('click', e => {
@@ -268,7 +269,7 @@ let practice = false;   // connected to the simulated Practice TV (practice.js),
 const PRACTICE_HOST = 'practice';
 // Writing to a real TV needs ?write=1; the Practice TV can always be written.
 const canWrite = () => WRITE_ENABLED || practice;
-const NO_WRITE = 'Writing to a real TV is off on this page (open it with ?write=1). The Practice TV can always be written.';
+const NO_WRITE = 'Writing to a real TV is off on this page (open it with ?write=1). The Practice TV always works.';
 let lastBackup = null;  // the readTV record taken right before the most recent upload
 let busy = false;       // a read or an upload is talking to the TV
 
@@ -362,20 +363,20 @@ function renderCal() {
   $('calSeg').title = !canWrite() ? NO_WRITE : cal.open ? `On for ${modeName(cal.mode)}` : '';
   $('calOff').hidden = !cal.open;
   $('calOff').disabled = !ws;
-  $('calOff').title = cal.open ? `Sends CAL_END: the TV leaves calibration mode (${modeName(cal.mode)})` : '';
+  $('calOff').title = cal.open ? `Leave calibration mode on ${modeName(cal.mode)} (CAL_END)` : '';
 }
 async function calSwitch(on) {
   if (on === cal.open) return;
   if (!on) { await endCalSession('turned off'); setStatus(practice ? 'Practice TV' : 'Connected', 'ok'); return; }
   const r = await startCalSession({ what: 'Calibration mode', confirm: mode => ask({ title: 'Turn on calibration mode?',
-    text: `For ${modeName(mode)}. The TV shows its calibration banner once; after that, continuous upload writes each change without it. The TV's LUT is backed up first. It turns off after ${Math.round(cal.idleMs / 60000)} min with no activity.`,
+    text: `For ${modeName(mode)}. The TV shows its calibration banner once and its table is backed up first. Turns off after ${Math.round(cal.idleMs / 60000)} min idle.`,
     ok: 'Turn on' }) });
   if (!r.ok && !r.cancelled) setStatus(`Calibration mode didn't turn on: ${r.aborted || r.error}`, 'bad');
 }
 $('calSeg').onclick = e => { const b = e.target.closest('button[data-cal]'); if (b && !b.disabled) { $('tvSet').open = false; calSwitch(b.dataset.cal === '1'); } };
 $('calOff').onclick = () => calSwitch(false);
 (listeners.cal = listeners.cal || []).push(() => renderCal());
-const GAMUT_TITLE = 'Calibration mode switches Color Gamut to Native; this sets the current picture mode back to Auto';
+const GAMUT_TITLE = 'Calibration mode sets Color Gamut to Native; this puts it back to Auto';
 function setConnected(on) {
   $('connect').disabled = $('practiceBtn').disabled = on; $('disconnect').disabled = !on; $('host').disabled = on;
   if (!on && practice) {
@@ -407,7 +408,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=58';
+  s.src = 'editor.js?v=61';
   s.onerror = () => { ed.innerHTML = '<h2>Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }
@@ -702,16 +703,16 @@ const modeChecked = new Set();
 async function checkModeOnce(what, sm) {
   const key = $('host').value.trim() + (practice ? '|practice' : '');
   if (modeChecked.has(key)) return sm;
-  const lines = [`${what} goes to one picture mode: the one on screen. Before the first one, check the TV is on the mode you mean to calibrate (Filmmaker Mode or ISF Expert for most people, Game Optimizer for games, an HDR mode only while HDR plays).`];
+  const lines = [`${what} uses the picture mode on screen. Usually that's Filmmaker Mode or ISF Expert; Game Optimizer for games; an HDR mode only while HDR plays.`];
   let extra = null, valid = null, sel = null;
   if (sm.source === 'chosen') {
-    lines.push("This TV doesn't tell apps its picture mode, so pick the one on screen here (it is the same as the picker at the top). A wrong pick files the backup under the wrong mode and writes over another mode's LUT.");
+    lines.push("This TV doesn't report its picture mode, so pick it here. A wrong pick overwrites another mode's LUT.");
     extra = document.createElement('label'); extra.className = 'dl-mode';
     sel = $('modeSel').cloneNode(true); sel.removeAttribute('id'); sel.value = $('modeSel').value;
     extra.append('Picture mode on screen', sel);
     valid = () => !!sel.value;
   } else if (sm.mode) {
-    lines.push(`The TV says it is on ${modeName(sm.mode)} (${sm.mode}).${calPictureMode(sm.mode) ? '' : " That mode can't be calibrated: switch the TV to one of the modes above first."}`);
+    lines.push(`The TV says it is on ${modeName(sm.mode)} (${sm.mode}).${calPictureMode(sm.mode) ? '' : " That mode can't be calibrated. Switch to one of the modes above."}`);
   }
   if (!(await ask({ title: 'Is the TV on the right picture mode?', text: lines.join('\n\n'), ok: sel ? 'This is the mode on screen' : "Yes, that's the mode", extra, valid }))) return null;
   if (sel && sel.value !== $('modeSel').value) { $('modeSel').value = sel.value; $('modeSel').onchange(); }
@@ -1227,8 +1228,8 @@ setInterval(() => {
 const PAT_KINDS = [
   { id: 'off', name: 'Off', title: 'Show the input picture again' },
   // Bars, and full field for the picked row alone (ramp stays in lut.js): measured on a C4 both read within ~1 % near black.
-  { id: 'ladder', name: 'Bars', title: 'The picked level and its neighbours as nine full-height grey bars covering the screen, the picked one wider. Near black, black is the leftmost bar' },
-  { id: 'full', name: 'Full field', title: 'The whole screen at the picked level only: the most accurate for measuring with a probe' },
+  { id: 'ladder', name: 'Bars', title: 'Nine bars around the picked level' },
+  { id: 'full', name: 'Full field', title: 'The whole screen at the picked level. Best for a probe' },
 ];
 const PAT_MARK_PREF = 'lgweblut.itpgMarkPick', PAT_BOOST_PREF = 'lgweblut.patBoost';
 // Brightening for the strip (⚙ Chart in the editor): 1× by default, as the screen shows it.
@@ -1274,10 +1275,9 @@ async function patChoose(kind) {
   if (kind === patUI.kind) return;
   if (kind !== 'off' && !practice && !patUI.asked) {
     const yes = await ask({ title: "Show LG's test pattern on the TV?", ok: 'Show it', text: [
-      "This uses the TV's own test pattern generator (LG calls it iTPG). The pattern covers the input picture until you press Off, Disconnect or close the page, or after " + `${Math.round(cal.idleMs / 60000)} min with no activity.`,
-      'Tried on one LG C4: it goes through the 1D LUT, a code reads the same row as a video-range input, and uploads show on it at once. Other models and firmware may differ.',
-      'Each change of pattern, and Off, tints the whole screen magenta (dark levels) or green (bright levels) for one frame. Showing it, and uploads while it is up, do not. With Bars, picking a level that is already on screen changes nothing on the TV unless Mark pick on TV is on.',
-      '⚠ The pattern shows on every input and stays up when the TV is turned off and on, so it can hide this page. To get rid of it without seeing the screen: press Esc in this page, or turn the TV off and on and wait a few seconds (this page reconnects and turns it off). Keep this page open until the pattern is gone.',
+      "The TV's built-in pattern generator (iTPG) covers the picture until you press Off, disconnect, close the page, or leave it " + `${Math.round(cal.idleMs / 60000)} min idle.`,
+      'Tested on an LG C4 only. Each pattern change tints the screen for one frame.',
+      '⚠ It shows on every input and survives turning the TV off and on. If it gets stuck, press Esc here, or turn the TV off and on with this page open: it reconnects and turns it off.',
     ].join('\n\n') });
     if (!yes) return;
     patUI.asked = true;
@@ -1291,17 +1291,16 @@ function mountPattern(el) {
   patUI.el = el;
   el.innerHTML = `<div class="patbar"><b>TV test pattern</b> <button class="q" data-q="q-pat" title="What is this?">?</button>
     <span class="seg" id="pat-kinds">${PAT_KINDS.map(k => `<button class="small" data-pat="${k.id}" title="${k.title}">${k.name}</button>`).join('')}</span>
-    <label class="small" id="pat-markrow" title="Makes the picked bar wider on the TV, so you can see which one you're adjusting. Each new pick then changes the pattern, and the TV tints the screen for one frame at every change. Off: the bars stay put and only the strip on this page marks the pick"><input type="checkbox" id="pat-mark"> Widen picked bar</label>
+    <label class="small" id="pat-markrow" title="Each new pick then re-sends the pattern, which tints the screen for a frame"><input type="checkbox" id="pat-mark"> Widen picked bar</label>
     <span id="pat-info" class="small muted"></span></div>
-    <div class="qbox" id="q-pat" hidden><p>The TV draws its own test pattern (LG's iTPG), so no pattern source is needed.
-    <b>Bars</b>: the picked level and its neighbours, black at the left near black. <b>Full field</b>: the whole screen at the
-    picked level, best for a probe. The strip below shows what the TV shows: click a bar to pick that level.</p>
-    <p>Esc turns the pattern off, and so do a few minutes with nothing happening on the page. Which table row a code
-    reads was measured on one LG C4.</p></div>
+    <div class="qbox" id="q-pat" hidden><p>The TV draws its own pattern (LG's iTPG), so you don't need a pattern source. <b>Bars</b>: the picked level and
+    its neighbours. <b>Full field</b>: the picked level on the whole screen, for a probe. Click a bar in the strip to pick it.</p>
+    <p>Esc turns it off, and so does a few idle minutes. Tested on an LG C4.</p></div>
     <canvas id="pat-view" width="1600" height="150" hidden></canvas>
-    <div class="patfoot small"><a id="pat-phone" target="_blank" rel="noopener" hidden title="Opens a page that draws these levels for a phone or tablet held next to the TV. Open it on the phone: share or AirDrop the link">Open these bars on a phone ↗</a></div>`;
+    <div class="patfoot small"><a id="pat-phone" target="_blank" rel="noopener" hidden title="To hold a phone or tablet next to the TV. Share or AirDrop the link">Open these bars on a phone ↗</a></div>`;
+  patUI.bar = el.querySelector('.patbar');
   el.querySelector('#pat-kinds').onclick = e => { const b = e.target.closest('button[data-pat]'); if (b) patChoose(b.dataset.pat); };
-  const mk = el.querySelector('#pat-mark');
+  const mk = patUI.bar.querySelector('#pat-mark');
   mk.checked = patUI.mark;
   mk.onchange = () => { patUI.mark = mk.checked; store.set(PAT_MARK_PREF, mk.checked ? '1' : '0'); pat.lastActivity = Date.now(); if (patUI.kind === 'ladder') patRefresh(); };
   const cv = el.querySelector('#pat-view');
@@ -1309,7 +1308,7 @@ function mountPattern(el) {
   cv.onclick = e => { const c = patViewCode(e); if (c !== null && patUI.onPick) patUI.onPick(c); };
   cv.onmousemove = e => {
     const c = patViewCode(e), T = LGLUT.itpg;
-    cv.title = c === null ? '' : `${pat.shown || pat.want ? '' : 'Guide on this page (not on the TV): '}code ${c}${c % 4 ? '' : ` (8-bit ${c / 4})`}${c === T.LIMITS.BLACK ? ', black' : ''} → row ${T.map.rowOfCode(c)}${patUI.onPick ? ': click to pick it' : ''}`;
+    cv.title = c === null ? '' : `${pat.shown || pat.want ? '' : 'This page only: '}code ${c}${c % 4 ? '' : ` (8-bit ${c / 4})`}${c === T.LIMITS.BLACK ? ', black' : ''} → row ${T.map.rowOfCode(c)}${patUI.onPick ? ': click to pick it' : ''}`;
     cv.style.cursor = c !== null && patUI.onPick ? 'pointer' : '';
   };
   renderPattern();
@@ -1347,7 +1346,7 @@ function patViewCode(e) {
 }
 // The phone reference page (ref.html) opened on what the strip shows: the same Bars (first code, step), the full field,
 // or a ramp's first nine steps. It opens on its settings, so the phone can be set up first.
-const REF_PAGE = 'ref.html?v=5';
+const REF_PAGE = 'ref.html?v=6';
 function phoneLink() {
   const a = patUI.el && patUI.el.querySelector('#pat-phone');
   if (!a) return;
@@ -1393,7 +1392,7 @@ function drawPatView() {
   }
   const pk = bars.find(b => b.pick);
   if (pk) { const w = Math.min(X(pk.x1) - X(pk.x0), 28 * U); g.fillStyle = '#4ea1ff'; g.fillRect((X(pk.x0) + X(pk.x1) - w) / 2, H - lab + U, w, 3 * U); }
-  cv.title = onTV ? '' : 'The picked level and its neighbours through your table, as Bars would show them. Only on this page';
+  cv.title = onTV ? '' : 'Bars through your table (this page only)';
 }
 function followPattern(pick, { words = null, onPick = null } = {}) {
   patUI.words = words; patUI.onPick = onPick;
@@ -1402,27 +1401,35 @@ function followPattern(pick, { words = null, onPick = null } = {}) {
   if (!same) { pat.lastActivity = Date.now(); if (patUI.kind !== 'off') patRefresh(); else renderPattern(); }
   else drawPatView();   // the table may have changed
 }
+// On the Practice TV the bar sits in the practice screen's own control row: its screen already shows the pattern,
+// so the page's strip would only repeat it (roon, 2026-12-13: "having just one strip is good").
+function placePatBar() {
+  const home = practice && document.querySelector('#practice:not([hidden]) .pr-ctl'), bar = patUI.bar;
+  if (home ? bar.parentNode !== home : bar.parentNode !== patUI.el) home ? home.appendChild(bar) : patUI.el.prepend(bar);
+  bar.classList.toggle('inpr', !!home);
+}
 function renderPattern() {
-  const el = patUI.el;
+  const el = patUI.el, bar = patUI.bar;
   if (!el) return;
-  el.hidden = !ws && !patUI.pick;
-  el.querySelector('.patbar').hidden = !ws;
+  placePatBar();
+  el.hidden = (!ws && !patUI.pick) || !!practice;
+  bar.hidden = !ws;
   if (!ws) { drawPatView(); return; }
-  for (const b of el.querySelectorAll('button[data-pat]')) {
+  for (const b of bar.querySelectorAll('button[data-pat]')) {
     b.classList.toggle('on', b.dataset.pat === patUI.kind);
     b.disabled = !canWrite();
   }
-  el.querySelector('.patbar').classList.toggle('nudge', patUI.kind === 'off' && canWrite());
-  el.querySelector('#pat-mark').disabled = !canWrite();
-  if (!canWrite()) { const info = el.querySelector('#pat-info'); info.className = 'small muted'; info.textContent = 'Off on this page: a pattern writes to the TV.'; drawPatView(); return; }
-  el.querySelector('#pat-markrow').hidden = patUI.kind !== 'ladder';
-  const info = el.querySelector('#pat-info');
+  bar.classList.toggle('nudge', patUI.kind === 'off' && canWrite());
+  bar.querySelector('#pat-mark').disabled = !canWrite();
+  if (!canWrite()) { const info = bar.querySelector('#pat-info'); info.className = 'small muted'; info.textContent = 'Off on this page (it writes to the TV).'; drawPatView(); return; }
+  bar.querySelector('#pat-markrow').hidden = patUI.kind !== 'ladder';
+  const info = bar.querySelector('#pat-info');
   let t = '', cls = 'small muted';
   const where = practice ? 'Practice TV' : 'TV';
   if (pat.error) { t = `⚠ ${pat.error}`; cls = 'small bad'; }
   else if (pat.paused && pat.want) t = 'paused';
   else if (pat.sending) t = 'sending…';
-  else if (pat.shown) t = `on ${where} (Esc: off)`;
+  else if (pat.shown) t = practice ? '' : `on ${where} (Esc: off)`;
   else if (pat.idleOff) t = `off after ${pat.idleOff} min idle`;
   info.className = cls; info.textContent = t;
   drawPatView();

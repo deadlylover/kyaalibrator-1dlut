@@ -220,16 +220,16 @@ const PATTERNS = [
 function mount(el) {
   el.innerHTML = `
     <div class="row pr-ctl">
-      <details class="menu" id="pr-more"><summary title="Simulated: test pattern → the 1D LUT of the mode on screen → the panel. Picture mode, panel, reset">Practice TV ▾</summary><div class="menu-body">
+      <details class="menu" id="pr-more"><summary title="Picture mode, panel, reset">Practice TV ▾</summary><div class="menu-body">
         <label title="Like pressing the remote's picture-mode button">Picture mode <select id="pr-mode">${MODES.map(m => `<option value="${m}">${L.pictureModeName(m)}</option>`).join('')}</select></label>
-        <label title="The measured C4 is a real panel with no corrections: a blue-white and crushed, green-yellow shadows">Panel <select id="pr-panel">${PANELS.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></label>
-        <label title="2024 and later TVs refuse to tell apps the picture mode; then you pick it yourself"><input type="checkbox" id="pr-hide"> TV hides its picture mode (like 2024+ TVs)</label>
-        <label title="Only changes how this simulated screen draws LG's test pattern. On a real TV the pattern always goes through the 1D LUT (measured on a C4); untick to see what the table is doing"><input type="checkbox" id="pr-itpg1d-menu"> Simulation only: draw LG's test pattern through the 1D LUT (a real TV always does)</label>
+        <label title="Measured from a real C4 with nothing corrected: bluish white, crushed green-yellow shadows">Panel <select id="pr-panel">${PANELS.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></label>
+        <label title="Then you pick the mode yourself"><input type="checkbox" id="pr-hide"> TV hides its picture mode (like 2024+ TVs)</label>
+        <label title="Untick to see the pattern without your table"><input type="checkbox" id="pr-itpg1d-menu"> Simulation only: draw LG's test pattern through the 1D LUT (a real TV always does)</label>
         <button id="pr-reset" class="small" title="Every mode back to the factory (identity) table">Reset practice TV…</button>
       </div></details>
-      <label>Pattern <select id="pr-pat">${PATTERNS.map(p => `<option value="${p.id}">${p.name(...ends())}</option>`).join('')}</select></label>
-      <label title="Brightens only this simulated screen (light × this), so near-black steps show on your monitor. Same setting as ⚙ Chart → Brighten. Nothing is sent to the TV">Brighten <select id="pr-boost">${[1, 4, 16, 64].map(b => `<option value="${b}">${b === 1 ? 'off (1×)' : `${b}×`}</option>`).join('')}</select></label>
-      <span id="pr-itpg" class="small" hidden title="LG's own test pattern, simulated: it hides the input. Numbers are 8-bit levels"><b>LG test pattern on</b><span id="pr-itpg1d-off" class="warn" hidden> · drawn without the 1D LUT (simulation only, see Practice TV ▾)</span></span>
+      <label title="What the source plays">Source <select id="pr-pat">${PATTERNS.map(p => `<option value="${p.id}">${p.name(...ends())}</option>`).join('')}</select></label>
+      <label title="This screen only, so near-black steps show on your monitor">Brighten <select id="pr-boost">${[1, 4, 16, 64].map(b => `<option value="${b}">${b === 1 ? 'off (1×)' : `${b}×`}</option>`).join('')}</select></label>
+      <span id="pr-itpg" class="small" hidden title="Hides the input, as on a real TV"><b>LG test pattern on</b><span id="pr-itpg1d-off" class="warn" hidden> · drawn without the 1D LUT (simulation only, see Practice TV ▾)</span></span>
       <span id="pr-state" class="bad small" hidden></span>
     </div>
     <canvas id="pr-screen" width="1600" height="420"></canvas>`;

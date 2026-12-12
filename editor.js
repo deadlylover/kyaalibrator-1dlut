@@ -61,10 +61,10 @@ const VIEWS = [
 ];
 // label: the chart's axis title; name + desc: the ⚙ Chart menu.
 const MODES = [
-  { id: 'delta', label: 'Δ identity', name: 'Change from identity', desc: 'Each channel minus a table that changes nothing. Your edits show as bumps; 0 is the straight line.' },
-  { id: 'value', label: 'Value', name: 'Output value', desc: 'The table itself: what goes to the panel at each row. The dashed grey line is identity.' },
-  { id: 'step', label: 'Step', name: 'Step from the row below', desc: 'How much each row rises over the one below; the dashed line is the step of an untouched table. Uneven steps are often on purpose: they even out the panel.' },
-  { id: 'ref', label: 'Δ compare', name: 'Change from compare', desc: 'Each channel minus the compare state: exactly what differs from it.' },
+  { id: 'delta', label: 'Δ identity', name: 'Change from identity', desc: 'Each channel minus identity. Edits show as bumps.' },
+  { id: 'value', label: 'Value', name: 'Output value', desc: 'The table itself. Dashed grey is identity.' },
+  { id: 'step', label: 'Step', name: 'Step from the row below', desc: 'How much each row rises over the one below. Dashed: an untouched table. Uneven is often fine.' },
+  { id: 'ref', label: 'Δ compare', name: 'Change from compare', desc: 'Each channel minus the compare state.' },
   { id: 'wb', label: 'WB change', name: 'White balance change', desc: 'What the white balance sliders add to or take from each row.' },
 ];
 // Inline icons (16 × 16, currentColor).
@@ -89,7 +89,7 @@ const TOOLS = [
   { id: 'select', label: 'Select', key: 'V', title: 'Pick rows: click the chart, or drag across it. ⇧-click extends (V)' },
   { id: 'adjust', label: 'Raise / lower', key: 'D', title: 'Drag up or down on the chart to raise or lower the picked rows, ⇧ for fine (D)' },
   { id: 'pencil', label: 'Draw', key: 'P', title: 'Drag across the chart to draw a new curve (P)' },
-  { id: 'eraser', label: 'Restore', key: 'E', title: 'Brush across the chart to put rows back as they are in the compare state (E)' },
+  { id: 'eraser', label: 'Restore', key: 'E', title: 'Brush rows back to the compare state (E)' },
 ];
 const UNITS = {
   words: { label: 'words', k: 1, dp: 0 },
@@ -103,8 +103,8 @@ const MAPS = {
   custom: { label: 'Custom…', short: 'custom' },
 };
 const WB_STEPS = [
-  { id: 'click', label: '1 click', name: '1 click, as on the TV', title: 'One click of the TV\'s own menu: about 37 words at the point' },
-  { id: 'tenth', label: '0.1 click', name: '0.1 click', title: 'A tenth of a click: about 4 words at the point' },
+  { id: 'click', label: '1 click', name: '1 click, as on the TV', title: 'One click in the TV\'s menu' },
+  { id: 'tenth', label: '0.1 click', name: '0.1 click', title: 'A tenth of a click' },
   { id: 'word', label: '1 word', name: '1 word', title: 'The smallest change the table can hold' },
 ];
 // 220-point / 877-point: the grid each tab edits, and the points on each side that may follow (a level is 4 codes).
@@ -338,6 +338,8 @@ const CSS = `
 #editor .ed-sync { font-size: 12px; color: var(--muted); white-space: nowrap; margin-right: 4px; }
 #editor .ed-sync.ok { color: var(--ok); }
 #editor .ed-sync.bad { color: var(--bad); }
+#editor .ed-sync.act { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+#editor .ed-sync.act:hover { color: var(--accent); }
 #editor #ed-src { color: var(--muted); margin: 0 0 4px; overflow-wrap: anywhere; }
 #editor button.go-live { background: var(--try); border-color: var(--try); color: #fff; font-weight: 600; padding: 4px 11px; font-size: 13px; animation: ed-pulse 2.2s ease-in-out 3; }
 #editor button.go-live:hover:not(:disabled) { filter: brightness(1.08); }
@@ -363,7 +365,7 @@ const CSS = `
 #editor #ed-chart.panning { cursor: grab; }
 #editor #ed-strip { height: 30px; border-top: 0; border-radius: 0; cursor: pointer; }
 #editor #ed-nav { height: 56px; border-top: 0; border-radius: 0 0 6px 6px; cursor: crosshair; touch-action: none; }
-#editor #ed-nbbtns > button { min-width: 64px; font-variant-numeric: tabular-nums; }
+#editor #ed-zoomsel { font-variant-numeric: tabular-nums; }
 #editor .ed-views .zoomlvl { min-width: 54px; font-variant-numeric: tabular-nums; }
 #editor .ed-views .seg > button.ic { min-width: 28px; }
 #editor #ed-prslot #practice { margin: 6px 0 8px; }
@@ -449,7 +451,7 @@ html.cmp-open, html.cmp-open body { overflow: hidden; background: #000; }
   #editor #ed-wb .wbs input[type=range]::-webkit-slider-thumb { width: 26px; height: 26px; margin-top: 9px; border-width: 3px; }
   #editor #ed-wb .wbs input[type=range]::-moz-range-thumb { width: 26px; height: 26px; border-width: 3px; }
   #editor .ed-cmpsub, #editor #ed-wbvals, #editor #ed-tvbar .sep { display: none; }
-  /* Phones: 3 clean rows at any width (320px–760px): File+Undo/Redo+More+?, Read|Upload, Continuous upload. */
+  /* Phones: File+Undo/Redo+More+?, the TV status, Upload | Continuous upload. */
   #editor #ed-tvbar { gap: 6px; flex-wrap: wrap; align-items: center; justify-content: flex-start; padding-bottom: 8px; margin-bottom: 8px; }
   #editor .ed-grp { display: contents; }
   #editor #ed-tvbar .ed-grp > button:not(.primary):not(.go-live):not(.live-on),
@@ -462,9 +464,8 @@ html.cmp-open, html.cmp-open body { overflow: hidden; background: #000; }
   #editor #ed-tvmenu > summary { width: 100%; box-sizing: border-box; }
   #editor #ed-helpbtn { order: 5; min-width: 34px; }
   #editor .ed-sync { flex: 1 1 100%; order: 6; margin: 2px 0 0; }
-  #editor #ed-read { order: 7; flex: 1 1 44%; }
-  #editor #ed-upload { order: 8; flex: 1 1 44%; }
-  #editor #ed-live { flex: 1 1 100%; order: 9; min-height: 44px; font-size: 14px; }
+  #editor #ed-upload { order: 8; flex: 0 1 auto; min-height: 44px; }
+  #editor #ed-live { flex: 1 1 60%; order: 9; min-height: 44px; font-size: 14px; }
 }
 #editor .ed-titlerow h3 { flex: 1; min-width: 0; }
 #editor .ed-movebtns { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; flex: none; }
@@ -608,7 +609,7 @@ html.cmp-open, html.cmp-open body { overflow: hidden; background: #000; }
 const wbSlider = (part, k) => `<div class="wbs c${k < 3 ? CH[k] : 'W'}" data-part="${part}" data-k="${k}">
   <span class="wbn" title="Double-click to set it to 0">${WB_NAMES[k]}</span><button data-d="-1" aria-label="${WB_NAMES[k]} down" title="Down one step (⇧ ×10)">−</button>
   <input type="range" min="${-W.MAX}" max="${W.MAX}" step="1" value="0" aria-label="${WB_NAMES[k]} ${['high', 'low'].includes(part) ? part : ''}">
-  <button data-d="1" aria-label="${WB_NAMES[k]} up" title="Up one step (⇧ ×10)">+</button><input type="text" value="0" aria-label="${WB_NAMES[k]} clicks" title="Clicks, −50 to 50. Type a number and press Enter">
+  <button data-d="1" aria-label="${WB_NAMES[k]} up" title="Up one step (⇧ ×10)">+</button><input type="text" value="0" aria-label="${WB_NAMES[k]} clicks" title="Type a value, −50 to 50">
 </div>`;
 function build() {
   const style = document.createElement('style');
@@ -619,8 +620,8 @@ function build() {
   <span class="ed-grp" id="ed-filegrp">
     <details class="menu" id="ed-filemenu"><summary id="ed-saved" title="Open, export, or manage your autosaved session"><span class="fi">${ICON.file}</span>File <span class="ss" id="ed-sessstat"></span>▾</summary><div class="menu-body">
       <div class="ed-fmtop">
-        <button id="ed-new" title="Clear this browser's session and start empty (asks first; export to keep it)">＋ New session…</button>
-        <button id="ed-si" title="Open a session .json exported earlier. It replaces the current session (asks first)">Import session…</button>
+        <button id="ed-new" title="Start empty. Export first to keep this one">＋ New session…</button>
+        <button id="ed-si" title="Replaces the current session">Import session…</button>
       </div>
       <div class="hd">Open a LUT</div>
       <div class="sub" id="ed-loadbody"></div>
@@ -631,7 +632,7 @@ function build() {
       <div class="ed-fmfoot">
         <p id="ed-src" class="small" hidden></p>
         <span id="ed-sessinfo" class="small"></span>
-        <button id="ed-compact" class="small ed-has" title="Drop states nothing points at. Keeps the current state, save states, uploads, backups and the steps that led to them">Compact</button>
+        <button id="ed-compact" class="small ed-has" title="Drop unused branches. Saved states, uploads and backups stay">Compact</button>
       </div>
     </div></details>
     <span class="sep ed-has"></span>
@@ -640,19 +641,19 @@ function build() {
   </span>
   <span class="ed-grp ed-tvgrp" id="ed-tvgrp">
     <span id="ed-sync" class="ed-sync ed-has" hidden></span>
-    <button id="ed-read" class="ed-has" title="Read the TV's 1D LUT for the picture mode on screen">Read 1D LUT</button>
     <button id="ed-upload" class="ed-has" title="Back up the TV's LUT, then upload the current state once (U)">Upload</button>
-    <button id="ed-live" class="ed-has" title="Enter calibration mode once (one TV banner) and write every change as you make it, until you stop it">● Continuous upload</button>
-    <details class="menu ed-has" id="ed-tvmenu"><summary title="Save state, A/B flip, backups, CAL_END">More ▾</summary><div class="menu-body right">
+    <button id="ed-live" class="ed-has" title="Send every change to the TV as you make it">● Continuous upload</button>
+    <details class="menu ed-has" id="ed-tvmenu"><summary title="Read the TV, save state, A/B flip, backups, CAL_END">More ▾</summary><div class="menu-body right">
       <div class="hd">TV</div>
+      <button id="ed-read" title="Read the TV's 1D LUT for the picture mode on screen">Read 1D LUT from TV</button>
       <button id="ed-flip" title="Upload the compare state and the current state in turn, to judge them on the TV">A/B flip</button>
       <button id="ed-dlbackup">Download last backup (.json)</button>
-      <button id="ed-calend" title="Only needed if an upload was interrupted and the TV stayed in calibration mode">Send CAL_END</button>
-      <label class="small line" title="Continuous upload ends calibration mode (CAL_END) after this long with no edits, keys or clicks in the page">Stop continuous after <select id="ed-calidle"></select> idle</label>
+      <button id="ed-calend" title="Only if the TV got stuck in calibration mode">Send CAL_END</button>
+      <label class="small line" title="Ends calibration mode after this long with nothing happening on the page">Stop continuous after <select id="ed-calidle"></select> idle</label>
       <div class="hd">History</div>
-      <button id="ed-snap" title="Save state: give the current state a name so it's easy to come back to, compare against or upload later (⌘S / Ctrl+S)">★ Save state (⌘S)</button>
+      <button id="ed-snap" title="Name the current state (⌘S / Ctrl+S)">★ Save state (⌘S)</button>
     </div></details>
-    <button id="ed-helpbtn" title="How to use the editor, and keyboard shortcuts (?)">?</button>
+    <button id="ed-helpbtn" title="Help and shortcuts (?)">?</button>
   </span>
 </div>
 <div id="ed-empty" class="ed-empty">
@@ -688,39 +689,37 @@ function build() {
       <div class="ed-charthead">
         <span class="seg tools adv-rows" id="ed-tools"></span>
         <div id="ed-toolhint" class="ed-toolhint"></div>
-        <span class="seg ed-ba" id="ed-ba" title="Before: the table as it was before any of your edits (where they began: the first TV read). After: with your edits. Not a history step. X switches"><button data-ba="1">Before</button><button data-ba="0">After</button></span>
-        <details class="menu" id="ed-chartmenu"><summary title="Chart settings: what it shows, units, input signal, and the advanced tools">${ICON.gear}Chart ▾</summary><div class="menu-body right rich wide"><div class="col">
+        <span class="seg ed-ba" id="ed-ba" title="Before: the table before your edits. After: with them (X)"><button data-ba="1">Before</button><button data-ba="0">After</button></span>
+        <details class="menu" id="ed-chartmenu"><summary title="Chart, units, input signal, advanced">${ICON.gear}Chart ▾</summary><div class="menu-body right rich wide"><div class="col">
           <div class="hd">The chart shows (M)</div>
           <div class="opts" id="ed-modes"></div>
           <div class="hd">Dashed lines: compare with</div>
           <div class="line"><select id="ed-cmp"></select></div>
-          <p class="d">Restore, Undo my edits here and A/B flip go back to it; Table → compare counts from it.</p>
+          <p class="d">Also used by Restore, A/B flip and the table's compare column.</p>
           </div><div class="col">
           <div class="hd">Numbers in</div>
           <div class="line"><span class="seg" id="ed-units"></span></div>
-          <p class="d">Used everywhere: chart, panel, table, typing. LG words (0–32767) are what the TV stores, exactly; one 10-bit code is 32 words.</p>
+          <p class="d">LG words (0–32767) are what the TV stores. One 10-bit code is 32 words.</p>
           <div class="hd">Curves</div>
           <div class="line legend" id="ed-legend"></div>
           <div class="hd">Strip under the chart</div>
           <div class="line"><span class="seg" id="ed-bits"><button data-bits="8" class="small">8-bit levels</button><button data-bits="10" class="small">10-bit codes</button></span></div>
-          <p class="d">8-bit is what most test patterns and video use; 10-bit is every code the TV can receive.</p>
           <div class="hd">Pattern strip</div>
           <div class="line small">Brighten <select id="ed-patboost">${[1, 4, 16, 64].map(b => `<option value="${b}">${b === 1 ? 'off (1×)' : `${b}×`}</option>`).join('')}</select></div>
-          <p class="d">The bars under the pattern controls (and the Practice TV's screen), as your table drives them. Brighten (light × this) if near-black steps don't show on this screen; the TV is unchanged.</p>
+          <p class="d">For when near-black steps don't show on your monitor. The TV is unchanged.</p>
           <div class="hd">Input signal</div>
           <div class="line"><select id="ed-map"></select></div>
           <div class="line small" id="ed-custom" hidden>black code <input id="ed-cblack" type="number" min="0" max="1022"> white code <input id="ed-cwhite" type="number" min="1" max="1023"> → row <input id="ed-crow" type="number" min="1" max="1023"></div>
           <p class="d" id="ed-mapinfo"></p>
           <div class="hd">Advanced</div>
-          <p class="d">All off to start with: most people only need 220-point, one level at a time.</p>
           <label class="line small"><input type="checkbox" id="ed-advranges"> Level ranges and Spread</label>
-          <p class="d">Move several levels at once (drag across the chart, ⇧-click, or type 40-60), and let the ones next to them follow with Spread.</p>
+          <p class="d">Move several levels at once (drag, ⇧-click or type 40-60). Spread lets neighbours follow.</p>
           <label class="line small"><input type="checkbox" id="ed-advlg"> LG's menu: 2-point and 22-point</label>
-          <p class="d">The TV's own white balance controls with finer steps, and LG's own table for a Gamma and Colour Temperature.</p>
+          <p class="d">The TV's own white balance controls with finer steps, plus LG's table for a Gamma and Colour Temperature.</p>
           <label class="line small">When a level reaches the next one <select id="ed-wbpushpref"><option value="again">Stop, then push on the next step</option><option value="always">Push right away</option><option value="stop">Always stop</option></select></label>
-          <p class="d">220-point and 877-point. Push: the levels on that side follow, fading out, as few as needed. Stop: they never move (pick a range or use Spread).</p>
+          <p class="d">Push: the levels beyond it follow, fading out. Stop: they never move.</p>
           <label class="line small"><input type="checkbox" id="ed-rowsadv"> Row editing</label>
-          <p class="d">Raise / lower, Draw and Restore on the chart, the Rows panel, and more zoom controls: edits the table row by row instead of through white balance. For experts.</p>
+          <p class="d">Edit the table row by row: chart tools, Rows panel, more zoom controls.</p>
         </div></div></details>
       </div>
       <div class="ed-chartwrap" id="ed-chartwrap">
@@ -730,37 +729,35 @@ function build() {
         <div id="ed-tip" class="tip" hidden></div>
       </div>
       <div class="ed-views">
-        <span class="small muted" title="Show the first 8-bit levels from black: the near-black steps most test pattern bars use. Follows the input signal set in ⚙ Chart">Near black</span>
-        <span class="seg" id="ed-nbbtns"></span>
+        <label class="small" title="Zoom (1–5, 0 all; pinch or ⌘/⌥ + wheel)">Zoom <select id="ed-zoomsel"></select></label>
         <span id="ed-nbinfo" class="muted small adv-rows"></span>
-        <span class="seg" id="ed-zoomseg">
+        <span class="seg adv-rows" id="ed-zoomseg">
           <button id="ed-panl" class="small ic" title="Scroll left by half a screen">◀</button>
           <button id="ed-zoomout" class="small ic" title="Zoom out (−)">−</button>
           <button id="ed-zoomlvl" class="small zoomlvl" title="Zoom level. Click to show all rows (0)">1×</button>
           <button id="ed-zoomin" class="small ic" title="Zoom in (=)">+</button>
           <button id="ed-panr" class="small ic" title="Scroll right by half a screen">▶</button>
         </span>
-        <button id="ed-all" class="small" title="Show all 1024 rows (0, or double-click the overview)">⤢ Fit all</button>
+        <button id="ed-all" class="small adv-rows" title="Show all 1024 rows (0, or double-click the overview)">⤢ Fit all</button>
         <button id="ed-fit" class="small adv-rows" title="Zoom to the selection (F, or double-click the chart). Pinch or ⌘/⌥ + wheel zooms, ⇧ + wheel or Space-drag pans">Fit selection</button>
-        <span class="small muted adv-rows">Jump to</span><span class="seg adv-rows" id="ed-viewbtns"></span>
+        <span class="seg" id="ed-viewbtns" hidden></span>
         <span id="ed-viewinfo" class="muted small adv-rows"></span>
         <span class="grow"></span>
         <label class="small adv-rows" title="Type an input level and press Enter to pick it">Go to <input id="ed-find" type="number" min="0" max="1023" placeholder="level"></label>
         <span id="ed-findinfo" class="muted small adv-rows"></span>
-        <button id="ed-inputbtn" class="small" title="What your source sends decides which row each level reads. Click to change it"></button>
+        <button id="ed-inputbtn" class="small" title="Which row each input level reads. Click to change"></button>
       </div>
       <div class="ed-tl"><canvas id="ed-timeline"></canvas><div id="ed-tltip" class="tip" hidden></div></div>
     </div>
     <div class="ed-right">
-    <span class="seg" id="ed-panels"><button data-panel="rows" title="Edit single rows of the table">Rows</button><button data-panel="wb" title="LG's white balance menu with finer steps, on top of the table">White balance<span id="ed-wbon"></span></button></span>
+    <span class="seg" id="ed-panels"><button data-panel="rows" title="Edit single rows of the table">Rows</button><button data-panel="wb" title="Like LG's white balance menu, with finer steps">White balance<span id="ed-wbon"></span></button></span>
     <div class="ed-panel" id="ed-wb" hidden>
       <div class="ed-titlerow"><h3 class="ed-seltitle ed-wbhead"><span id="ed-wbtitle"></span><span class="ed-wbnum" id="ed-wbmove"><button data-wbmove="-1">‹</button><input id="ed-wbfinelv" type="text" inputmode="numeric" autocomplete="off" spellcheck="false"><span id="ed-wbptname"></span><button data-wbmove="1">›</button></span></h3>
         <span class="seg" id="ed-wbtabs"><button data-wbtab="220" class="small">220-point<span class="dot1"></span></button><button data-wbtab="877" class="small">877-point<span class="dot1"></span></button><button data-wbtab="22" class="small">22-point<span class="dot1"></span></button><button data-wbtab="2" class="small">2-point<span class="dot1"></span></button></span><button class="q" data-q="q-wb" title="How does this work?">?</button></div>
-      <div class="qbox" id="q-wb" hidden><p>Like the TV's white balance menu, with a point for every level: <b>220-point</b> has one per 8-bit level
-        (16–235), <b>877-point</b> one per 10-bit code. Pick a level by clicking a bar (on the TV pattern strip, the Practice
-        screen or under the chart) or with ‹ ›. <b>Luminance</b> makes it brighter or darker; <b>Red</b>, <b>Green</b>,
-        <b>Blue</b> change its tint. A level never moves the ones next to it.</p>
-        <p>Set the TV's Contrast and Black Level first: changing them later shifts every point. Keys: ← → level, ↑ ↓ value, R G B W pick the slider.</p></div>
+      <div class="qbox" id="q-wb" hidden><p>The TV's white balance menu with a point for every level: <b>220-point</b> for each 8-bit level (16–235),
+        <b>877-point</b> for each 10-bit code. Pick a level with ‹ › or by clicking a bar. <b>Luminance</b> is brightness;
+        <b>Red</b>, <b>Green</b> and <b>Blue</b> are tint.</p>
+        <p>Set Contrast and Black Level first: changing them later shifts every point. Keys: ← → level, ↑ ↓ value, R G B W slider.</p></div>
       <div id="ed-wbreach" class="ed-wbreach"></div>
       <div class="ed-wbnote" id="ed-wbinputnote" hidden><span></span> <button class="small" id="ed-wbtovideo">Switch to video range</button></div>
       <div class="ed-wbline adv-ranges" id="ed-wbfine" hidden><span id="ed-wbspreadbox">Spread <span class="seg" id="ed-wbspread"></span></span></div>
@@ -769,29 +766,29 @@ function build() {
       <div class="ed-wbnote" id="ed-wbblack" hidden><span></span> <button class="small" id="ed-wbunlock"></button></div>
       <div id="ed-wb2" hidden><div class="ed-wbg">High: bright end</div>${[0, 1, 2].map(k => wbSlider('high', k)).join('')}<div class="ed-wbg">Low: lower middle</div>${[0, 1, 2].map(k => wbSlider('low', k)).join('')}</div>
       <div id="ed-wbvals" class="ed-wbvals adv-rows"></div>
-      <div class="ed-wbline" id="ed-wbshapes">Shape <span class="seg" id="ed-wbshape"><button data-wbshape="lg" class="small" title="As the TV does it: straight lines between the points, and clicks that get smaller past 30">LG</button><button data-wbshape="smooth" class="small" title="A rounded curve through the points that never goes past one, with even clicks">Smooth</button></span></div>
-      <div class="ed-wbline" id="ed-wbpts">Point <select id="ed-wblevel" aria-label="Point"></select> at row <input id="ed-wbrow" type="number" step="1" title="Type a row to move this point, or drag its handle along the bottom of the chart">
-        <button id="ed-wbadd" class="small" title="Add a point halfway to the next one, on the curve as it is">+ Add point</button><button id="ed-wbremove" class="small" title="Remove this point: its neighbours join up">Remove</button>
+      <div class="ed-wbline" id="ed-wbshapes">Shape <span class="seg" id="ed-wbshape"><button data-wbshape="lg" class="small" title="As the TV does it: straight lines between points">LG</button><button data-wbshape="smooth" class="small" title="A smooth curve through the points, with even clicks">Smooth</button></span></div>
+      <div class="ed-wbline" id="ed-wbpts">Point <select id="ed-wblevel" aria-label="Point"></select> at row <input id="ed-wbrow" type="number" step="1" title="Move this point (or drag its handle under the chart)">
+        <button id="ed-wbadd" class="small" title="Add a point halfway to the next one">+ Add point</button><button id="ed-wbremove" class="small" title="Remove this point">Remove</button>
         <details class="menu" id="ed-wbplacemenu"><summary class="small">Points ▾</summary><div class="menu-body right rich">
-          <button id="ed-wblg"><b>Put back LG's 22 points</b><span class="d">At the rows the TV uses, row = 942 × level. Added points go; the other values stay.</span></button>
-          <button id="ed-wbinput"><b>Line up with the input signal</b><span class="d">Each level moves to the row that level of your source reads. Use it if Contrast isn't 85: LG's rows were only measured there.</span></button>
+          <button id="ed-wblg"><b>Put back LG's 22 points</b><span class="d">Back on the TV's own rows. Added points are removed.</span></button>
+          <button id="ed-wbinput"><b>Line up with the input signal</b><span class="d">Each point moves to the row your source reads. For Contrast other than 85.</span></button>
         </div></details></div>
       <div id="ed-wbpush" class="ed-wbpush" hidden></div>
       <div id="ed-wbwarn" class="ed-wbwarn" hidden><span id="ed-wbwarntext"></span> <button id="ed-wbinstead" class="small" title="Takes the same amount off all three, so the colour change stays and nothing is cut off">Lower the other two instead</button></div>
-      <div class="ed-wbline ed-wbstepline">Step <span class="seg" id="ed-wbstep">${WB_STEPS.map(s => `<button data-wbstep="${s.id}" class="small" title="${esc(s.title)}. 220-point, 877-point and points up to 10 % keep their own step, finer to start with (, and .)">${s.label}</button>`).join('')}</span>
-        <span class="grow"></span><details class="menu" id="ed-wbresetmenu"><summary title="Sliders back to 0. Only white balance: the table underneath stays">Reset ▾</summary><div class="menu-body right rich">
+      <div class="ed-wbline ed-wbstepline">Step <span class="seg" id="ed-wbstep">${WB_STEPS.map(s => `<button data-wbstep="${s.id}" class="small" title="${esc(s.title)} (, and .)">${s.label}</button>`).join('')}</span>
+        <span class="grow"></span><details class="menu" id="ed-wbresetmenu"><summary title="Sliders back to 0">Reset ▾</summary><div class="menu-body right rich">
           <button id="ed-wbreset"></button><button id="ed-wbresetfine" hidden></button>
-          <button id="ed-wbresetall"><b>Reset all white balance</b><span class="d">Every slider in every tab back to 0, and LG's 22 points back on their own rows. The table underneath stays.</span></button>
+          <button id="ed-wbresetall"><b>Reset all white balance</b><span class="d">Every slider in every tab back to 0.</span></button>
           <button id="ed-wbbypass"></button>
-          <button id="ed-wbapply"><b>Apply to table</b><span class="d">The table takes on what the sliders do, and they go back to 0. Nothing changes on screen.</span></button>
-          <p class="d">Undo (⌘Z) brings back anything done here.</p></div></details></div>
-      <div class="ed-wbline"><button id="ed-cmpopen" class="small" title="Fills this screen with what the TV's bars should look like, with the controls at the bottom: hold the phone next to the TV and match by eye. Match the phone's brightness to the TV on a full field first">◐ Reference bars on this screen</button></div>
+          <button id="ed-wbapply"><b>Apply to table</b><span class="d">Bake the sliders into the table and zero them. The picture stays the same.</span></button>
+          <p class="d">⌘Z undoes any of these.</p></div></details></div>
+      <div class="ed-wbline"><button id="ed-cmpopen" class="small" title="What the TV's bars should look like, full screen. Hold the phone next to the TV and match by eye">◐ Reference bars on this screen</button></div>
       <div class="ed-wbfoot"><span id="ed-wbbase"></span> <span id="ed-wbmatch" class="adv-lg"></span></div>
       <div class="ed-wbline adv-lg"><details class="menu" id="ed-wbbasemenu"><summary class="small" title="Start from the table the TV makes for a Gamma and Colour Temperature">Start from LG's own table ▾</summary><div class="menu-body rich">
-          <p class="d">An uploaded 1D LUT greys out the TV's Gamma and White Balance. This makes the table those settings would give.</p>
+          <p class="d">An uploaded LUT greys out the TV's Gamma and White Balance. This builds the table they would give.</p>
           <div class="line">Gamma <select id="ed-wbgamma">${Object.entries(GAMMAS).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select></div>
           <div class="line">Colour Temperature <input id="ed-wbtemp" type="range" min="-50" max="50" step="1" value="-50" aria-label="Colour Temperature"> <b id="ed-wbtempname"></b></div>
-          <button id="ed-wbload"><b>Load it…</b><span class="d">Asks first. The table you have now stays in the history.</span></button>
+          <button id="ed-wbload"><b>Load it…</b><span class="d">Your current table stays in History.</span></button>
         </div></details></div>
     </div>
     <div class="ed-panel" id="ed-insp">
@@ -816,10 +813,10 @@ function build() {
         </div>`).join('')}
       </div>
       <div class="ed-knobs">
-        <div class="ed-knob" title="How far one press moves (⇧ ×10; , and . change it). 1 code = 32 words. Shadow fixes are usually hundreds of words: 1 code with ⇧ gets there in a few presses">
+        <div class="ed-knob" title="⇧ ×10; , and . change it. 1 code = 32 words">
           <label for="ed-step">Step</label><select id="ed-step"></select><small>how far one press moves</small>
         </div>
-        <div class="ed-knob" title="The change fades out over this many rows each side, so a nudge makes a smooth bump instead of a ledge ([ and ])">
+        <div class="ed-knob" title="Keys: [ and ]">
           <label for="ed-feather">Feather</label>
           <span class="ed-stepper"><button id="ed-fm" aria-label="Less feather">−</button><input id="ed-feather" type="number" min="0" max="64" step="1"><span class="u">rows</span><button id="ed-fp" aria-label="More feather">+</button></span>
           <small>fades the change into the rows around it</small>
@@ -827,10 +824,10 @@ function build() {
       </div>
       <div class="row ed-foot">
         <details class="menu" id="ed-shapemenu"><summary class="small" title="Straighten, ramp from black, undo edits on the selected rows">Shape ▾</summary><div class="menu-body rich">
-          <button id="ed-line"><b>Straighten the selection</b><span class="d">The first and last selected rows stay put; every row between them goes onto a straight line. Irons out bumps and wiggles. Select at least 3 rows.</span></button>
-          <button id="ed-black"><b>Straight ramp up from black</b><span class="d">Rows 0 up to the last selected row become a clean straight ramp from black to that row, keeping its colour balance (R:G:B). A fresh start for the shadows.</span></button>
-          <button id="ed-revert"><b>Undo my edits here</b><span class="d" id="ed-revert-d">The selected rows go back to the compare state, fading out over the feather. Other rows are not touched.</span></button>
-          <div class="d foot">Straighten and Ramp change the ● channels only. Everything can be undone with ⌘Z.</div>
+          <button id="ed-line"><b>Straighten the selection</b><span class="d">The ends stay; the rows between go on a straight line.</span></button>
+          <button id="ed-black"><b>Straight ramp up from black</b><span class="d">Rows 0 to the last selected row become a straight line from black, keeping its R:G:B.</span></button>
+          <button id="ed-revert"><b>Undo my edits here</b><span class="d" id="ed-revert-d">The selected rows go back to the compare state.</span></button>
+          <div class="d foot">Only the ● channels change.</div>
         </div></details>
         <button id="ed-lock" class="small" title="Locked rows never move (L)">Lock</button>
         <span class="grow"></span>
@@ -841,10 +838,10 @@ function build() {
       <span class="seg" id="ed-tabs"><button data-tab="rows" class="small">Table</button><button data-tab="history" class="small">History</button><button data-tab="states" class="small">Save states</button><button data-tab="uploads" class="small">Uploads</button></span>
       <div id="ed-pane-rows">
       <div class="ed-tbar">
-        <span class="seg" id="ed-tview"><button data-tview="rows" class="small" title="All 1024 rows of the TV's table, exactly as they upload. Double-click a value to type it">Every row</button><button data-tview="levels" class="small" title="One line per input level: the steps a test pattern shows. Click one to pick it, as in the strip under the chart">By level</button></span>
+        <span class="seg" id="ed-tview"><button data-tview="rows" class="small" title="All 1024 rows. Double-click a value to type it">Every row</button><button data-tview="levels" class="small" title="One line per input level. Click one to pick it">By level</button></span>
         <span class="grow"></span>
         <span class="small muted">Change from</span>
-        <span class="seg" id="ed-tdelta"><button data-tdelta="id" class="small" title="Identity: a table that changes nothing (a straight line). A TV's own table already differs from it a little">identity</button><button data-tdelta="cmp" class="small" title="The compare state (Compare with, above the chart): exactly what you changed from it">compare</button></span>
+        <span class="seg" id="ed-tdelta"><button data-tdelta="id" class="small" title="A table that changes nothing">identity</button><button data-tdelta="cmp" class="small" title="The compare state (⚙ Chart)">compare</button></span>
       </div>
       <div class="ed-flags" id="ed-flagsum"></div>
       <div class="ed-tablewrap"><div id="ed-tgrid">
@@ -872,7 +869,6 @@ function build() {
 
   $('ed-tools').innerHTML = TOOLS.map(t => `<button data-tool="${t.id}" title="${esc(t.title)}">${ICON[t.id]}${t.label}</button>`).join('');
   $('ed-modes').innerHTML = MODES.map(m => `<button data-mode="${m.id}"><b>${m.name}</b><span class="d">${esc(m.desc)}</span></button>`).join('');
-  $('ed-nbbtns').innerHTML = NEAR_BLACK.map(n => `<button data-nb="${n}" class="small"></button>`).join('');
   $('ed-viewbtns').innerHTML = VIEWS.map((v, i) => v.label === 'All' ? '' : `<button data-view="${i}" class="small" title="Rows ${Math.max(0, Math.ceil(v.x0))}–${Math.floor(v.x1)} (${v.key})">${v.label}</button>`).join('');
   $('ed-units').innerHTML = Object.entries(UNITS).map(([k, u]) => `<button data-units="${k}" class="small">${k === 'words' ? 'LG words' : k === 'code' ? '10-bit codes' : '% of full'}</button>`).join('');
   $('ed-map').innerHTML = Object.entries(MAPS).map(([k, m]) => `<option value="${k}">${m.label}</option>`).join('');
@@ -881,31 +877,31 @@ function build() {
   $('ed-legend').innerHTML = CH.map((c, i) => `<label style="color:${CH_COL[i]}"><input type="checkbox" data-show="${i}">${['Red', 'Green', 'Blue'][i]}</label>`).join('');
   $('ed-helpbox').innerHTML = `<div class="row" style="margin:0 0 6px"><b>Getting started</b><span class="grow"></span><button id="ed-helpclose" class="small">Close</button></div>
 <ol>
-<li><b>See changes as you make them.</b> Press <b>● Continuous upload</b>: every edit is written to the TV straight away. Or edit first and press <b>Upload</b> when you're done.</li>
-<li><b>Show a test pattern</b> on the TV, such as near-black steps: <b>TV test pattern (iTPG)</b> above the chart draws one with no pattern source. (The Practice TV shows its screen there.)</li>
-<li><b>Pick a level that looks wrong on the TV:</b> click it in the strip under the chart or on the chart, or step with <b>‹ ›</b> on either side of the level number (← →). Go by the screen, not the numbers: a good table often has uneven steps, because it evens out the panel.</li>
-<li><b>Fix it</b> with the sliders on the right. <b>Luminance</b> makes the level brighter or darker; <b>Red</b>, <b>Green</b> and <b>Blue</b> change its tint. <b>Step</b> is how far one press goes. A level never moves the ones next to it. <b>877-point</b> works the same, with one point for every 10-bit code.</li>
-<li><b>Before / After</b> (X, above the chart): Before is the table as it was before any of your edits, where they began (the first TV read). It is a view, not a step: editing anything goes back to After. With continuous upload on, the TV shows it too. <b>Reset ▾</b> puts sliders back to 0. White balance sits on top of the table, so the table under it never changes; <b>Apply to table</b> (in Reset ▾) makes it part of the table.</li>
-<li><b>Keep what you like.</b> <b>★ Save state</b> names a version. <b>Undo</b> goes back step by step, and nothing is ever lost: History and the timeline under the chart keep every step.</li>
-<li><b>Finish.</b> Stop continuous upload. Every upload backs up what the TV had first: <b>File ▾</b> and the <b>Uploads</b> tab take you back to it.</li>
+<li>Press <b>● Continuous upload</b> to see each change on the TV as you make it, or edit first and press <b>Upload</b>.</li>
+<li>Put <b>Bars</b> on the TV (TV test pattern, above the chart).</li>
+<li>Pick a level that looks wrong: click its bar, or use <b>‹ ›</b>. Trust the screen over the numbers.</li>
+<li>Fix it: <b>Luminance</b> for brightness, <b>Red</b> <b>Green</b> <b>Blue</b> for tint.</li>
+<li><b>Before / After</b> (X) flips between the table you started with and your edits.</li>
+<li><b>★ Save state</b> keeps a version. Undo goes back step by step; History keeps everything.</li>
+<li>Stop continuous upload when you're done. Each upload backs up the TV first (<b>File ▾</b>, <b>Uploads</b>).</li>
 </ol>
-<p class="muted">Your work saves itself in this browser: <b>File ▾</b> has export, import and start over; hover it to see when it last saved. <b>⚙ Chart</b> changes what the chart shows and the input signal; its <b>Advanced</b> part turns on level ranges and Spread, LG's 2-point and 22-point menus, and row-by-row editing.</p>
+<p class="muted">Work saves itself in this browser. <b>⚙ Chart → Advanced</b> has level ranges, LG's 2- and 22-point menus, and row editing.</p>
 <div class="row" style="margin:12px 0 6px"><b>Keyboard</b></div>
 <table>
 <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Previous / next level</td></tr>
 <tr><td><kbd>R</kbd> <kbd>G</kbd> <kbd>B</kbd> <kbd>W</kbd></td><td>Pick a slider (W: Luminance)</td></tr>
 <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Move it by the step (<kbd>⇧</kbd> ×10)</td></tr>
 <tr><td><kbd>,</kbd> <kbd>.</kbd></td><td>Smaller / larger step</td></tr>
-<tr><td><kbd>X</kbd></td><td>Before / After: the table before any of your edits, and back</td></tr>
-<tr><td><kbd>⌘Z</kbd> <kbd>⇧⌘Z</kbd></td><td>Undo / redo (Ctrl+Z / Ctrl+Y). Nothing is lost: undo then edit starts a branch, still on the timeline</td></tr>
-<tr><td><kbd>⌘S</kbd></td><td>Save state (name the current state)</td></tr>
-<tr><td><kbd>M</kbd></td><td>What the chart shows: change from identity → value → step → change from compare → white balance change</td></tr>
+<tr><td><kbd>X</kbd></td><td>Before / After</td></tr>
+<tr><td><kbd>⌘Z</kbd> <kbd>⇧⌘Z</kbd></td><td>Undo / redo (Ctrl+Z / Ctrl+Y)</td></tr>
+<tr><td><kbd>⌘S</kbd></td><td>Save state</td></tr>
+<tr><td><kbd>M</kbd></td><td>Next chart view</td></tr>
 <tr><td><kbd>1</kbd>…<kbd>5</kbd> <kbd>F</kbd> <kbd>0</kbd> <kbd>=</kbd> <kbd>−</kbd></td><td>Zoom: black, shadows, low, all, top · fit the pick · fit all · in / out</td></tr>
-<tr><td><kbd>U</kbd></td><td>Back up, then upload (asks first)</td></tr>
+<tr><td><kbd>U</kbd></td><td>Upload</td></tr>
 <tr><td><kbd>Esc</kbd></td><td>Close this</td></tr>
 <tr><td>Advanced</td><td>Level ranges: <kbd>⇧</kbd> <kbd>←</kbd> <kbd>→</kbd> picks a range, <kbd>[</kbd> <kbd>]</kbd> spread. Row editing, with the Rows panel open: <kbd>↑</kbd> <kbd>↓</kbd> raise / lower the selected rows, <kbd>←</kbd> <kbd>→</kbd> move the selection (<kbd>⇧</kbd> extends, <kbd>⌥</kbd> by level), <kbd>W</kbd> <kbd>R</kbd> <kbd>G</kbd> <kbd>B</kbd> channels, <kbd>[</kbd> <kbd>]</kbd> feather, <kbd>V</kbd> <kbd>D</kbd> <kbd>P</kbd> <kbd>E</kbd> tools, <kbd>L</kbd> lock, <kbd>Home</kbd> <kbd>End</kbd> first / last row</td></tr>
 </table>
-<p class="muted">Mouse: click the chart or a level in the strip to pick it, or drag along the chart to move through the levels. Double-click a value in Table → Every row to type it. Space-drag or ⇧-wheel pans, pinch or ⌘/⌥-wheel zooms. The <b>All rows</b> overview under the strip is the whole table: drag its window to scroll, drag the window's edges to zoom, drag anywhere else on it to draw a new window, double-click it to fit all.</p>`;
+<p class="muted">Mouse: click or drag along the chart to pick levels. Pinch or ⌘/⌥-wheel zooms; Space-drag or ⇧-wheel pans. Drag the window in the overview strip to scroll, its edges to zoom.</p>`;
 }
 
 // ---------------------------------------------------------------- messages
@@ -915,6 +911,9 @@ function note(text, cls = '') {
   if (!el) return;
   el.textContent = text;
   el.className = 'ed-msg' + (cls ? ' ' + cls : '');
+  // Plain and ✓ notes clear after a while (the line stays, empty); problems stay until the next note.
+  clearTimeout(note.t);
+  if (text && cls !== 'bad') note.t = setTimeout(() => { if (el.textContent === text) el.textContent = ''; }, 6000);
 }
 
 // In-page dialogs (app.html's ask: themed, unlike confirm / prompt). The first line of `text` is the title.
@@ -1098,7 +1097,7 @@ function moveSel(dir, e) {
 const stepDef = () => STEPS.find(s => s.id === S.prefs.step) || STEPS[0];
 function needSel() {
   if (S.sel) return true;
-  note('Select a row first: click the chart or the table, or a level in the strip.');
+  note('Select a row first.');
   return false;
 }
 // Bookkeeping after the history head changed (edit, undo, jump, load).
@@ -1152,8 +1151,8 @@ function nudge(dir, { mult = 1, channels = S.prefs.channels } = {}) {
 function toolLine(fromBlack) {
   if (!needSel()) return;
   const { lo, hi } = S.sel, ch = S.prefs.channels;
-  if (!fromBlack && hi - lo < 2) return note('Select at least 3 rows: the end rows stay and the rows between become a straight line.');
-  if (fromBlack && hi < 2) return note('Select a row above 1: rows 0…that row become a straight line from black.');
+  if (!fromBlack && hi - lo < 2) return note('Select at least 3 rows.');
+  if (fromBlack && hi < 2) return note('Select a row above 1.');
   const label = fromBlack ? `Line from black to row ${hi}${ch.every(Boolean) ? ' (keeps its R:G:B)' : ` (${chName(ch)})`}` : `Line ${chName(ch)} · ${rowsText(lo, hi)}`;
   commitEdit(E.line(under(), { lo, hi, fromBlack, channels: ch, locks: S.locks }), label);
 }
@@ -1197,7 +1196,7 @@ function setValue(row, c, text) {
   }
   if (commitEdit(res, `Set ${CH[c]} row ${row} = ${fmtW(shown)}`) && shown !== w) note(`Set ${CH[c]} row ${row} to ${fmtW(shown)}: white balance can't reach exactly ${fmtW(w)} here`);
 }
-function setFeather(v) { setPref('feather', Math.max(0, Math.min(64, Math.round(v)))); S.run = null; note(`Feather ${S.prefs.feather} row${S.prefs.feather === 1 ? '' : 's'}${S.prefs.feather ? ' (the change fades out over these rows each side)' : ' (hard edges)'}`); }
+function setFeather(v) { setPref('feather', Math.max(0, Math.min(64, Math.round(v)))); S.run = null; note(`Feather ${S.prefs.feather} row${S.prefs.feather === 1 ? '' : 's'}${S.prefs.feather ? '' : ' (hard edges)'}`); }
 function stepBy(d) {
   const i = Math.max(0, Math.min(STEPS.length - 1, STEPS.findIndex(s => s.id === S.prefs.step) + d));
   setPref('step', STEPS[i].id);
@@ -1425,7 +1424,7 @@ function wbStep(dir, extend = false) {
   const f = pick(), end = f.anchor === f.lo ? f.hi : f.lo;
   if (extend && advRanges()) finePick(f.anchor, end + dir); else finePick((f.lo === f.hi ? f.at : dir > 0 ? f.hi : f.lo) + dir);
 }
-function setSpread(n) { const u = grid().unit; setPref(spreadPref(), n); note(n ? `Spread ±${n}: ${plural(n, u)} on each side follow, less and less` : `Spread off: only the picked ${u}s move, and never push the ones next to them`); }
+function setSpread(n) { const u = grid().unit; setPref(spreadPref(), n); note(n ? `Spread ±${plural(n, u)}` : 'Spread off'); }
 function wbPickNear(row) {
   const ps = wbNow().points;
   wbPick(ps.reduce((best, p, i) => (Math.abs(p.row - row) < Math.abs(ps[best].row - row) ? i : best), 0), { reveal: false });
@@ -1442,7 +1441,7 @@ function wbBypass() {
   if (to) S.hist.jump(to.id);
   else { const ly = { base: l.base, wb: { ...l.wb, on } }; S.hist.add(over(l.base, ly).words, { label, layer: ly }); }
   $('ed-wbresetmenu').open = false;
-  after(null, on ? 'White balance is on again' : 'White balance off: this is the table without it (Reset ▾ turns it back on)');
+  after(null, on ? 'White balance is on again' : 'White balance off (Reset ▾ turns it back on)');
 }
 function wbApply() {
   const l = layer();
@@ -1450,7 +1449,7 @@ function wbApply() {
   if (!l.wb.on) { note('White balance is off. Turn it back on (Reset ▾), then apply it.'); return; }
   S.run = null; S.prefs.wbShape = l.wb.shape; savePrefsSoon();
   S.hist.add(cur(), { label: 'White balance applied to the table' });
-  after(null, 'White balance is now part of the table, and the sliders are back at 0. Undo brings them back.');
+  after(null, 'White balance applied to the table; sliders back at 0.');
 }
 function wbReset(all) {
   const wb = W.copy(wbNow()), { lo, hi } = pick();
@@ -1478,7 +1477,7 @@ function wbAdd() {
   if (!next) { note('No room for another point here.'); return; }
   wbCommit(next, `WB point added at row ${row}`);
   S.wb.i = next.points.findIndex(p => p.row === row);
-  note(`Added a point at row ${row}. Drag its handle on the chart, or type a row, to move it.`);
+  note(`Added a point at row ${row}.`);
 }
 function wbRemove() {
   const wb = wbNow(), p = wb.points[wbI()], next = W.removePoint(wb, wbI());
@@ -1516,7 +1515,7 @@ async function loadLGTable() {
   const gamma = $('ed-wbgamma').value, k = Math.round(Number($('ed-wbtemp').value)) || 0;
   $('ed-wbbasemenu').open = false;
   const name = `${GAMMAS[gamma]} · ${tempName(k)}`;
-  if (!(await askText(`Load LG's own table for Gamma ${GAMMAS[gamma]}, Colour Temperature ${tempName(k)}?\nIt is worked out from the rules measured on one C4 (Filmmaker, SDR, Contrast 85 / Black Level 50), not read from your TV. It replaces the table you are editing; that one stays in the history.\n\nUploading it replaces whatever calibration the TV has (the TV's LUT is still backed up first).`, { ok: 'Load it' }))) return;
+  if (!(await askText(`Load LG's own table for Gamma ${GAMMAS[gamma]}, Colour Temperature ${tempName(k)}?\nCalculated from rules measured on a C4 (Filmmaker, SDR, Contrast 85 / Black Level 50), not read from your TV. Your current table stays in History.`, { ok: 'Load it' }))) return;
   load(W.lgTable(gamma, k), `LG table · ${name}`, { lgTable: true });
 }
 
@@ -1612,13 +1611,13 @@ function renderWB() {
   $('ed-wbbypass').disabled = $('ed-wbapply').disabled = $('ed-wbresetall').disabled = !l;
   $('ed-wbapply').disabled = !l || !l.wb.on;
   $('ed-wbbypass').innerHTML = l && !l.wb.on ? '<b>Turn white balance back on</b><span class="d">It is off: the table underneath is used. The sliders kept their values.</span>'
-    : '<b>Turn white balance off</b><span class="d">Uses the table underneath and keeps the sliders, as a history step. To see everything as it was before your edits, use Before above the chart (X).</span>';
+    : '<b>Turn white balance off</b><span class="d">Keeps the sliders. For a quick look, use Before (X).</span>';
   const pk = pick(), picked = wb[gridKey()].filter(f => f[0] >= pk.lo && f[0] <= pk.hi);
-  $('ed-wbreset').innerHTML = fine ? `<b>Reset ${esc(fineName(pk))}</b><span class="d">${pk.lo === pk.hi ? 'This' : 'These'} ${grid().unit}${pk.lo === pk.hi ? '' : 's'} back to 0. The rest of ${grid().name} stays.</span>`
-    : two ? '<b>Reset 2-point</b><span class="d">High and Low back to 0. The other tabs stay.</span>'
-    : `<b>Reset ${esc(pointName(p))}</b><span class="d">This point back to 0. The other 22-point points stay.</span>`;
+  $('ed-wbreset').innerHTML = fine ? `<b>Reset ${esc(fineName(pk))}</b><span class="d">Other ${grid().unit}s stay.</span>`
+    : two ? '<b>Reset 2-point</b><span class="d">High and Low back to 0. Other tabs stay.</span>'
+    : `<b>Reset ${esc(pointName(p))}</b><span class="d">Other points stay.</span>`;
   $('ed-wbresetfine').disabled = !wb[gridKey()].length;
-  $('ed-wbresetfine').innerHTML = `<b>Reset ${grid().name}</b><span class="d">Every ${grid().name} ${grid().unit} back to 0. The other tabs (${['2-point', '22-point', '220-point', '877-point'].filter(n => n !== grid().name).join(', ')}) stay.</span>`;
+  $('ed-wbresetfine').innerHTML = `<b>Reset ${grid().name}</b><span class="d">Every ${grid().unit} back to 0. Other tabs stay.</span>`;
   $('ed-wbreset').disabled = fine ? !picked.length : two ? ![...wb.high, ...wb.low].some(Boolean) : !p.v.some(Boolean);
   // What the limits did, and whether the TV's own menu could do the same.
   const lim = l && l.wb.on ? wbLimits() : { clipped: null, floored: null, moved: null }, warn = [];
@@ -1631,7 +1630,7 @@ function renderWB() {
   $('ed-wbpush').hidden = !pn;
   if (pn) $('ed-wbpush').textContent = pn.n
     ? `${pn.side === 'below' ? '↓' : '↑'} ${plural(pn.n, gu)} ${pn.side} follow this one, fading out: as few as it needs to keep going. Stepping back brings them back; ⌘Z undoes it all.`
-    : `Stopped at the ${gu} next to it. The next step the same way takes the ${gu}s on that side along, fading out.`;
+    : `Stopped at the next ${gu}. Press again to push it along.`;
   $('ed-wbwarntext').textContent = warn.join(' ');
   $('ed-wbinstead').hidden = !wbInstead();
   if (S.wb.srcBase !== base) { S.wb.srcBase = base; S.wb.src = W.lgSource(base); }
@@ -1654,7 +1653,7 @@ function renderFine(fine, wb) {
   if (!fine) return;
   input.firstElementChild.textContent = `These are video ${u}s (${g.first} is black, ${g.last} is white), but the input signal is set to ${MAPS[S.prefs.mapping].short}. The rows are right; the ${u} numbers on the chart and the strip are not these.`;
   black.firstElementChild.textContent = S.wb.black ? `${cap(u)} ${g.first} is unlocked: raising it lifts video black on the whole screen.`
-    : f.hi === g.first ? `${cap(u)} ${g.first} is video black. Raising it lifts black on the whole screen, so it is locked.` : `${cap(u)} ${g.first} (video black) is locked and stays where it is.`;
+    : f.hi === g.first ? `${cap(u)} ${g.first} is video black, so it's locked.` : `${cap(u)} ${g.first} (video black) is locked and stays where it is.`;
   $('ed-wbunlock').textContent = S.wb.black ? 'Lock black' : 'Unlock black';
   const lv = $('ed-wbfinelv'), eg = g.per === 4 ? '40-60' : '160-240';
   lv.title = `Type ${g.per === 4 ? 'an 8-bit video level' : 'a 10-bit video code'} from ${g.first} to ${g.last}${advRanges() ? `, or a range such as ${eg}` : ''}, and press Enter. ↑ ↓ step`;
@@ -1837,7 +1836,7 @@ function moved(from, what) {
 function undo() {
   if (S.stroke) return;
   const from = S.hist.current;
-  if (!S.hist.undo()) return note('Nothing to undo: this is where the loaded LUT started.');
+  if (!S.hist.undo()) return note('Nothing to undo.');
   moved(from, 'Undo');
 }
 function redo() {
@@ -1856,7 +1855,7 @@ async function saveState(name) {
   if (!n) return;
   const count = [...S.hist.nodes.values()].filter(x => x.name).length;
   if (name === undefined || name === null) {
-    name = await App.ask({ title: 'Save state', text: 'A name for the current state, so it is easy to find, compare against or upload later.', input: n.name || `State ${count + 1}`, ok: '★ Save' });
+    name = await App.ask({ title: 'Save state', input: n.name || `State ${count + 1}`, ok: '★ Save' });
     if (name === null) return;
   }
   name = String(name).trim() || `State ${count + 1}`;
@@ -1886,7 +1885,7 @@ function loadRecord(rec, what) {
   load(w, `${what} · ${L.pictureModeName(rec.pictureMode) || 'active mode'} · ${when(rec.at)}`, { mode: rec.pictureMode || null, at: rec.at });
 }
 async function readTVNow() {
-  if (!App.connected) { note('Connect to the TV first (at the top).', 'bad'); return null; }
+  if (!App.connected) { note('Connect to the TV first.', 'bad'); return null; }
   if (App.busy) { note('The TV is busy; try again in a moment.'); return null; }
   note('Reading the TV…');
   const rec = await App.read();
@@ -1895,7 +1894,7 @@ async function readTVNow() {
 }
 async function loadFromTV(fresh) {
   if (!fresh) {
-    if (!App.lastRead) { note('No TV read yet: press Read TV.'); return; }
+    if (!App.lastRead) { note('No TV read yet: More ▾ → Read 1D LUT from TV.'); return; }
     loadRecord(App.lastRead, 'TV read');
     return;
   }
@@ -1903,7 +1902,7 @@ async function loadFromTV(fresh) {
   if (rec && !wasEmpty) loadRecord(rec, 'TV read');
 }
 async function loadUnity() {
-  if (!(await askText('Load unity (identity)?\nEvery row becomes the identity value. Uploading it replaces whatever calibration the TV has (the TV\'s LUT is still backed up first). Use it only if you mean to start from identity.', { ok: 'Load unity' }))) return;
+  if (!(await askText('Load a straight-line table?\nUploading it replaces the TV\'s calibration (the TV\'s table is backed up first).', { ok: 'Load unity' }))) return;
   load(E.unityWords(), 'Unity (identity)', { unity: true });
 }
 function storedBackups() {
@@ -1988,7 +1987,7 @@ App.on('busy', b => { renderSoon(); if (!b && S.live.again) scheduleLive(100); }
 App.on('storage-error', e => {
   if (e && e.key === KEY_SESSION) {
     S.saved.error = e.message;
-    note('Autosave failed: this browser\'s storage is full. Export the session (Session, next to the editor title), then compact the history.', 'bad');
+    note('Autosave failed: browser storage is full. Export the session (File ▾), then Compact.', 'bad');
     renderSoon();
   }
 });
@@ -2003,7 +2002,7 @@ function originText(node) {
 }
 function confirmText(node, mode, chosen) {
   const lines = [`Upload "${node.name || node.label}" to the ${mode} 1D LUT?`, ''];
-  if (chosen) lines.push(`⚠ This TV doesn't report its picture mode; ${mode} is the one picked at the top. Check the TV is showing ${mode}: otherwise another mode's LUT is overwritten, with no backup.`, '');
+  if (chosen) lines.push(`⚠ This TV doesn't report its picture mode. Check it's showing ${mode}, or another mode's LUT gets overwritten.`, '');
   if (S.tv) {
     const d = E.diffSummary(S.tv.words, node.words);
     lines.push(d.rows ? `It differs from what the editor last saw on the TV in ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)}${peakText(d)}).` : 'It is the same as what the editor last saw on the TV.');
@@ -2011,7 +2010,7 @@ function confirmText(node, mode, chosen) {
   const m = modeOf(node.id);
   if (m && m !== mode) lines.push('', `⚠ This state was loaded from ${m}; the TV is in ${mode}.`);
   lines.push(...originText(node));
-  lines.push('', "The TV's current LUT is read and kept as a backup first.");
+  lines.push('', "The TV's table is backed up first.");
   return lines.join('\n');
 }
 
@@ -2019,7 +2018,7 @@ function confirmText(node, mode, chosen) {
 async function uploadNode(id, { live = false, flip = false } = {}) {
   const node = S.hist.get(id);
   if (!node) return false;
-  if (!App.connected) { note('Connect to the TV first (at the top).', 'bad'); return false; }
+  if (!App.connected) { note('Connect to the TV first.', 'bad'); return false; }
   if (!App.canWrite) { note(App.NO_WRITE, 'bad'); return false; }
   if (App.busy) { note('The TV is busy; try again in a moment.'); return false; }
   const words = node.words.slice(), rows = E.rowsFromWords(words), data = E.wordsToBase64(words);
@@ -2035,7 +2034,7 @@ async function uploadNode(id, { live = false, flip = false } = {}) {
       if (live && S.live.mode && backup.pictureMode !== S.live.mode) return `the picture mode changed to ${L.pictureModeName(backup.pictureMode)}`;
       if (expect && !E.wordsEqual(bw, expect)) {
         if (live || flip) return 'the TV LUT changed outside the editor (it is kept as a backup state)';
-        if (!(await askText("The TV's LUT changed since the editor last saw it\nAnother tool, or a picture reset? What the TV held has been kept as a backup state.\n\nUpload anyway?", { ok: 'Upload anyway' }))) return 'cancelled: the TV had changed';
+        if (!(await askText("The TV's LUT changed\nSomething changed it since the last read (another tool, or a picture reset?). It's kept as a backup.\n\nUpload anyway?", { ok: 'Upload anyway' }))) return 'cancelled: the TV had changed';
       }
       return true;
     },
@@ -2124,33 +2123,33 @@ async function liveWrite(id) {
 async function toggleLive() {
   if (S.live.on) { pauseLive(null); return; }
   if (!S.hist.size) return;
-  if (!App.connected) { note('Connect to the TV first (at the top).', 'bad'); return; }
+  if (!App.connected) { note('Connect to the TV first.', 'bad'); return; }
   if (!App.canWrite) { note(App.NO_WRITE, 'bad'); return; }
   if (App.busy) { note('The TV is busy; try again in a moment.'); return; }
   App.setCalIdle(S.prefs.calIdle * 60000);
   // Calibration mode already on (the switch at the top): write into that session. Stopping leaves it on.
   if (App.cal.open) {
     Object.assign(S.live, { on: true, used: true, mode: App.cal.mode, ownsCal: false, beforeOk: false }); S.flip = null; S.before = null;
-    note(`Continuous upload: every change is written to ${L.pictureModeName(App.cal.mode)} as you make it.`, 'ok');
+    note(`Continuous upload on (${L.pictureModeName(App.cal.mode)}).`, 'ok');
     scheduleLive(30); renderSoon(); return;
   }
   const expect = S.tv ? S.tv.words : null;
   const res = await App.startCalSession({
     confirm: (mode, source) => {
       const lines = [App.practice ? `Continuous upload to the Practice TV (${L.pictureModeName(mode)})?` : `Start continuous upload on ${L.pictureModeName(mode)}?`, '',
-        ...(App.practice ? ['Only the simulated TV in this page changes: no real TV is connected and nothing is sent anywhere. Continuous upload is the best way to try it: edit, and watch the simulated screen above the chart change.', ''] : []),
-        'Continuous upload keeps the TV in calibration mode and writes every change as you make it. The TV shows its "calibration start" banner once; after that each change lands in a fraction of a second with no banner.',
-        ...(App.practice ? [''] : [`The TV stays in calibration mode until you press Stop continuous upload, or after ${S.prefs.calIdle} min with no activity. If the page closes or crashes, the next connect ends it.`, '']),
-        `Don't change the picture mode while it is on: the TV would keep writing to ${L.pictureModeName(mode)} while showing another mode. Every write is checked first, and it stops if the screen changed.`, ''];
-      if (source === 'chosen') lines.push(`⚠ This TV doesn't report its picture mode; ${mode} is the one picked at the top. Check the TV is showing it.`, '');
+        ...(App.practice ? ['Only the simulated TV changes. Edit and watch its screen.', ''] : [
+          'Every change goes to the TV as you make it. The TV shows its "calibration start" banner once.', '',
+          `Stops when you press Stop, or after ${S.prefs.calIdle} min idle.`, '']),
+        `Don't change the picture mode while it's on. It stops if you do.`, ''];
+      if (source === 'chosen') lines.push(`⚠ This TV doesn't report its picture mode. Check it's showing ${mode}.`, '');
       if (S.tv) {
         const d = E.diffSummary(S.tv.words, cur());
-        lines.push(d.rows ? `The current state differs from the TV in ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)}${peakText(d)}): it is written right away.` : 'The current state matches the TV.');
-      } else lines.push("The editor hasn't seen the TV's LUT yet; the current state is written right away.");
+        lines.push(d.rows ? `The current state differs from the TV in ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)}${peakText(d)}) and is sent right away.` : 'The current state matches the TV.');
+      } else lines.push("The editor hasn't seen the TV's LUT yet; the current state is sent right away.");
       const m = modeOf(S.hist.current);
       if (m && m !== mode) lines.push('', `⚠ This state was loaded from ${m}; the TV is in ${mode}.`);
       lines.push(...originText(S.hist.head));
-      if (!App.practice) lines.push('', "The TV's current LUT is read and kept as a backup first.");
+      if (!App.practice) lines.push('', "The TV's table is backed up first.");
       return askText(lines.join('\n'), { ok: '● Start continuous upload' });
     },
     check: backup => {
@@ -2174,8 +2173,8 @@ async function toggleLive() {
   if (res.cancelled) { note('Continuous upload stays off.'); renderSoon(); return; }
   if (!res.ok) { note(`Continuous upload didn't start: ${res.aborted || res.error}`, 'bad'); renderSoon(); return; }
   S.live.on = true; S.live.used = true; S.live.mode = res.mode; S.live.ownsCal = true; S.live.beforeOk = false; S.flip = null; S.before = null;
-  note(App.practice ? `Continuous upload to the Practice TV (${L.pictureModeName(res.mode)}): every change shows on the simulated screen as you make it. No real TV is involved.`
-    : `Continuous upload: calibration mode is on for ${L.pictureModeName(res.mode)}; every change is written as you make it. Stop it when you're done.`, 'ok');
+  note(App.practice ? `Continuous upload on (Practice TV, ${L.pictureModeName(res.mode)}).`
+    : `Continuous upload on (${L.pictureModeName(res.mode)}).`, 'ok');
   scheduleLive(30); renderSoon();
 }
 function pauseLive(reason) {
@@ -2255,7 +2254,7 @@ async function newSession() {
 }
 async function compactHistory() {
   const before = S.hist.size;
-  if (!(await askText('Compact the history?\nKeeps the current state, every save state, every uploaded or backed-up state and the states leading to them; drops other branches.', { ok: 'Compact' }))) return;
+  if (!(await askText('Compact the history?\nDrops branches that don\'t lead to the current state, a save state, an upload or a backup.', { ok: 'Compact' }))) return;
   S.hist.compact(typeof S.cmp === 'number' ? [S.cmp] : []);
   S.ver++; S.tl.follow = true; saveNow();
   note(`Compacted: ${plural(before - S.hist.size, 'state')} dropped, ${S.hist.size} kept.`);
@@ -2737,7 +2736,7 @@ function renderInspector() {
   $('ed-shapemenu').querySelector('summary').style.opacity = has ? '' : '.45';
   $('ed-revert').disabled = !has || !cmp;
   $('ed-revert-d').textContent = cmp
-    ? `The selected rows go back to how they are in ${cmp.label} (the Δ compare line), fading out over the feather. Other rows are not touched.`
+    ? `The selected rows go back to ${cmp.label}.`
     : 'Nothing to go back to yet.';
   if (has) {
     let all = true; for (let r = sel.lo; r <= sel.hi; r++) if (!S.locks[r]) all = false;
@@ -2808,8 +2807,8 @@ function renderTableHead(lv, ref) {
   const rgb = '<span class="cR">R</span><span class="cG">G</span><span class="cB">B</span>';
   const delta = `change from ${ref.label}`;
   const stepTitle = lv
-    ? 'Rise from the level below (the smallest channel), next to an untouched table. Grey: the same output as the level below. Blue: under half the untouched step. Purple: over twice. These aren\'t mistakes: a table often needs uneven steps to even out the panel. Judge by the screen'
-    : 'Rise from the row below (the smallest channel), next to an untouched table. Grey: no rise. Blue: under half the untouched step. Purple: over twice. These aren\'t mistakes: a table often needs uneven steps to even out the panel. Judge by the screen';
+    ? 'Rise from the level below (smallest channel) vs an untouched table. Grey: none. Blue: under half. Purple: over twice. Uneven steps are often needed; judge by the screen'
+    : 'Rise from the row below (smallest channel) vs an untouched table. Grey: none. Blue: under half. Purple: over twice. Uneven steps are often needed; judge by the screen';
   if (lv) {
     $('ed-tgrp').innerHTML = span(1, 3, 'input') + span(3, 4) + span(4, 7, `output · ${unit}`, 'What the TV sends to the panel for this level') + span(7, 10, delta) + span(10, 11);
     $('ed-thead').innerHTML = `<span title="${bits}-bit input level">${bits}-bit</span><span title="Input level as a percentage of white">%</span><span title="The row this level reads: one whole row, never a blend of two">row</span>${rgb}${rgb}<span title="${esc(stepTitle)}">step</span>`;
@@ -2825,7 +2824,7 @@ function renderTableBars(lv) {
   if (key === S.tbarKey) return;
   S.tbarKey = key;
   const what = lv ? 'level' : 'row', btn = (f, n, word, title) => `<button data-jump="${f}" class="f${f}" ${n ? '' : 'disabled'} title="${esc(title)}">${word} · ${n}${n ? ' ›' : ''}</button>`;
-  const why = 'Not a mistake in itself: a table often needs uneven steps to even out the panel (to step over a level it posterises, for example). Judge by the screen';
+  const why = 'Uneven steps are often needed to even out the panel; judge by the screen';
   $('ed-flagsum').innerHTML = `<span class="muted" title="${esc(`Where this table's steps differ from an untouched table's. ${why}`)}">Find ${what}s whose step is</span>`
     + btn(1, c.flat, 'same as below', `${lv ? 'Levels with the same output as the level below' : 'Rows no higher than the row below'}. ${why}. Click for the next one`)
     + btn(2, c.compressed, 'under half', `Under half an untouched table's step. ${why}. Click for the next one`)
@@ -2904,7 +2903,7 @@ function renderSide() {
       const d = E.diffSummary(w, n.words);
       return `<div class="card${n.id === S.hist.current ? ' cur' : ''}" data-id="${n.id}"><b>★ ${esc(n.name)}</b> <span class="muted">· ${esc(when(n.at))}${n.id === S.hist.current ? ' · current' : ` · ${d.rows ? `${plural(d.rows, 'row')} differ from current` : 'same as current'}`}</span><div class="muted small">${esc(n.label)}</div>`
         + `<div class="row"><button data-act="go">Go</button><button data-act="cmp">Compare</button><button data-act="up">Upload</button><button data-act="cube">.cube</button><button data-act="json">.json</button><button data-act="rename">Rename</button><button data-act="unname">Remove</button></div></div>`;
-    }).join('') : '<p class="muted small">No save states yet. ★ Save state (⌘S) names the current state so you can come back to it, compare against it or upload it later.</p>';
+    }).join('') : '<p class="muted small">No save states yet. ★ Save state (⌘S) keeps the current one.</p>';
   } else if (tab === 'uploads') {
     const ups = S.hist.events.filter(e => e.type === 'upload').reverse();
     $('ed-ulist').innerHTML = ups.length ? ups.map(e => {
@@ -2913,7 +2912,7 @@ function renderSide() {
       return `<div class="card" data-id="${e.id}" data-backup="${e.backup || ''}">${st} <b>${esc(e.mode || '?')}</b> <span class="muted">· ${esc(when(e.at))}${e.live ? ` · continuous${e.writes > 1 ? ` (${e.writes} writes)` : ''}` : ''}${e.flip ? ' · A/B' : ''}</span>`
         + `<div class="small">${n ? `${n.name ? `★ ${esc(n.name)} · ` : ''}${esc(n.label)}` : '?'}</div>${e.error ? `<div class="small bad">${esc(e.error)}</div>` : ''}`
         + `<div class="row"><button data-act="go" title="Go to the state that was sent">Go to sent</button>${b ? '<button data-act="backup" title="Go to what the TV held just before">Go to backup</button><button data-act="bjson" title="Download that backup as .json">Backup .json</button>' : ''}</div></div>`;
-    }).join('') : '<p class="muted small">No uploads in this session yet. Every upload reads the TV\'s LUT first and keeps it as a backup state here.</p>';
+    }).join('') : '<p class="muted small">No uploads yet. Each upload backs up the TV\'s table here first.</p>';
   }
 }
 // File ▾ menu: open/import, export, and autosaved session status + actions.
@@ -2952,8 +2951,11 @@ function renderTop() {
   sync.className = 'ed-sync' + (!App.connected ? ' bad' : d ? (d.rows ? '' : ' ok') : '');
   sync.textContent = !App.connected ? 'TV not connected'
     : App.busy ? (S.uploading ? (S.live.on ? 'Writing…' : 'Uploading…') : 'Talking to the TV…')
-    : !d ? 'TV: not seen yet (Read TV)' : d.rows ? `TV differs: ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)})` : `TV matches${S.tv.unverified ? ' (unverified)' : ''} ✓`;
-  sync.title = S.tv ? `What the editor last saw on the TV${S.tv.mode ? ` (${S.tv.mode})` : ''}, ${when(S.tv.at)}` : '';
+    : !d ? 'Read the TV' : d.rows ? `TV differs: ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)})` : `TV matches${S.tv.unverified ? ' (unverified)' : ''} ✓`;
+  // Read 1D LUT lives in More ▾; before the TV has been read, the status itself reads it.
+  const act = App.connected && !App.busy && !d;
+  sync.classList.toggle('act', act);
+  sync.title = act ? 'Read the TV' : (S.tv ? `Last seen on the TV${S.tv.mode ? ` (${S.tv.mode})` : ''}, ${when(S.tv.at)}` : '');
   // Under the Practice TV screen: a warning when edits aren't on it yet, else how to pick from it. Always one line, so
   // it never moves the controls under it.
   if (!$('ed-prnote').hidden) {
@@ -3036,14 +3038,20 @@ function renderBars() {
   // views
   const v = S.prefs.view;
   for (const b of $('ed-viewbtns').children) { const p = VIEWS[+b.dataset.view]; b.classList.toggle('on', Math.abs(p.x0 - v.x0) < 0.01 && Math.abs(p.x1 - v.x1) < 0.01); }
+  // One Zoom menu (roon, 2026-12-13, ideas 1–4): near-black presets, the row views, and the zoom it's at when that
+  // is none of them. The − / + / pan buttons and Fit all are Row editing only.
   const nb0 = S.map.levelRange(8)[0];
-  let nbOn = null;
-  for (const b of $('ed-nbbtns').children) {
-    const n = +b.dataset.nb, p = levelView(n), on = Math.abs(p.x0 - v.x0) < 0.01 && Math.abs(p.x1 - v.x1) < 0.01;
-    b.classList.toggle('on', on); if (on) nbOn = n;
-    b.textContent = `${nb0}–${nb0 + n}`;
-    b.title = `8-bit levels ${nb0}–${nb0 + n} (codes ${S.map.code8(nb0)}–${S.map.code8(nb0 + n)}): rows 0–${Math.floor(p.x1)}`;
-  }
+  let nbOn = null, zsel = null;
+  const same = p => Math.abs(p.x0 - v.x0) < 0.01 && Math.abs(p.x1 - v.x1) < 0.01;
+  const zopts = [
+    ...NEAR_BLACK.map(n => { const p = levelView(n); if (same(p)) { nbOn = n; zsel = `nb${n}`; } return [`nb${n}`, `Near black ${nb0}–${nb0 + n}`]; }),
+    ...VIEWS.map((p, i) => { if (p.label === 'Black') return null; if (zsel === null && same(p)) zsel = `v${i}`; return [`v${i}`, p.label === 'All' ? 'All rows' : p.label]; }).filter(Boolean),
+  ];
+  const zoomTxt = `${(N / (v.x1 - v.x0)).toFixed(N / (v.x1 - v.x0) < 10 ? 1 : 0)}×`;
+  const zhtml = (zsel === null ? `<option value="" hidden>${zoomTxt}</option>` : '') + zopts.map(([k, t]) => `<option value="${k}">${t}</option>`).join('');
+  const zs = $('ed-zoomsel');
+  if (zs.dataset.html !== zhtml) { zs.innerHTML = zhtml; zs.dataset.html = zhtml; }
+  zs.value = zsel ?? '';
   $('ed-nbinfo').textContent = nbOn === null ? '' : `levels ${nb0}–${nb0 + nbOn} → rows 0–${Math.floor(levelView(nbOn).x1)}`;
   $('ed-inputbtn').textContent = `Input: ${MAPS[S.prefs.mapping].short}`;
   $('ed-zoomlvl').textContent = `${(N / (v.x1 - v.x0)).toFixed(N / (v.x1 - v.x0) < 10 ? 1 : 0)}×`;
@@ -3063,13 +3071,13 @@ function renderBars() {
   const scale = m.exact ? `row = (${m.mult} × (code − ${m.blackCode}) + ${m.add}) >> ${m.shift}`
     : `row ${m.approx ? '≈' : '='} ${m.whiteRow === m.whiteCode - m.blackCode ? '' : `${m.whiteRow}/${m.whiteCode - m.blackCode} × `}${m.blackCode ? `(code − ${m.blackCode})` : 'code'}`;
   const why = {
-    full: 'What a PC or Mac sends as full-range RGB. Measured on one C4 at Contrast 85 / Black Level 50: black is row 0 and white is about row 941. Each level is on the nearest whole row. That was not read code by code, so it could be one row off (≈).',
-    video: `Limited range: players, consoles and most video. Read code by code on one C4 at Contrast 85 / Black Level 50, in SDR: each code from 64 (black) to 940 (white) reads one whole row, white is row 941 and codes above it clip there. ${m.unread.length} rows in between are read by no code.`,
+    full: 'What a PC or Mac sends. Measured on a C4 (Contrast 85 / Black Level 50): black row 0, white about row 941. Approximate, may be a row off (≈).',
+    video: `Players, consoles and most video. Measured code by code on a C4 (Contrast 85 / Black Level 50, SDR): 64 black to 940 white (row 941). ${m.unread.length} rows are read by no code.`,
     direct: 'Full-range RGB with the TV\'s Contrast at 100.',
     custom: 'Your own line from black to white.',
   }[S.prefs.mapping];
   $('ed-map').title = `Which row an input level reads (only moves the guide, never the table): ${scale}`;
-  $('ed-mapinfo').textContent = `${why} ${scale}${m.lastRow < N - 1 ? `; rows ${m.lastRow + 1}–1023 are headroom` : ''}. The scale comes from the TV's Contrast, which acts before this table, so other Contrast or Black Level settings read other rows. This only moves the guide, never the table.`;
+  $('ed-mapinfo').textContent = `${why} ${scale}${m.lastRow < N - 1 ? `; rows ${m.lastRow + 1}–1023 are headroom` : ''}. Other Contrast or Black Level settings read other rows. Only moves the guide, never the table.`;
   renderToolHint();
   // TV bar
   const conn = App.connected, busy = App.busy, pr = App.practice, wr = App.canWrite;
@@ -3082,8 +3090,8 @@ function renderBars() {
   $('ed-live').classList.toggle('go-live', pr && !S.live.on);
   $('ed-live').classList.toggle('primary', !pr && !S.live.on && wr);
   $('ed-live').textContent = S.live.on ? `■ Stop continuous upload${S.live.busy ? ' (writing…)' : ''}` : '● Continuous upload';
-  $('ed-live').title = pr ? 'Write every change to the simulated Practice TV as you make it (no real TV is involved)'
-    : wr ? 'Enter calibration mode once (one TV banner) and write every change as you make it, until you stop it' : App.NO_WRITE;
+  $('ed-live').title = pr ? 'Send every change to the Practice TV as you make it'
+    : wr ? 'Send every change to the TV as you make it' : App.NO_WRITE;
   if (document.activeElement !== $('ed-calidle')) $('ed-calidle').value = S.prefs.calIdle;
   const ci = App.cal;
   $('ed-calbar').hidden = !S.live.on;
@@ -3103,13 +3111,13 @@ function backupLabel(b, hosts) {
 function renderStart() {
   if (!S.ready) { $('ed-start').innerHTML = '<span class="muted">Loading the saved session…</span>'; return; }
   const backups = storedBackups(), rec = App.lastRead, hosts = new Set(backups.map(b => b.rec.host)).size;
-  let html = `<button class="primary" data-start="read" ${App.connected && !App.busy ? '' : 'disabled title="Connect first (at the top)"'}>Read the TV</button>`
+  let html = `<button class="primary" data-start="read" ${App.connected && !App.busy ? '' : 'disabled title="Connect first"'}>Read the TV</button>`
     + (rec ? `<button data-start="last">Use last TV read (${esc(L.pictureModeName(rec.pictureMode) || 'active')} · ${esc(when(rec.at))})</button>` : '')
     + '<button data-start="file">Open a file (.cube / .json)…</button>';
   for (const b of [...backups.filter(x => !x.first), ...backups.filter(x => x.first)].slice(0, 8)) {
     html += `<button data-start="backup" data-key="${esc(b.key)}">${backupLabel(b, hosts)}</button>`;
   }
-  html += '<button data-start="unity" class="small" title="A table that changes nothing: a straight line (unity / identity)">Straight-line table…</button>';
+  html += '<button data-start="unity" class="small" title="A table that changes nothing">Straight-line table…</button>';
   $('ed-start').innerHTML = html;
   $('ed-startnote').textContent = !App.connected ? 'Not connected: files and backups still open.' : App.canWrite ? '' : 'Uploading is off on this page.';
 }
@@ -3150,7 +3158,7 @@ function renderBefore() {
   const on = showingBefore(), b = S.hist.size ? beforeInfo() : null, same = !b || E.wordsEqual(b.words, cur());
   $('editor').classList.toggle('before', on);
   for (const x of $('ed-ba').children) { x.classList.toggle('on', (x.dataset.ba === '1') === on); x.disabled = x.dataset.ba === '1' && same && !on; }
-  $('ed-ba').title = b ? `Before: ${b.label}${b.what ? ` (${b.what})` : ''}, as it was before any of your edits. After: with your edits.${same ? ' No edits yet.' : ''} Not a history step: X switches.` : '';
+  $('ed-ba').title = b ? `Before: ${b.label}${b.what ? ` (${b.what})` : ''}. After: with your edits.${same ? ' No edits yet.' : ''} (X)` : '';
   $('ed-beforebar').hidden = !on;
   if (on) $('ed-beforetext').textContent = `${b.label}${b.what ? ` (${b.what})` : ''}: the table before any of your edits. `
     + (S.live.on ? 'The TV shows it too.' : App.connected && !App.practice ? 'Chart only: the TV keeps what was last uploaded (continuous upload shows Before on the TV).' : App.practice ? 'Chart only: the Practice TV changes with continuous upload on.' : '')
@@ -3647,7 +3655,11 @@ function wire() {
   $('ed-viewbtns').addEventListener('click', e => { const b = e.target.closest('button[data-view]'); if (b) { const p = VIEWS[+b.dataset.view]; setView(p.x0, p.x1, { animate: true }); } });
   $('ed-zoomin').onclick = () => zoom(0.6, undefined, { animate: true });
   $('ed-zoomout').onclick = () => zoom(1 / 0.6, undefined, { animate: true });
-  $('ed-nbbtns').addEventListener('click', e => { const b = e.target.closest('button[data-nb]'); if (b) { const p = levelView(+b.dataset.nb); setView(p.x0, p.x1, { animate: true }); } });
+  $('ed-zoomsel').onchange = e => {
+    const k = e.target.value, p = k.startsWith('nb') ? levelView(+k.slice(2)) : k.startsWith('v') ? VIEWS[+k.slice(1)] : null;
+    if (p) setView(p.x0, p.x1, { animate: true });
+    e.target.blur();
+  };
   $('ed-zoomlvl').onclick = fitAll; $('ed-all').onclick = fitAll;
   $('ed-panl').onclick = () => panBy(-0.5); $('ed-panr').onclick = () => panBy(0.5);
   $('ed-fit').onclick = fitSel;
@@ -3678,7 +3690,8 @@ function wire() {
   });
 
   // TV bar
-  $('ed-read').onclick = () => readTVNow();
+  $('ed-read').onclick = () => { $('ed-tvmenu').open = false; readTVNow(); };
+  $('ed-sync').onclick = () => { if ($('ed-sync').classList.contains('act')) readTVNow(); };
   $('ed-upload').onclick = uploadCurrent;
   $('ed-live').onclick = toggleLive;
   $('ed-calidle').innerHTML = CAL_IDLE.map(m => `<option value="${m}">${m} min</option>`).join('');
@@ -3754,7 +3767,7 @@ function wire() {
   $('ed-dlbackup').onclick = () => {
     $('ed-tvmenu').open = false;
     const b = App.lastBackup;
-    if (!b) return note('No backup taken on this page yet. Older ones: File ▾ lists the backups kept in this browser.');
+    if (!b) return note('No backup on this page yet. Older ones are in File ▾.');
     const { rows, ...raw } = b;
     App.download(`lg-1d-backup-${b.pictureMode}-${App.stampOf(b.at)}.json`, JSON.stringify(raw, null, 2), 'application/json');
   };
