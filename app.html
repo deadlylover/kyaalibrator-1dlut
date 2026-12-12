@@ -74,7 +74,8 @@
   button.try-btn:hover:not(:disabled) { filter: brightness(1.08); }
   /* Pattern bar: calm single-row header; when off, subtly highlight Bars without a loud box. */
   .patbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 4px 0 6px; }
-  .patbar.nudge button[data-pat="ladder"] { color: var(--try); font-weight: 600; }
+  .nudge button[data-pat="ladder"] { color: var(--try); font-weight: 600; }
+  .patbar.inpr.kindsout > b { display: none; }
   #pat-info { margin-left: auto; }
   .patbar.inpr { margin: 0; gap: 6px; } .patbar.inpr > b { font-weight: 500; } .patbar.inpr #pat-info { margin-left: 0; } .patbar.inpr .q { display: none; }
   #practice:has(.patbar.inpr) #pr-itpg > b { display: none; }
@@ -408,7 +409,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=61';
+  s.src = 'editor.js?v=62';
   s.onerror = () => { ed.innerHTML = '<h2>Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }
@@ -1298,7 +1299,7 @@ function mountPattern(el) {
     <p>Esc turns it off, and so does a few idle minutes. Tested on an LG C4.</p></div>
     <canvas id="pat-view" width="1600" height="150" hidden></canvas>
     <div class="patfoot small"><a id="pat-phone" target="_blank" rel="noopener" hidden title="To hold a phone or tablet next to the TV. Share or AirDrop the link">Open these bars on a phone ↗</a></div>`;
-  patUI.bar = el.querySelector('.patbar');
+  patUI.bar = el.querySelector('.patbar'); patUI.kinds = el.querySelector('#pat-kinds');
   el.querySelector('#pat-kinds').onclick = e => { const b = e.target.closest('button[data-pat]'); if (b) patChoose(b.dataset.pat); };
   const mk = patUI.bar.querySelector('#pat-mark');
   mk.checked = patUI.mark;
@@ -1403,10 +1404,16 @@ function followPattern(pick, { words = null, onPick = null } = {}) {
 }
 // On the Practice TV the bar sits in the practice screen's own control row: its screen already shows the pattern,
 // so the page's strip would only repeat it (roon, 2026-12-13: "having just one strip is good").
+// Off | Bars | Full field sit in the editor's toolbar, in the TV group next to Upload (roon, 2026-12-13: the pattern
+// mustn't "disappear into the ui"); the rest of the bar (Widen, status) stays by the strip, or in the Practice row.
 function placePatBar() {
   const home = practice && document.querySelector('#practice:not([hidden]) .pr-ctl'), bar = patUI.bar;
   if (home ? bar.parentNode !== home : bar.parentNode !== patUI.el) home ? home.appendChild(bar) : patUI.el.prepend(bar);
   bar.classList.toggle('inpr', !!home);
+  const top = document.getElementById('ed-patkinds'), k = patUI.kinds;
+  if (top && k.parentNode !== top) top.appendChild(k);
+  if (top) top.hidden = !ws;
+  bar.classList.toggle('kindsout', !!top);
 }
 function renderPattern() {
   const el = patUI.el, bar = patUI.bar;
@@ -1415,11 +1422,11 @@ function renderPattern() {
   el.hidden = (!ws && !patUI.pick) || !!practice;
   bar.hidden = !ws;
   if (!ws) { drawPatView(); return; }
-  for (const b of bar.querySelectorAll('button[data-pat]')) {
+  for (const b of patUI.kinds.querySelectorAll('button[data-pat]')) {
     b.classList.toggle('on', b.dataset.pat === patUI.kind);
     b.disabled = !canWrite();
   }
-  bar.classList.toggle('nudge', patUI.kind === 'off' && canWrite());
+  patUI.kinds.classList.toggle('nudge', patUI.kind === 'off' && canWrite());
   bar.querySelector('#pat-mark').disabled = !canWrite();
   if (!canWrite()) { const info = bar.querySelector('#pat-info'); info.className = 'small muted'; info.textContent = 'Off on this page (it writes to the TV).'; drawPatView(); return; }
   bar.querySelector('#pat-markrow').hidden = patUI.kind !== 'ladder';

@@ -334,6 +334,12 @@ const CSS = `
 #editor #ed-undo, #editor #ed-redo { min-width: 28px; padding: 3px 6px; font-size: 16px; line-height: 1.2; }
 #editor #ed-helpbtn { min-width: 26px; padding: 4px 7px; color: var(--muted); font-weight: 600; }
 #editor .ed-tvgrp { margin-left: auto; border-radius: 8px; padding: 2px; transition: background .15s, border-color .15s; border: 1px solid transparent; }
+#editor .ed-patkinds { display: inline-flex; align-items: center; gap: 6px; }
+#editor .ed-patkinds[hidden] { display: none; }
+#editor .ed-patkinds .lbl { font-size: 12px; color: var(--muted); }
+#editor .ed-patkinds .seg button { padding: 5px 10px; font-size: 13px; }
+#editor .ed-patkinds .seg button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+#editor .ed-tvgrp:has(#ed-patkinds[hidden]) .ed-patsep { display: none; }
 #editor .ed-tvgrp.live { background: color-mix(in srgb, var(--bad) 10%, transparent); border-color: var(--bad); padding: 3px 4px 3px 10px; }
 #editor .ed-sync { font-size: 12px; color: var(--muted); white-space: nowrap; margin-right: 4px; }
 #editor .ed-sync.ok { color: var(--ok); }
@@ -464,6 +470,8 @@ html.cmp-open, html.cmp-open body { overflow: hidden; background: #000; }
   #editor #ed-tvmenu > summary { width: 100%; box-sizing: border-box; }
   #editor #ed-helpbtn { order: 5; min-width: 34px; }
   #editor .ed-sync { flex: 1 1 100%; order: 6; margin: 2px 0 0; }
+  #editor #ed-patkinds { order: 7; flex: 1 1 100%; }
+  #editor #ed-patkinds .seg { flex: 1; display: flex; } #editor #ed-patkinds .seg button { flex: 1; min-height: 40px; font-size: 14px; }
   #editor #ed-upload { order: 8; flex: 0 1 auto; min-height: 44px; }
   #editor #ed-live { flex: 1 1 60%; order: 9; min-height: 44px; font-size: 14px; }
 }
@@ -641,6 +649,8 @@ function build() {
   </span>
   <span class="ed-grp ed-tvgrp" id="ed-tvgrp">
     <span id="ed-sync" class="ed-sync ed-has" hidden></span>
+    <span id="ed-patkinds" class="ed-patkinds ed-has" hidden><span class="lbl">TV pattern</span></span>
+    <span class="sep ed-has ed-patsep"></span>
     <button id="ed-upload" class="ed-has" title="Back up the TV's LUT, then upload the current state once (U)">Upload</button>
     <button id="ed-live" class="ed-has" title="Send every change to the TV as you make it">● Continuous upload</button>
     <details class="menu ed-has" id="ed-tvmenu"><summary title="Read the TV, save state, A/B flip, backups, CAL_END">More ▾</summary><div class="menu-body right">
