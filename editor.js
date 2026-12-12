@@ -303,6 +303,18 @@ const CSS = `
 #editor #ed-filemenu > summary.bad { border-color: var(--bad); } #editor #ed-filemenu > summary.bad .ss, #editor #ed-filemenu > summary.bad .fi { color: var(--bad); }
 #editor #ed-filemenu .menu-body { width: 340px; }
 #editor #ed-filemenu .menu-body .sub { display: flex; flex-direction: column; gap: 4px; }
+#editor .ed-fmtop { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+#editor .ed-fmtop > button { text-align: center; font-weight: 600; padding: 7px 8px; }
+#editor .ed-fmfoot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 4px; padding: 6px 4px 0; border-top: 1px solid var(--line); color: var(--muted); }
+#editor .ed-fmfoot #ed-src { flex-basis: 100%; margin: 0; }
+#editor .ed-fmfoot #ed-sessinfo { flex: 1 1 auto; }
+#editor .ed-fmfoot #ed-compact { padding: 2px 8px; }
+#editor .ed-fmbk > summary { cursor: pointer; padding: 5px 8px; border-radius: 6px; list-style: none; }
+#editor .ed-fmbk > summary::-webkit-details-marker { display: none; }
+#editor .ed-fmbk > summary::before { content: '▸ '; color: var(--muted); }
+#editor .ed-fmbk[open] > summary::before { content: '▾ '; }
+#editor .ed-fmbk > summary:hover { background: var(--bg); }
+#editor .ed-fmbk > div { display: flex; flex-direction: column; gap: 4px; padding: 2px 0 2px 12px; }
 #editor .ed-charthead { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0 6px; }
 #editor #ed-chartmenu { margin-left: auto; }
 #editor.show-rows .ed-toolhint { order: 5; flex-basis: 100%; padding: 5px 10px; border-radius: 6px; border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--fg); }
@@ -606,18 +618,21 @@ function build() {
 <div class="ed-bar" id="ed-tvbar">
   <span class="ed-grp" id="ed-filegrp">
     <details class="menu" id="ed-filemenu"><summary id="ed-saved" title="Open, export, or manage your autosaved session"><span class="fi">${ICON.file}</span>File <span class="ss" id="ed-sessstat"></span>▾</summary><div class="menu-body">
-      <div class="hd">Open</div>
+      <div class="ed-fmtop">
+        <button id="ed-new" title="Clear this browser's session and start empty (asks first; export to keep it)">＋ New session…</button>
+        <button id="ed-si" title="Open a session .json exported earlier. It replaces the current session (asks first)">Import session…</button>
+      </div>
+      <div class="hd">Open a LUT</div>
       <div class="sub" id="ed-loadbody"></div>
-      <button id="ed-si">Import session (.json)…</button>
       <div class="hd ed-has">Export</div>
       <button id="ed-xcube" class="ed-has">Current state as .cube</button>
       <button id="ed-xjson" class="ed-has">Current state as .json (exact words)</button>
-      <button id="ed-sx" class="ed-has">Whole session as .json (history &amp; save states)</button>
-      <div class="hd">Session</div>
-      <p id="ed-src" class="small" hidden></p>
-      <p id="ed-sessinfo" class="small" style="margin:0 4px 2px;color:var(--muted)"></p>
-      <button id="ed-compact">Compact history</button>
-      <button id="ed-new" class="danger"><b>Start a new session…</b></button>
+      <button id="ed-sx" class="ed-has">Whole session as .json</button>
+      <div class="ed-fmfoot">
+        <p id="ed-src" class="small" hidden></p>
+        <span id="ed-sessinfo" class="small"></span>
+        <button id="ed-compact" class="small ed-has" title="Drop states nothing points at. Keeps the current state, save states, uploads, backups and the steps that led to them">Compact</button>
+      </div>
     </div></details>
     <span class="sep ed-has"></span>
     <button id="ed-undo" class="ed-has" title="Undo (⌘Z / Ctrl+Z)">↶</button>
@@ -3098,13 +3113,14 @@ function renderLoadMenu() {
   const backups = storedBackups(), rec = App.lastRead;
   let html = `<button data-load="read" ${App.connected && !App.busy ? '' : 'disabled'}>Read TV now and load it</button>`
     + `<button data-load="last" ${rec ? '' : 'disabled'}>Last TV read${rec ? ` · ${esc(L.pictureModeName(rec.pictureMode) || 'active')} · ${esc(when(rec.at))}` : ' (none yet)'}</button>`
-    + '<button data-load="file">File: .cube, backup .json, session or shadow preset…</button>';
+    + '<button data-load="file" title=".cube, backup .json, session .json or shadow preset">From a file…</button>'
+    + '<button data-load="unity">Unity (identity)…</button>';
   if (backups.length) {
     const hosts = new Set(backups.map(b => b.rec.host)).size;
-    html += '<div class="hd">Backups kept in this browser</div>';
+    html += `<details class="ed-fmbk"><summary>Backups in this browser (${backups.length > 12 ? '12+' : backups.length})</summary><div>`;
     for (const b of backups.slice(0, 12)) html += `<button data-load="backup" data-key="${esc(b.key)}">${backupLabel(b, hosts)}</button>`;
+    html += '</div></details>';
   }
-  html += `<button data-load="unity">Unity (identity)…</button>`;
   $('ed-loadbody').innerHTML = html;
 }
 function renderGuideFind() {
@@ -3673,7 +3689,7 @@ function wire() {
     const b = e.target.closest('button[data-load]');
     if (!b) return;
     $('ed-filemenu').open = false;
-    if (b.dataset.load === 'new') newSession(); else startAction(b.dataset.load, b.dataset.key);
+    startAction(b.dataset.load, b.dataset.key);
   });
   $('ed-start').addEventListener('click', e => { const b = e.target.closest('button[data-start]'); if (b) startAction(b.dataset.start, b.dataset.key); });
   document.addEventListener('click', e => {
