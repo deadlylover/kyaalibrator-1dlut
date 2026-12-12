@@ -31,6 +31,8 @@ const listeners = new Set();
 const tv = { mode: 'expert2', tables: {}, cal: false, gamut: 'auto', hideMode: false, bannerUntil: 0, panel: 'generic',
              // iTPG: what has been defined (by id), and what PTN_CTRL put on screen (null: the input shows)
              itpg: { windows: [], bars: [], shown: null }, itpg1D: true };
+let labelBits = 8;   // how labels name codes: 8 = 8-bit levels, 10 = 10-bit codes (the editor's 220 / 877 tabs)
+function setLabelBits(b) { if (b !== labelBits) { labelBits = b; changed(); } }
 const changed = () => { for (const fn of listeners) { try { fn(); } catch {} } };
 // An editor can pick levels by clicking the screen (onPick) and outline what it has picked (setMark: level → 0 none,
 // 1 touched, 2 picked). Both are optional; the screen redraws when they change.
@@ -413,13 +415,13 @@ function mount(el) {
     }
     drawLabels(g, labels, H - 4 * U);
   }
-  // A pattern code as the labels under the screen name it: black, the 8-bit level, or the 10-bit code between levels.
-  const codeName = c => (c === T.LIMITS.BLACK ? 'black' : c % 4 ? String(c) : String(c / 4));
+  // A pattern code as the labels under the screen name it ("16 (black)", 8-bit levels or 10-bit codes).
+  const codeName = c => T.codeLabel(c, labelBits);
   listeners.add(draw);
   draw();
   return () => listeners.delete(draw);
 }
 
 const redraw = changed;   // e.g. after the app's Brighten changed
-globalThis.LGPractice = { load, redraw, Socket, mount, reset, setMode, setPanel, onPick, setMark, setInput, setPatternMark, setItpg1D, get state() { return tv; }, MODES, PANELS, panel, shade, shadeCode };
+globalThis.LGPractice = { load, redraw, Socket, mount, reset, setMode, setPanel, onPick, setMark, setInput, setLabelBits, setPatternMark, setItpg1D, get state() { return tv; }, MODES, PANELS, panel, shade, shadeCode };
 })();

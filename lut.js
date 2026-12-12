@@ -1196,6 +1196,12 @@
   // range), whether the 1D LUT applies to the pattern and which row a code reads (the measured video-range formula is
   // assumed), whether a pattern survives an input change or a closed connection. Every helper re-sends the whole
   // pattern (its windows or bars, then PTN_CTRL), as bscpylgtv's own script does.
+  // A pattern code as a label under a bar. bits 8: the 8-bit level where there is one (else the 10-bit code);
+  // bits 10: the 10-bit code. Black says so: "16 (black)" / "64 (black)".
+  const itpgCodeLabel = (c, bits = 8) => {
+    const n = bits === 10 || c % 4 ? String(c) : String(c / 4);
+    return c === 64 ? `${n} (black)` : n;
+  };
   const ITPG = Object.freeze({ PANEL_W: 3840, PANEL_H: 2160, MAX_CODE: 1023, MIN_W: 100, MIN_H: 56, WINDOWS: 10, BARS: 4,
                                MAX_STEP: 512, BLACK: 64, WHITE: 940, PROGRAM_ID: 1 });
   const PTN = Object.freeze({ window: 'PTN_SINGLE_WINBOX_ATTR', bar: 'PTN_SINGLE_GRADATION_ATTR', ctrl: 'PTN_CTRL' });
@@ -1495,7 +1501,7 @@
     History,
     ref: { N: REF_N, BAYER: REF_BAYER, LB: REF_LB, GAMMAS: REF_GAMMAS, DECODES: REF_DECODES, level: refLevel, light: refLight, shown: refShown, mix: refMix, paint: refPaint, paintRects: refPaintRects, PLUGE, pluge: refPluge, bars: refBars },
     itpg: {
-      LIMITS: ITPG, COMMANDS: PTN, TYPES: PTN_TYPES, map: itpgMap, codeForRow,
+      LIMITS: ITPG, COMMANDS: PTN, TYPES: PTN_TYPES, map: itpgMap, codeForRow, codeLabel: itpgCodeLabel,
       window: itpgWindow, gradation: itpgGradation, show: itpgShow, off: itpgOff, check: itpgCheck, checkPattern: itpgCheckPattern,
       windowRect, fullField, patch, ladder, rampBodies, ramp,
     },

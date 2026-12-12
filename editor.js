@@ -250,7 +250,7 @@ async function setBefore(want) {
   }
   S.run = null;
   S.before = { id: b.id, head: S.hist.current, headWords: cur() };
-  note(`Before: ${b.label}${b.what ? ` (${b.what})` : ''}, as it was before any of your edits.${S.live.on ? ' The TV shows it too.' : ''} X or After goes back.`);
+  note('');
   scheduleLive(30); renderSoon();
 }
 const toggleBefore = () => setBefore(!showingBefore());
@@ -346,13 +346,13 @@ const CSS = `
 @keyframes ed-pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--try) 60%, transparent); } 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--try) 0%, transparent); } }
 #editor .ed-ba > button { min-width: 62px; }
 #editor .ed-ba > button[data-ba="1"].on { background: var(--accent); }
-#editor .ed-beforebar { margin: 2px 0 6px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--bg)); font-size: 12.5px; }
+/* Floats at the bottom, so switching Before / After never moves the controls (X can be pressed again in place). */
+#editor .ed-beforebar { position: fixed; left: 12px; right: 12px; bottom: 12px; max-width: 640px; margin: 0 auto; z-index: 40; box-shadow: 0 8px 28px rgba(0,0,0,.3); padding: 6px 10px; border-radius: 8px; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--bg)); font-size: 12.5px; }
 #editor.before .ed-right { opacity: .55; }
 #editor .ed-resume { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 0 6px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); font-size: 12.5px; }
 #editor .ed-resume[hidden] { display: none; }
 #editor .ed-resume > span { flex: 1 1 auto; }
-#editor .ed-msg { margin: 0 0 6px; font-size: 12px; color: var(--muted); }
-#editor .ed-msg:empty { display: none; }
+#editor .ed-msg { min-height: 17px; margin: 0 0 6px; font-size: 12px; color: var(--muted); }   /* keeps its line when empty: a note never moves the controls */
 #editor .ed-msg.ok { color: var(--ok); }
 #editor .ed-msg.bad { color: var(--bad); }
 #editor .ed-chartwrap { position: relative; }
@@ -368,7 +368,7 @@ const CSS = `
 #editor .ed-views .seg > button.ic { min-width: 28px; }
 #editor #ed-prslot #practice { margin: 6px 0 8px; }
 #editor #ed-prslot #pr-screen { height: 150px !important; }   /* shorter here, so the chart fits under it */
-#editor .ed-prnote { margin: -4px 0 6px; color: var(--muted); }
+#editor .ed-prnote { margin: -4px 0 6px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }   /* one line: hint and warning swap without moving anything */
 #editor .ed-prnote.warn { color: var(--try); }
 #editor .ed-tl { position: relative; margin-top: 8px; }
 #editor #ed-timeline { height: 44px; cursor: pointer; }
@@ -563,7 +563,7 @@ html.cmp-open, html.cmp-open body { overflow: hidden; background: #000; }
 #editor #ed-panels > button { flex: 1; padding: 7px 10px; font-weight: 600; }
 #editor .ed-wbtop { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 #editor #ed-wblevel { font-size: 13px; height: 30px; }
-#editor .ed-wbreach { font-size: 12px; line-height: 1.4; margin: 2px 0 6px; color: var(--muted); }
+#editor .ed-wbreach { font-size: 12px; line-height: 1.4; margin: 2px 0 6px; min-height: 34px; color: var(--muted); }
 #editor .wbs { display: grid; grid-template-columns: 78px 32px minmax(80px, 1fr) 32px 62px; gap: 6px; align-items: center; padding: 3px 6px; border-radius: 8px; border: 1px solid transparent; --c: var(--fg); }
 #editor .wbs.cR { --c: #e0443e; } #editor .wbs.cG { --c: #2fa84f; } #editor .wbs.cB { --c: #3b7dd8; }
 #editor .wbs.on { border-color: var(--c); }
@@ -1233,6 +1233,8 @@ const wbTabShown = id => !(id === '2' || id === '22') || advLG() || wbUsed(wbNow
 const wbPart = () => (S.prefs.wbTab === '22' ? 'point' : WB_GRID_TAB[S.prefs.wbTab] ? 'fine' : S.wb.part);
 // 220-point and 877-point share the 'fine' sliders; the tab says which grid (W.GRIDS) they edit.
 const gridKey = () => WB_GRID_TAB[S.prefs.wbTab] || 'fine', grid = () => W.GRIDS[gridKey()];
+// How bars name their codes: 220-point counts 8-bit levels, 877-point 10-bit codes; elsewhere ⚙ Chart's strip bits.
+const labelBits = () => (wbFineOpen() ? (grid().per === 1 ? 10 : 8) : S.prefs.bits);
 const gRow = x => W.gridRow(gridKey(), x), pick = () => S.wb.picks[gridKey()];
 const spreadPref = () => WB_SPREAD_PREF[gridKey()], spreads = () => WB_SPREADS[gridKey()];
 const spreadNow = () => (advRanges() ? S.prefs[spreadPref()] : 0);   // Spread is hidden, and off, without Advanced
@@ -1297,7 +1299,8 @@ function nearestLevel(row, bits) {
 // What the strip, the overview and the Practice TV outline: the picked rows, or what the open slider reaches.
 function markSel() {
   if (!wbOpen()) return S.sel;
-  const t = wbTarget(), bits = S.prefs.bits, level = nearestLevel(t.row, bits), code = codeOfLevel(level, bits);
+  // 220-point picks 8-bit levels and 877-point 10-bit codes, whatever ⚙ Chart's strip shows: the TV's Bars step the same way.
+  const t = wbTarget(), bits = labelBits(), level = nearestLevel(t.row, bits), code = codeOfLevel(level, bits);
   return { lo: t.lo, hi: t.hi, code: { code, bits, level, x: S.map.rowOfCode(code) }, wb: true };
 }
 function wbLimits() {
@@ -2951,12 +2954,12 @@ function renderTop() {
     : App.busy ? (S.uploading ? (S.live.on ? 'Writing…' : 'Uploading…') : 'Talking to the TV…')
     : !d ? 'TV: not seen yet (Read TV)' : d.rows ? `TV differs: ${plural(d.rows, 'row')} (${rowsText(d.first, d.last)})` : `TV matches${S.tv.unverified ? ' (unverified)' : ''} ✓`;
   sync.title = S.tv ? `What the editor last saw on the TV${S.tv.mode ? ` (${S.tv.mode})` : ''}, ${when(S.tv.at)}` : '';
-  // Under the Practice TV screen: only show when edits aren't uploaded to it yet.
-  const prPending = has && App.practice && App.connected && !S.live.on && !App.busy && d && d.rows;
-  $('ed-prnote').hidden = !prPending;
-  if (prPending) {
-    $('ed-prnote').className = 'ed-prnote small warn';
-    $('ed-prnote').innerHTML = '<b>Edits not on this screen yet.</b> Turn on ● Continuous upload.';
+  // Under the Practice TV screen: a warning when edits aren't on it yet, else how to pick from it. Always one line, so
+  // it never moves the controls under it.
+  if (!$('ed-prnote').hidden) {
+    const pending = !S.live.on && !App.busy && d && d.rows;
+    $('ed-prnote').className = `ed-prnote small${pending ? ' warn' : ''}`;
+    $('ed-prnote').innerHTML = pending ? '<b>Edits not on this screen yet:</b> turn on Continuous upload.' : 'Tap a step to edit that level.';
   }
 }
 // The Practice TV screen picks levels on click and outlines what's picked (solid: the level, dashed: levels that
@@ -2965,10 +2968,11 @@ function syncPractice() {
   const P = globalThis.LGPractice;
   if (!P || !P.onPick) return;
   const on = !!(App.practice && S.hist.size), sel = markSel(), m = S.map, peak = sel && sel.wb ? nearestLevel(wbTarget().row, 8) : null;
-  const key = on ? [sel ? `${sel.lo}|${sel.hi}|${sel.code ? `${sel.code.bits}:${sel.code.level}` : ''}` : '-', peak, m.blackCode, m.whiteCode, m.whiteRow, m.exact].join('|') : 'off';
+  const key = on ? [sel ? `${sel.lo}|${sel.hi}|${sel.code ? `${sel.code.bits}:${sel.code.level}` : ''}` : '-', peak, m.blackCode, m.whiteCode, m.whiteRow, m.exact, labelBits()].join('|') : 'off';
   if (key === S.prKey) return;
   S.prKey = key;
   if (P.setInput) P.setInput(S.map);
+  if (P.setLabelBits) P.setLabelBits(labelBits());
   P.onPick(on ? l => { pickLevel(l, 8); } : null);
   P.setMark(on ? l => {
     const s = sel;
@@ -3136,9 +3140,10 @@ function renderGuideFind() {
 // "Pattern on the TV" (LG's test pattern, app.html owns it): it follows the picked row, in 8-bit or 10-bit steps.
 function syncPattern() {
   if (!App.pattern) return;
-  const s = S.hist.size ? markSel() : null, pick = s ? { row: s.code ? s.code.x : Math.round((s.lo + s.hi) / 2), bits: S.prefs.bits } : null;
+  const s = S.hist.size ? markSel() : null, pick = s ? { row: s.code ? s.code.x : Math.round((s.lo + s.hi) / 2), bits: s.code ? s.code.bits : S.prefs.bits } : null;
+  if (pick) pick.label = labelBits();
   App.pattern.follow(pick, { words: S.hist.size ? shown() : null,
-    onPick: code => { const b = S.prefs.bits; pickLevel(b === 8 && code % 4 === 0 ? code / 4 : b === 8 ? Math.round(code / 4) : code, b); } });
+    onPick: code => { const b = pick ? pick.bits : S.prefs.bits; pickLevel(b === 8 && code % 4 === 0 ? code / 4 : b === 8 ? Math.round(code / 4) : code, b); } });
 }
 function renderBefore() {
   if (S.before && !showingBefore()) S.before = null;   // the head moved (an edit, undo, a load): After again
@@ -3212,7 +3217,7 @@ function cmpDraw() {
     L.ref.paint(img, regs, cmpRefOpts());
     g.putImageData(img, 0, 0);
   }
-  $('ed-cmplabels').innerHTML = regs.map(r => `<span class="${r.pick ? 'pick' : ''}" style="left:${((r.x0 + r.x1) / 2 / W) * 100}%">${r.code === L.itpg.LIMITS.BLACK ? 'black' : r.code % 4 ? r.code : r.code / 4}</span>`).join('');
+  $('ed-cmplabels').innerHTML = regs.map(r => `<span class="${r.pick ? 'pick' : ''}" style="left:${((r.x0 + r.x1) / 2 / W) * 100}%">${L.itpg.codeLabel(r.code, labelBits())}</span>`).join('');
 }
 function renderCompare() {
   if (!CMP.open) return;

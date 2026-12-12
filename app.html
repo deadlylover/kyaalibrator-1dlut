@@ -230,9 +230,9 @@ once, then each change lands without a banner. It also switches Color Gamut to N
     if (st) { st.className = 'bad'; st.textContent = msg; }
   });
 </script>
-<script src="lut.js?v=22"></script>
+<script src="lut.js?v=23"></script>
 <script src="practice-c4.js?v=1"></script>
-<script src="practice.js?v=15"></script>
+<script src="practice.js?v=16"></script>
 <script>
 if (!globalThis.LGLUT) throw new Error('lut.js did not load (stale cache?) — reload the page');
 const { decode1DLUT, cube1DText, upload1DBody, calStartBody, calEndBody, calPictureMode } = globalThis.LGLUT;
@@ -407,7 +407,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=56';
+  s.src = 'editor.js?v=58';
   s.onerror = () => { ed.innerHTML = '<h2>Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }
@@ -1384,7 +1384,7 @@ function drawPatView() {
   // Labels: the picked one first, then left to right, skipping any that would touch one already drawn.
   const boxes = [];
   for (const b of [...bars].sort((a, c) => (c.pick - a.pick) || (a.x0 - c.x0))) {
-    const name = b.c === T.LIMITS.BLACK ? 'black' : b.c % 4 ? String(b.c) : String(b.c / 4);
+    const name = T.codeLabel(b.c, patUI.pick ? patUI.pick.label || patUI.pick.bits : 8);
     g.font = font(b.pick);
     const w = g.measureText(name).width, x = Math.min(Math.max((X(b.x0) + X(b.x1)) / 2, w / 2), W - w / 2), l = x - w / 2, r = x + w / 2;
     if (boxes.some(([p, q]) => l < q + 6 * U && r > p - 6 * U)) continue;
@@ -1397,8 +1397,8 @@ function drawPatView() {
 }
 function followPattern(pick, { words = null, onPick = null } = {}) {
   patUI.words = words; patUI.onPick = onPick;
-  const same = pick && patUI.pick && pick.row === patUI.pick.row && pick.bits === patUI.pick.bits;
-  patUI.pick = pick ? { row: pick.row, bits: pick.bits } : null;
+  const same = pick && patUI.pick && pick.row === patUI.pick.row && pick.bits === patUI.pick.bits && pick.label === patUI.pick.label;
+  patUI.pick = pick ? { row: pick.row, bits: pick.bits, label: pick.label } : null;
   if (!same) { pat.lastActivity = Date.now(); if (patUI.kind !== 'off') patRefresh(); else renderPattern(); }
   else drawPatView();   // the table may have changed
 }
