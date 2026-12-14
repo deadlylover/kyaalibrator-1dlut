@@ -221,13 +221,13 @@ function mount(el) {
   el.innerHTML = `
     <div class="row pr-ctl">
       <details class="menu" id="pr-more"><summary title="Picture mode, panel, reset">Practice TV ▾</summary><div class="menu-body">
+        <label title="What the TV shows while TV pattern is Off">Input plays <select id="pr-pat">${PATTERNS.map(p => `<option value="${p.id}">${p.name(...ends())}</option>`).join('')}</select></label>
         <label title="Like pressing the remote's picture-mode button">Picture mode <select id="pr-mode">${MODES.map(m => `<option value="${m}">${L.pictureModeName(m)}</option>`).join('')}</select></label>
         <label title="Measured from a real C4 with nothing corrected: bluish white, crushed green-yellow shadows">Panel <select id="pr-panel">${PANELS.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></label>
         <label title="Then you pick the mode yourself"><input type="checkbox" id="pr-hide"> TV hides its picture mode (like 2024+ TVs)</label>
         <label title="Untick to see the pattern without your table"><input type="checkbox" id="pr-itpg1d-menu"> Simulation only: draw LG's test pattern through the 1D LUT (a real TV always does)</label>
         <button id="pr-reset" class="small" title="Every mode back to the factory (identity) table">Reset practice TV…</button>
       </div></details>
-      <label title="What the source plays">Source <select id="pr-pat">${PATTERNS.map(p => `<option value="${p.id}">${p.name(...ends())}</option>`).join('')}</select></label>
       <label title="This screen only, so near-black steps show on your monitor">Brighten <select id="pr-boost">${[1, 4, 16, 64].map(b => `<option value="${b}">${b === 1 ? 'off (1×)' : `${b}×`}</option>`).join('')}</select></label>
       <span id="pr-itpg" class="small" hidden title="Hides the input, as on a real TV"><b>LG test pattern on</b><span id="pr-itpg1d-off" class="warn" hidden> · drawn without the 1D LUT (simulation only, see Practice TV ▾)</span></span>
       <span id="pr-state" class="bad small" hidden></span>

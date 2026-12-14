@@ -38,8 +38,6 @@
     body.connected .tvrow .grow { flex-basis: 100%; height: 0; }
     #pat-info { margin-left: 0; flex-basis: 100%; }
     #practice .pr-ctl { gap: 6px 8px; padding: 6px 8px; }
-    #practice .pr-ctl > label:has(#pr-pat) { order: -1; flex: 1 1 100%; display: flex; align-items: center; gap: 6px; }
-    #practice #pr-pat { flex: 1; min-width: 0; }
   }
   /* Touch: bigger targets; 16 px text in fields, or iPhone Safari zooms the page when one is tapped. */
   @media (pointer: coarse) { button, summary, select { min-height: 36px; } details.menu > summary { display: inline-flex; align-items: center; } input[type=text], input[type=number], select { font-size: 16px; } }
@@ -227,6 +225,8 @@ changes after that show nothing. It also sets Color Gamut to Native. Continuous 
 <script>
   // Show script failures on the page; otherwise a dead script just looks like an unresponsive button.
   window.addEventListener('error', e => {
+    // "Script error." with no file: something outside the page (a browser extension, Safari's own scripts). Log only.
+    if (!e.filename && /^Script error\.?$/.test(e.message || '')) { const log = document.getElementById('log'); if (log) log.textContent += 'script error outside the page (ignored)\n'; return; }
     const msg = `script error: ${e.message} (${(e.filename || '').split('/').pop()}:${e.lineno})`;
     const log = document.getElementById('log'), st = document.getElementById('status');
     if (log) log.textContent += msg + '\n';
@@ -235,7 +235,7 @@ changes after that show nothing. It also sets Color Gamut to Native. Continuous 
 </script>
 <script src="lut.js?v=23"></script>
 <script src="practice-c4.js?v=1"></script>
-<script src="practice.js?v=18"></script>
+<script src="practice.js?v=19"></script>
 <script>
 if (!globalThis.LGLUT) throw new Error('lut.js did not load (stale cache?) — reload the page');
 const { decode1DLUT, cube1DText, upload1DBody, calStartBody, calEndBody, calPictureMode } = globalThis.LGLUT;
@@ -582,7 +582,10 @@ async function connect(asPractice = false, { noPrompt = false } = {}) {
     await endLeftoverSession(host);
     await endLeftoverPattern(host);
     await loadInfo();
-    if (practice) await read1D({ noCheck: true });   // the first upload asks about the mode   // straight to the editor: nothing to pair or protect on the Practice TV
+    if (practice) await read1D({ noCheck: true });
+    // Practice starts on Bars, so its screen shows the same bars around the pick as a real TV's strip (roon, 2026-12-14:
+    // the input's near-black steps read as an old, second pattern). The input is still in Practice TV ▾ → Input plays.
+    if (practice && patUI.kind === 'off') await patChoose('ladder');   // the first upload asks about the mode   // straight to the editor: nothing to pair or protect on the Practice TV
   } catch (err) {
     if (ws) { ws.close(); ws = null; }
     setConnected(false);
