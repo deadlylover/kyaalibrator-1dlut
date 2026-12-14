@@ -6,9 +6,8 @@
 //   - inside calibration mode each write applies at once (shows in reads ~40 ms after its answer), to the CAL_START
 //     mode, even after a picture-mode change; calibration mode survives a closed socket;
 //   - CAL_START shows a "calibration start" banner for ~5 s and switches Color Gamut to Native.
-//   The screen: a test pattern → the row each code reads → the 1D table → a panel model. The input follows the editor's
-//   input signal (setInput): full-range RGB (about 0.92 · code) or video range (one whole row per code), as a C4 at
-//   Contrast 85 / Black Level 50. Panels: a measured LG C4 (practice-c4.js, if loaded: the real panel with no corrections:
+//   The screen (screen(code), drawn by the page's pattern strip): a pattern code → the row it reads → the 1D table →
+//   a panel model. There is no simulated input: the strip shows the Bars around the pick, as for a real TV. Panels: a measured LG C4 (practice-c4.js, if loaded: the real panel with no corrections:
 //   blue-white, crushed shadows that go green-yellow) or a generic one with made-up flaws (posterisation, blue cut-off, tint).
 //   LG's internal test pattern generator (iTPG): PTN_SINGLE_WINBOX_ATTR / PTN_SINGLE_GRADATION_ATTR define windows and
 //   bars, PTN_CTRL shows them instead of the input (or turns them off). Bodies are checked with LGLUT.itpg.check and a
@@ -31,21 +30,7 @@ const listeners = new Set();
 const tv = { mode: 'expert2', tables: {}, cal: false, gamut: 'auto', hideMode: false, bannerUntil: 0, panel: 'generic',
              // iTPG: what has been defined (by id), and what PTN_CTRL put on screen (null: the input shows)
              itpg: { windows: [], bars: [], shown: null }, itpg1D: true };
-let labelBits = 8;   // how labels name codes: 8 = 8-bit levels, 10 = 10-bit codes (the editor's 220 / 877 tabs)
-function setLabelBits(b) { if (b !== labelBits) { labelBits = b; changed(); } }
 const changed = () => { for (const fn of listeners) { try { fn(); } catch {} } };
-// An editor can pick levels by clicking the screen (onPick) and outline what it has picked (setMark: level → 0 none,
-// 1 touched, 2 picked). Both are optional; the screen redraws when they change.
-let pickFn = null, markFn = null, patMark = null;
-function onPick(fn) { pickFn = fn || null; changed(); }
-function setMark(fn) { markFn = fn || null; changed(); }
-// The code a page has picked in the LG test pattern (outlined on screen; not something the TV draws).
-function setPatternMark(code) { patMark = Number.isInteger(code) ? code : null; changed(); }
-// What the simulated source sends: a row mapping (LGLUT.edit.rowMapping).
-let input = E.rowMapping(E.MAPPINGS.full);
-function setInput(map) { input = map; changed(); }
-// 8-bit black and white of that signal (0…255, or 16…235).
-function ends() { let w = 255; while (w > 1 && input.code8(w) > input.whiteCode) w--; return [input.levelRange(8)[0], w]; }
 
 function factoryTable() { return E.wordsToBase64(E.unityWords()); }
 function load(s) {
@@ -201,45 +186,31 @@ const PANELS = [
 ];
 const panelNow = () => PANELS.find(x => x.id === tv.panel) || PANELS[0];
 
-// 10-bit input code (or 8-bit level) → panel output [r, g, b] (0…1 signal) through the table on screen.
-function shadeCode(words, code, pan = panelNow()) {
-  const row = input.rowOfCode(code);
-  return pan.out([0, 1, 2].map(c => words[c * N + row] / MAXW));
+// What the simulated TV shows for a 10-bit pattern code: [r, g, b] signal (0…1) out of the panel. Code → row as a C4
+// reads LG's pattern (video range) → the table of the mode on screen (identity when the 1D is set not to apply).
+function screen(code) {
+  const words = E.wordsFromBase64(tv.tables[tv.mode]), r = T.map.rowOfCode(code);
+  return panelNow().out([0, 1, 2].map(c => (tv.itpg1D ? words[c * N + r] : E.identityWord(r)) / MAXW));
 }
-const shade = (words, level, pan) => shadeCode(words, input.code8(Math.round(level)), pan);
+const bannerOn = () => Date.now() < tv.bannerUntil;
+const listen = fn => { listeners.add(fn); return () => listeners.delete(fn); };
 
-// bars: 8-bit levels from black (a) to white (b); ramp: from / to, as 8-bit levels, drawn in 10-bit codes.
-const PATTERNS = [
-  { id: 'black', name: a => `Near-black steps (8-bit ${a}–${a + 24})`, boost: 16, bars: a => Array.from({ length: 25 }, (_, i) => a + i) },
-  { id: 'grey', name: () => 'Greyscale 0–100 % (5 % steps)', boost: 1, bars: (a, b) => Array.from({ length: 21 }, (_, i) => Math.round(a + (b - a) * i / 20)) },
-  { id: 'ramp', name: () => 'Smooth ramp 0–100 %', boost: 1, ramp: (a, b) => [a, b] },
-  { id: 'lowramp', name: () => 'Shadow ramp 0–12 %', boost: 16, ramp: (a, b) => [a, a + Math.round((b - a) * 0.12)] },
-];
-
-// Mount the screen + controls into el. Redraws on every TV change.
+// Mount the Practice TV's controls into el. Its picture is the page's pattern strip (app.html draws it through
+// screen()): one strip for real and practice TVs (roon, 2026-12-14). There is no simulated input any more.
 function mount(el) {
   el.innerHTML = `
     <div class="row pr-ctl">
       <details class="menu" id="pr-more"><summary title="Picture mode, panel, reset">Practice TV ▾</summary><div class="menu-body">
-        <label title="What the TV shows while TV pattern is Off">Input plays <select id="pr-pat">${PATTERNS.map(p => `<option value="${p.id}">${p.name(...ends())}</option>`).join('')}</select></label>
         <label title="Like pressing the remote's picture-mode button">Picture mode <select id="pr-mode">${MODES.map(m => `<option value="${m}">${L.pictureModeName(m)}</option>`).join('')}</select></label>
         <label title="Measured from a real C4 with nothing corrected: bluish white, crushed green-yellow shadows">Panel <select id="pr-panel">${PANELS.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></label>
         <label title="Then you pick the mode yourself"><input type="checkbox" id="pr-hide"> TV hides its picture mode (like 2024+ TVs)</label>
-        <label title="Untick to see the pattern without your table"><input type="checkbox" id="pr-itpg1d-menu"> Simulation only: draw LG's test pattern through the 1D LUT (a real TV always does)</label>
+        <label title="Untick to see the bars without your table"><input type="checkbox" id="pr-itpg1d-menu"> Simulation only: draw the bars through the 1D LUT (a real TV always does)</label>
         <button id="pr-reset" class="small" title="Every mode back to the factory (identity) table">Reset practice TV…</button>
       </div></details>
-      <label title="This screen only, so near-black steps show on your monitor">Brighten <select id="pr-boost">${[1, 4, 16, 64].map(b => `<option value="${b}">${b === 1 ? 'off (1×)' : `${b}×`}</option>`).join('')}</select></label>
-      <span id="pr-itpg" class="small" hidden title="Hides the input, as on a real TV"><b>LG test pattern on</b><span id="pr-itpg1d-off" class="warn" hidden> · drawn without the 1D LUT (simulation only, see Practice TV ▾)</span></span>
+      <span id="pr-itpg1d-off" class="warn small" hidden>Bars drawn without the 1D LUT (simulation only, see Practice TV ▾)</span>
       <span id="pr-state" class="bad small" hidden></span>
-    </div>
-    <canvas id="pr-screen" width="1600" height="420"></canvas>`;
-  const $ = id => el.querySelector('#' + id), cv = $('pr-screen');
-  cv.style.height = '210px'; cv.style.background = '#000';
-  $('pr-pat').onchange = draw;
-  // One Brighten for this screen and the editor's pattern strip (⚙ Chart), stored by the app when it is there.
-  const app = () => (globalThis.LGApp && LGApp.pattern && 'boost' in LGApp.pattern ? LGApp.pattern : null);
-  const boostNow = () => (app() ? app().boost : +$('pr-boost').value);
-  $('pr-boost').onchange = () => { if (app()) app().boost = +$('pr-boost').value; draw(); };
+    </div>`;
+  const $ = id => el.querySelector('#' + id);
   $('pr-mode').onchange = () => setMode($('pr-mode').value);
   $('pr-panel').onchange = () => setPanel($('pr-panel').value);
   $('pr-hide').onchange = () => setHideMode($('pr-hide').checked);
@@ -251,177 +222,22 @@ function mount(el) {
       : confirm('Reset every picture mode of the practice TV to the factory (identity) table?');
     if (yes) reset();
   };
-  document.addEventListener('click', e => { if ($('pr-more') && !$('pr-more').contains(e.target)) $('pr-more').open = false; });
-  $('pr-boost').value = String(boostNow());
-  const pattern = () => PATTERNS.find(x => x.id === $('pr-pat').value);
-  // LG test pattern: the panel stretched over the whole strip above the labels, as the editor's view of a real TV's
-  // pattern draws it (wide bars are easier to judge than a small 16:9 picture). → { x, y, w, h } in canvas units.
-  // The canvas is kept at the box's own device pixels (it used to be a fixed 1600 × 420 squeezed into the box, which
-  // squashed the labels). u = canvas pixels per CSS pixel; band = the label strip under the picture.
-  const u = () => (cv.clientHeight ? cv.height / cv.clientHeight : 2), band = () => Math.round(28 * u());
-  const fit = () => {
-    const d = devicePixelRatio || 1, w = Math.round(cv.clientWidth * d), h = Math.round(cv.clientHeight * d);
-    if (w > 0 && h > 0 && (cv.width !== w || cv.height !== h)) { cv.width = w; cv.height = h; }
-  };
-  const font = (px, bold) => `${bold ? 'bold ' : ''}${Math.round(px * u())}px -apple-system, sans-serif`;
-  if (globalThis.ResizeObserver) new ResizeObserver(() => draw()).observe(cv);
-  const frame = () => ({ x: 0, y: 0, w: cv.width, h: cv.height - band() });
-  // Labels under the picture: [x, text, picked]. The picked one first, then the rest left to right, skipping any that
-  // would touch one already drawn (25 near-black steps don't fit on a phone).
-  function drawLabels(g, labels, y) {
-    const U = u(), gap = 6 * U, boxes = [];
-    g.textAlign = 'center';
-    const order = labels.filter(l => l[0] !== null).sort((a, b) => (b[2] - a[2]) || (a[0] - b[0]));
-    for (const [x, t, picked] of order) {
-      g.font = font(15, picked);
-      const w = g.measureText(t).width, a = Math.max(x - w / 2, 0), b = Math.min(x + w / 2, cv.width);
-      if (boxes.some(([p, q]) => a < q + gap && b > p - gap)) continue;
-      boxes.push([a, b]);
-      g.fillStyle = picked ? '#4ea1ff' : '#aaa'; g.fillText(t, Math.min(Math.max(x, w / 2), cv.width - w / 2), y);
-    }
-  }
-  // What the pattern shows at a panel pixel: [r, g, b] codes, or null outside it.
-  const itpgAt = (px, py) => {
-    const s = tv.itpg.shown;
-    if (!s || px < 0 || py < 0 || px >= T.LIMITS.PANEL_W || py >= T.LIMITS.PANEL_H) return null;
-    if (s.type === T.TYPES.windows) {
-      for (let i = s.items.length - 1; i >= 0; i--) {
-        const b = s.items[i];
-        if (px >= b.startX && px < b.startX + b.width && py >= b.startY && py < b.startY + b.height) return [b.fillR, b.fillG, b.fillB];
-      }
-      return null;   // nothing defined there: the TV's own background (taken as black)
-    }
-    // Bars: vertical stripes stepping left to right (ptnType 1) or horizontal ones stepping down (2). Several bars
-    // share the screen in equal bands: a guess, nothing says how a TV lays them out.
-    const vert = s.type === T.TYPES.vertical, n = s.items.length;
-    const b = s.items[Math.min(n - 1, Math.floor((vert ? py / T.LIMITS.PANEL_H : px / T.LIMITS.PANEL_W) * n))];
-    const i = Math.floor((vert ? px : py) / b.strideSize);
-    return [[b.startR, b.stepR], [b.startG, b.stepG], [b.startB, b.stepB]].map(([a, d]) => Math.min(T.LIMITS.MAX_CODE, a + i * d));
-  };
-  const panelXY = e => {
-    const r = cv.getBoundingClientRect(), f = frame();
-    const cx = (e.clientX - r.left) / r.width * cv.width, cy = (e.clientY - r.top) / r.height * cv.height;
-    return [(cx - f.x) / f.w * T.LIMITS.PANEL_W, (cy - f.y) / f.h * T.LIMITS.PANEL_H];
-  };
-  // The input's 8-bit level that reads the same row as a pattern code (what the editor picks).
-  const levelOfCode = code => {
-    const row = T.map.rowOfCode(code), [a, b] = input.levelRange(8);
-    let best = a, bd = Infinity;
-    for (let l = a; l <= b; l++) { const d = Math.abs(input.rowOfCode(input.code8(l)) - row); if (d < bd) { bd = d; best = l; } }
-    return best;
-  };
-  const levelAt = e => {   // the 8-bit level under the pointer (null: none)
-    if (tv.itpg.shown) { const c = itpgAt(...panelXY(e)); return c ? levelOfCode(c[1]) : null; }
-    const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, p = pattern();
-    if (p.bars) { const lv = p.bars(...ends()); return lv[Math.max(0, Math.min(lv.length - 1, Math.floor(x * lv.length)))]; }
-    const [a, b] = p.ramp(...ends());
-    return Math.round(a + (b - a) * Math.max(0, Math.min(1, x)));
-  };
-  cv.addEventListener('click', e => { const l = levelAt(e); if (pickFn && l !== null) pickFn(l); });
-  cv.addEventListener('pointermove', e => {
-    if (tv.itpg.shown) {
-      const c = itpgAt(...panelXY(e));
-      cv.style.cursor = pickFn && c ? 'pointer' : '';
-      cv.title = c ? `LG test pattern: code ${c[0] === c[1] && c[1] === c[2] ? c[1] : c.join(' / ')}, row ${T.map.rowOfCode(c[1])} if it reads like video range${pickFn ? ': click to pick it in the editor' : ''}` : '';
-      return;
-    }
-    cv.style.cursor = pickFn ? 'pointer' : '';
-    const l = levelAt(e);
-    cv.title = pickFn ? `${pattern().id === 'grey' ? `${pct(l)} % · ` : ''}8-bit ${l}: click to pick it in the editor` : '';
-  });
-  const pct = l => { const [a, b] = ends(); return Math.round((l - a) / (b - a) * 100); };
-  const toSig = (y, boost) => Math.min(1, Math.pow(Math.pow(y, 2.4) * boost, 1 / 2.4));
+  const outside = e => { if ($('pr-more') && !$('pr-more').contains(e.target)) $('pr-more').open = false; };
+  document.addEventListener('click', outside);
   function draw() {
-    fit();
-    const g = cv.getContext('2d'), W = cv.width, H = cv.height, p = PATTERNS.find(x => x.id === $('pr-pat').value), boost = boostNow(), U = u(), B = band();
-    $('pr-boost').value = String(boost);
-    const words = E.wordsFromBase64(tv.tables[tv.mode]);
-    const col = rgb => `rgb(${rgb.map(y => Math.round(255 * toSig(y, boost))).join(',')})`;
-    g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
-    if (tv.itpg.shown) drawItpg(g, words, col);
-    else if (p.bars) {
-      const levels = p.bars(...ends()), bw = W / levels.length, labels = [];
-      levels.forEach((l, i) => {
-        const mk = markFn ? markFn(l) : 0;
-        g.fillStyle = col(shade(words, l)); g.fillRect(Math.floor(i * bw), 0, Math.ceil(bw), H - B);
-        if (mk) {   // the editor's selection, under the bar so the bars stay clean: the picked level, then levels on the picked rows
-          const w = Math.min(bw * 0.6, 28 * U);
-          g.fillStyle = mk === 2 ? '#4ea1ff' : 'rgba(78,161,255,0.35)'; g.fillRect(i * bw + (bw - w) / 2, H - B + U, w, (mk === 2 ? 3 : 1.5) * U);
-        }
-        labels.push([i * bw + bw / 2, p.id === 'grey' ? `${pct(l)}` : String(l), mk === 2]);
-      });
-      drawLabels(g, labels, H - 6 * U);
-    } else {
-      const [a, b] = p.ramp(...ends()), ca = input.code8(a), cb = input.code8(b);
-      for (let x = 0; x < W; x++) { g.fillStyle = col(shadeCode(words, Math.round(ca + (cb - ca) * x / (W - 1)))); g.fillRect(x, 0, 1, H - B); }
-      g.fillStyle = '#aaa'; g.font = font(15); g.textAlign = 'left'; g.fillText(`${pct(a)} %`, 4 * U, H - 6 * U);
-      g.textAlign = 'right'; g.fillText(`${pct(b)} %`, W - 4 * U, H - 6 * U);
-      for (let l = Math.ceil(a); markFn && l <= b; l++) {   // the picked level: a marker under the ramp
-        if (markFn(l) !== 2) continue;
-        const x = (l - a) / (b - a) * (W - 1);
-        g.fillStyle = '#4ea1ff'; g.beginPath(); g.moveTo(x, H - B + U); g.lineTo(x - 8 * U, H - 3 * U); g.lineTo(x + 8 * U, H - 3 * U); g.fill();
-        g.fillRect(x - U, 0, 2 * U, 8 * U);
-      }
-    }
-    if (Date.now() < tv.bannerUntil) {   // the real banner is big and bright: that's the point of live mode
-      g.fillStyle = 'rgba(235,235,235,0.96)'; g.fillRect(W * 0.3, H * 0.25, W * 0.4, H * 0.32);
-      g.fillStyle = '#111'; g.font = font(20, true); g.textAlign = 'center';
-      g.fillText('Calibration start', W / 2, H * 0.43);
-      g.font = font(13); g.fillText(L.pictureModeName(tv.cal || tv.mode), W / 2, H * 0.51);
-    }
-    for (const o of $('pr-pat').options) { const t = PATTERNS.find(x => x.id === o.value).name(...ends()); if (o.textContent !== t) o.textContent = t; }
     $('pr-mode').value = tv.mode; $('pr-hide').checked = tv.hideMode; $('pr-panel').value = panelNow().id;
-    $('pr-itpg').hidden = !tv.itpg.shown; $('pr-itpg1d-menu').checked = tv.itpg1D; $('pr-itpg1d-off').hidden = tv.itpg1D;
+    $('pr-itpg1d-menu').checked = tv.itpg1D; $('pr-itpg1d-off').hidden = tv.itpg1D;
     // Only the one thing worth a warning: calibration mode on for a mode that isn't on screen. Calibration on / off
     // shows at the top of the page, Color Gamut in TV settings ▾.
     const off = tv.cal && tv.cal !== tv.mode;
     $('pr-state').textContent = off ? `⚠ Writes go to ${L.pictureModeName(tv.cal)}, which isn't on screen` : '';
     $('pr-state').hidden = !off;
   }
-  // The LG test pattern instead of the input: each code → the row it's assumed to read (video range) → the table on
-  // screen, or straight to the panel as if the table were identity when the 1D isn't set to apply.
-  function drawItpg(g, words, col) {
-    const W = cv.width, H = cv.height, f = frame(), s = tv.itpg.shown, pan = panelNow(), U = u(), B = band();
-    const shadeRGB = rgb => pan.out(rgb.map((code, c) => { const r = T.map.rowOfCode(code); return (tv.itpg1D ? words[c * N + r] : E.identityWord(r)) / MAXW; }));
-    const X = px => f.x + px / T.LIMITS.PANEL_W * f.w, Y = py => f.y + py / T.LIMITS.PANEL_H * f.h;
-    g.fillStyle = '#000'; g.fillRect(f.x, f.y, f.w, f.h);   // nothing defined: taken as black
-    const labels = [];   // [x, text, picked]
-    if (s.type === T.TYPES.windows) {
-      s.items.forEach((b, i) => {
-        const x0 = X(b.startX), y0 = Y(b.startY), x1 = X(b.startX + b.width), y1 = Y(b.startY + b.height), grey = b.fillR === b.fillG && b.fillG === b.fillB;
-        g.fillStyle = col(shadeRGB([b.fillR, b.fillG, b.fillB])); g.fillRect(x0, y0, x1 - x0, y1 - y0);
-        const full = b.width === T.LIMITS.PANEL_W && b.height === T.LIMITS.PANEL_H, picked = grey && b.fillG === patMark && (!full || s.items.length === 1);
-        if (picked) { const w = Math.min(x1 - x0, 28 * U); g.fillStyle = '#4ea1ff'; g.fillRect((x0 + x1 - w) / 2, H - B + U, w, 3 * U); }
-        if ((!full || s.items.length === 1) && (x1 - x0 >= 8 * U || picked)) labels.push([(x0 + x1) / 2, grey ? codeName(b.fillG) : `${b.fillR}/${b.fillG}/${b.fillB}`, picked]);
-        else if (i === 0) labels.push([null, `on ${grey ? b.fillG : `${b.fillR}/${b.fillG}/${b.fillB}`}`, false]);
-      });
-    } else {
-      const vert = s.type === T.TYPES.vertical, n = s.items.length;
-      s.items.forEach((b, k) => {
-        const steps = Math.ceil((vert ? T.LIMITS.PANEL_W : T.LIMITS.PANEL_H) / b.strideSize);
-        for (let i = 0; i < steps; i++) {
-          const rgb = [[b.startR, b.stepR], [b.startG, b.stepG], [b.startB, b.stepB]].map(([a, d]) => Math.min(T.LIMITS.MAX_CODE, a + i * d));
-          const a0 = i * b.strideSize, a1 = Math.min((i + 1) * b.strideSize, vert ? T.LIMITS.PANEL_W : T.LIMITS.PANEL_H);
-          const lastStep = i === steps - 1, end = vert ? T.LIMITS.PANEL_W : T.LIMITS.PANEL_H;
-          const [bx0, bx1, by0, by1] = vert ? [a0, lastStep ? end : a1, k * T.LIMITS.PANEL_H / n, (k + 1) * T.LIMITS.PANEL_H / n] : [k * T.LIMITS.PANEL_W / n, (k + 1) * T.LIMITS.PANEL_W / n, a0, lastStep ? end : a1];
-          g.fillStyle = col(shadeRGB(rgb)); g.fillRect(X(bx0), Y(by0), X(bx1) - X(bx0) + 0.5, Y(by1) - Y(by0) + 0.5);
-          if (k === 0 && vert && (i === 0 || i === steps - 1 || rgb[1] === patMark)) labels.push([X((bx0 + bx1) / 2), codeName(rgb[1]), rgb[1] === patMark]);
-          if (k === 0 && vert && rgb[1] === patMark) {
-            const x = X((bx0 + bx1) / 2);
-            g.fillStyle = '#4ea1ff'; g.beginPath(); g.moveTo(x, H - B); g.lineTo(x - 6 * U, H - B + 6 * U); g.lineTo(x + 6 * U, H - B + 6 * U); g.fill();
-          }
-        }
-      });
-    }
-    drawLabels(g, labels, H - 4 * U);
-  }
-  // A pattern code as the labels under the screen name it ("16 (black)", 8-bit levels or 10-bit codes).
-  const codeName = c => T.codeLabel(c, labelBits);
   listeners.add(draw);
   draw();
-  return () => listeners.delete(draw);
+  return () => { listeners.delete(draw); document.removeEventListener('click', outside); };
 }
 
 const redraw = changed;   // e.g. after the app's Brighten changed
-globalThis.LGPractice = { load, redraw, Socket, mount, reset, setMode, setPanel, onPick, setMark, setInput, setLabelBits, setPatternMark, setItpg1D, get state() { return tv; }, MODES, PANELS, panel, shade, shadeCode };
+globalThis.LGPractice = { load, redraw, Socket, mount, reset, setMode, setPanel, setItpg1D, screen, bannerOn, listen, get state() { return tv; }, MODES, PANELS, panel };
 })();

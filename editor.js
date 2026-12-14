@@ -377,7 +377,6 @@ const CSS = `
 #editor .ed-views .zoomlvl { min-width: 54px; font-variant-numeric: tabular-nums; }
 #editor .ed-views .seg > button.ic { min-width: 28px; }
 #editor #ed-prslot #practice { margin: 6px 0 8px; }
-#editor #ed-prslot #pr-screen { height: 150px !important; }   /* shorter here, so the chart fits under it */
 #editor .ed-prnote { margin: -4px 0 6px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }   /* one line: hint and warning swap without moving anything */
 #editor .ed-prnote.warn { color: var(--try); }
 #editor .ed-tl { position: relative; margin-top: 8px; }
@@ -697,8 +696,8 @@ function build() {
   <div class="ed-work">
     <div class="ed-left">
       <div id="ed-prslot"></div>
-      <div id="ed-prnote" class="ed-prnote small" hidden></div>
       <div id="ed-patslot" hidden></div>
+      <div id="ed-prnote" class="ed-prnote small" hidden></div>
       <div class="ed-charthead">
         <span class="seg tools adv-rows" id="ed-tools"></span>
         <div id="ed-toolhint" class="ed-toolhint"></div>
@@ -2943,8 +2942,8 @@ function renderSession() {
   $('ed-sx').disabled = $('ed-compact').disabled = $('ed-new').disabled = !S.hist.size;
 }
 
-// The Practice TV screen sits between the upload bar and the chart while a LUT is loaded, so the edit and its
-// effect are on one screen; with no LUT it stays in section 2 (its home in app.html).
+// The Practice TV's controls sit above the pattern strip while a LUT is loaded; with no LUT they stay in their home in
+// app.html.
 function placePractice(inEditor) {
   const pr = document.getElementById('practice'), home = inEditor ? $('ed-prslot') : document.getElementById('practiceHome');
   if (pr && home && pr.parentNode !== home) home.appendChild(pr);
@@ -2971,34 +2970,13 @@ function renderTop() {
   const act = App.connected && !App.busy && !d;
   sync.classList.toggle('act', act);
   sync.title = act ? 'Read the TV' : (S.tv ? `Last seen on the TV${S.tv.mode ? ` (${S.tv.mode})` : ''}, ${when(S.tv.at)}` : '');
-  // Under the Practice TV screen: a warning when edits aren't on it yet, else how to pick from it. Always one line, so
+  // Under the strip on the Practice TV: a warning when edits aren't on it yet, else how to pick from it. Always one line, so
   // it never moves the controls under it.
   if (!$('ed-prnote').hidden) {
     const pending = !S.live.on && !App.busy && d && d.rows;
     $('ed-prnote').className = `ed-prnote small${pending ? ' warn' : ''}`;
-    $('ed-prnote').innerHTML = pending ? '<b>Edits not on this screen yet:</b> turn on Continuous upload.' : 'Tap a step to edit that level.';
+    $('ed-prnote').innerHTML = pending ? '<b>Edits not on the Practice TV yet:</b> turn on Continuous upload.' : 'Tap a step to edit that level.';
   }
-}
-// The Practice TV screen picks levels on click and outlines what's picked (solid: the level, dashed: levels that
-// read the picked rows). Only while the editor has a LUT.
-function syncPractice() {
-  const P = globalThis.LGPractice;
-  if (!P || !P.onPick) return;
-  const on = !!(App.practice && S.hist.size), sel = markSel(), m = S.map, peak = sel && sel.wb ? nearestLevel(wbTarget().row, 8) : null;
-  const key = on ? [sel ? `${sel.lo}|${sel.hi}|${sel.code ? `${sel.code.bits}:${sel.code.level}` : ''}` : '-', peak, m.blackCode, m.whiteCode, m.whiteRow, m.exact, labelBits()].join('|') : 'off';
-  if (key === S.prKey) return;
-  S.prKey = key;
-  if (P.setInput) P.setInput(S.map);
-  if (P.setLabelBits) P.setLabelBits(labelBits());
-  P.onPick(on ? l => { pickLevel(l, 8); } : null);
-  P.setMark(on ? l => {
-    const s = sel;
-    if (!s) return 0;
-    if (s.wb) { const r = m.rowOfCode(m.code8(l)); return l === peak ? 2 : r >= s.lo && r <= s.hi ? 1 : 0; }
-    if (s.code && s.code.bits === 8) return s.code.level === l ? 2 : 0;
-    const r = S.map.rowOfCode(S.map.code8(l));
-    return r > s.lo - 1 && r < s.hi + 1 ? 1 : 0;
-  } : null);
 }
 // The line under the chart's tools: what the active tool does, on which channels, with which feather.
 function chText(ch) {
@@ -3182,7 +3160,6 @@ function renderBefore() {
 function render() {
   if (S.hist.size) renderBefore();
   renderTop();
-  syncPractice();
   syncPattern();
   if (!S.hist.size) return;
   renderBars();

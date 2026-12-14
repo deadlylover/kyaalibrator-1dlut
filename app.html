@@ -73,10 +73,7 @@
   /* Pattern bar: calm single-row header; when off, subtly highlight Bars without a loud box. */
   .patbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 4px 0 6px; }
   .nudge button[data-pat="ladder"] { color: var(--try); font-weight: 600; }
-  .patbar.inpr.kindsout > b { display: none; }
   #pat-info { margin-left: auto; }
-  .patbar.inpr { margin: 0; gap: 6px; } .patbar.inpr > b { font-weight: 500; } .patbar.inpr #pat-info { margin-left: 0; } .patbar.inpr .q { display: none; }
-  #practice:has(.patbar.inpr) #pr-itpg > b { display: none; }
   .patfoot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; margin: -2px 0 6px; }
   .patfoot label { margin: 0; gap: 5px; color: var(--muted); } .patfoot #pat-phone { margin-left: auto; }
   #pat-phone { color: var(--muted); text-decoration: none; }
@@ -86,7 +83,6 @@
   #practice .pr-ctl { margin: 0; padding: 6px 10px; background: var(--bg); border: 1px solid var(--line); border-bottom: 0; border-radius: 8px 8px 0 0; gap: 6px 10px; font-size: 12.5px; }
   #practice .pr-ctl label { margin: 0; gap: 5px; }
   #practice .pr-ctl summary { padding: 3px 8px; font-size: 12.5px; }
-  #practice canvas { height: 210px; border-radius: 0 0 8px 8px; }
   /* The TV card: one row. Not connected: IP, Connect, or the Practice TV. Connected: what the TV is, TV settings ▾
      (calibration mode, Color Gamut; "Calibration mode on · Turn off" outside it while on), Disconnect. */
   h1 { display: flex; align-items: center; gap: 8px; }
@@ -235,7 +231,7 @@ changes after that show nothing. It also sets Color Gamut to Native. Continuous 
 </script>
 <script src="lut.js?v=23"></script>
 <script src="practice-c4.js?v=1"></script>
-<script src="practice.js?v=19"></script>
+<script src="practice.js?v=20"></script>
 <script>
 if (!globalThis.LGLUT) throw new Error('lut.js did not load (stale cache?) — reload the page');
 const { decode1DLUT, cube1DText, upload1DBody, calStartBody, calEndBody, calPictureMode } = globalThis.LGLUT;
@@ -397,7 +393,7 @@ function setCompact() { document.body.classList.toggle('compact', !!ws && editor
 let unmountPractice = null;
 function showPractice(on) {
   $('practice').hidden = !on;
-  if (on && !unmountPractice) unmountPractice = LGPractice.mount($('practice'));
+  if (on && !unmountPractice) { const um = LGPractice.mount($('practice')), ul = LGPractice.listen(drawPatView); unmountPractice = () => { um(); ul(); }; }
   if (!on && unmountPractice) { unmountPractice(); unmountPractice = null; $('practice').innerHTML = ''; }
   if (on) loadEditor();
 }
@@ -410,7 +406,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=64';
+  s.src = 'editor.js?v=65';
   s.onerror = () => { ed.innerHTML = '<h2>Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }
@@ -582,10 +578,7 @@ async function connect(asPractice = false, { noPrompt = false } = {}) {
     await endLeftoverSession(host);
     await endLeftoverPattern(host);
     await loadInfo();
-    if (practice) await read1D({ noCheck: true });
-    // Practice starts on Bars, so its screen shows the same bars around the pick as a real TV's strip (roon, 2026-12-14:
-    // the input's near-black steps read as an old, second pattern). The input is still in Practice TV ▾ → Input plays.
-    if (practice && patUI.kind === 'off') await patChoose('ladder');   // the first upload asks about the mode   // straight to the editor: nothing to pair or protect on the Practice TV
+    if (practice) await read1D({ noCheck: true });   // the first upload asks about the mode   // straight to the editor: nothing to pair or protect on the Practice TV
   } catch (err) {
     if (ws) { ws.close(); ws = null; }
     setConnected(false);
@@ -1205,7 +1198,7 @@ async function patRescueTry() {
 // Esc, anywhere in the page: the pattern off now. Works without seeing the screen, as long as this page has focus.
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
-  if (ws && (pat.want || pat.shown || pat.sending)) { patternOff('Esc pressed'); if (practice && LGPractice.setPatternMark) LGPractice.setPatternMark(null); renderPattern(); }
+  if (ws && (pat.want || pat.shown || pat.sending)) { patternOff('Esc pressed'); renderPattern(); }
   else if (!ws) {   // a pattern this browser left on (this page or an earlier one): reconnect and turn it off
     if (!patRescue.host) Object.assign(patRescue, { host: $('host').value.trim(), practice: false });
     if (!patMarked(patRescue.host) || !patCanRescue(patRescue.practice)) return;
@@ -1273,7 +1266,6 @@ function patRefresh() {
     if (pat.shown && patKey(pat.shown) === patKey(p)) pat.shown = p;
     pat.want = p;
   }
-  if (practice && globalThis.LGPractice && LGPractice.setPatternMark) LGPractice.setPatternMark(p ? p.codes[p.pick] ?? null : null);
   renderPattern();
 }
 async function patChoose(kind) {
@@ -1289,7 +1281,7 @@ async function patChoose(kind) {
   }
   patUI.kind = kind;
   pat.lastActivity = Date.now();
-  if (kind === 'off') { patternOff('Off pressed'); if (practice && LGPractice.setPatternMark) LGPractice.setPatternMark(null); renderPattern(); }
+  if (kind === 'off') { patternOff('Off pressed'); renderPattern(); }
   else patRefresh();
 }
 function mountPattern(el) {
@@ -1320,7 +1312,7 @@ function mountPattern(el) {
   };
   renderPattern();
 }
-// What the TV is drawing, on the page (real TV only: the Practice TV shows its own screen). Every pattern here spans
+// What the TV is drawing, on the page (on the Practice TV: through its simulated panel). Every pattern here spans
 // the panel's full height, so one strip across shows it: x as on the panel, each bar shaded by the editor's current
 // table at the row its code reads (stretched from the darkest to the brightest bar shown, so steps are visible on a
 // normal monitor), black labelled, the picked bar outlined.
@@ -1367,8 +1359,9 @@ function drawPatView() {
   const cv = patUI.el && patUI.el.querySelector('#pat-view');
   if (!cv) return;
   phoneLink();
-  // A pattern on the TV is drawn on the Practice TV's own screen, so practice shows only the guide here.
-  const onTV = pat.shown || pat.want, p = onTV ? (practice || !ws || !canWrite() ? null : onTV) : patGuide();
+  const onTV = pat.shown || pat.want, p = onTV ? (!ws || !canWrite() ? null : onTV) : patGuide();
+  // Practice: what the simulated TV shows (its own table through its panel), not the editor's table.
+  const sim = practice && globalThis.LGPractice && LGPractice.screen ? LGPractice : null;
   cv.hidden = !p || !patUI.words;
   const pbl = patUI.el.querySelector('#pat-boost'); if (pbl) pbl.parentNode.hidden = cv.hidden;
   if (cv.hidden) return;
@@ -1382,12 +1375,13 @@ function drawPatView() {
     const row = T.map.rowOfCode(b.c);
     return { ...b, row, v: words ? [0, 1, 2].map(ch => words[ch * N + row]) : [b.c, b.c, b.c] };
   });
-  // Each bar as the table drives it: light (value^2.4) × Boost, back to a level, as the Practice TV's screen draws.
-  const boost = patBoost(), shade = v => Math.round(255 * Math.min(1, (((v / 32767) ** 2.4) * boost) ** (1 / 2.4)));
+  // Each bar as the table drives it: light (value^2.4) × Boost, back to a level. Practice: the panel's signal the same way.
+  const boost = patBoost(), lift = s => Math.round(255 * Math.min(1, ((Math.max(0, s) ** 2.4) * boost) ** (1 / 2.4)));
+  const rgb = b => (sim ? sim.screen(b.c) : b.v.map(v => v / 32767)).map(lift).join(',');
   g.clearRect(0, 0, W, H);
   g.fillStyle = '#000'; g.fillRect(0, 0, W, H - lab);
   g.textAlign = 'center';
-  for (const b of bars) { const x0 = X(b.x0), x1 = X(b.x1); g.fillStyle = `rgb(${b.v.map(shade).join(',')})`; g.fillRect(x0, 0, x1 - x0, H - lab); }
+  for (const b of bars) { const x0 = X(b.x0), x1 = X(b.x1); g.fillStyle = `rgb(${rgb(b)})`; g.fillRect(x0, 0, x1 - x0, H - lab); }
   // Labels: the picked one first, then left to right, skipping any that would touch one already drawn.
   const boxes = [];
   for (const b of [...bars].sort((a, c) => (c.pick - a.pick) || (a.x0 - c.x0))) {
@@ -1400,7 +1394,12 @@ function drawPatView() {
   }
   const pk = bars.find(b => b.pick);
   if (pk) { const w = Math.min(X(pk.x1) - X(pk.x0), 28 * U); g.fillStyle = '#4ea1ff'; g.fillRect((X(pk.x0) + X(pk.x1) - w) / 2, H - lab + U, w, 3 * U); }
-  cv.title = onTV ? '' : 'Bars through your table (this page only)';
+  if (sim && sim.bannerOn()) {   // CAL_START's big banner, as the real one covers the picture for ~5 s
+    const bh = H - lab;
+    g.fillStyle = 'rgba(235,235,235,0.96)'; g.fillRect(W * 0.3, bh * 0.15, W * 0.4, bh * 0.7);
+    g.fillStyle = '#111'; g.font = font(true); g.textAlign = 'center'; g.fillText('Calibration start', W / 2, bh * 0.55);
+  }
+  cv.title = sim ? 'The Practice TV' : onTV ? '' : 'Bars through your table (this page only)';
 }
 function followPattern(pick, { words = null, onPick = null } = {}) {
   patUI.words = words; patUI.onPick = onPick;
@@ -1409,24 +1408,20 @@ function followPattern(pick, { words = null, onPick = null } = {}) {
   if (!same) { pat.lastActivity = Date.now(); if (patUI.kind !== 'off') patRefresh(); else renderPattern(); }
   else drawPatView();   // the table may have changed
 }
-// On the Practice TV the bar sits in the practice screen's own control row: its screen already shows the pattern,
-// so the page's strip would only repeat it (roon, 2026-12-13: "having just one strip is good").
 // Off | Bars | Full field sit in the editor's toolbar, in the TV group next to Upload (roon, 2026-12-13: the pattern
-// mustn't "disappear into the ui"); the rest of the bar (Widen, status) stays by the strip, or in the Practice row.
+// mustn't "disappear into the ui"); the rest of the bar (Widen, status) stays by the strip. One strip for real and
+// Practice TVs (roon, 2026-12-14): on practice it is drawn through the simulated panel.
 function placePatBar() {
-  const home = practice && document.querySelector('#practice:not([hidden]) .pr-ctl'), bar = patUI.bar;
-  if (home ? bar.parentNode !== home : bar.parentNode !== patUI.el) home ? home.appendChild(bar) : patUI.el.prepend(bar);
-  bar.classList.toggle('inpr', !!home);
+  const bar = patUI.bar;
   const top = document.getElementById('ed-patkinds'), k = patUI.kinds;
   if (top && k.parentNode !== top) top.appendChild(k);
   if (top) top.hidden = !ws;
-  bar.classList.toggle('kindsout', !!top);
 }
 function renderPattern() {
   const el = patUI.el, bar = patUI.bar;
   if (!el) return;
   placePatBar();
-  el.hidden = (!ws && !patUI.pick) || !!practice;
+  el.hidden = !ws && !patUI.pick;
   bar.hidden = !ws;
   if (!ws) { drawPatView(); return; }
   for (const b of patUI.kinds.querySelectorAll('button[data-pat]')) {
