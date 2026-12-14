@@ -104,9 +104,11 @@ const MAPS = {
 };
 const WB_STEPS = [
   { id: 'click', label: '1 click', name: '1 click, as on the TV', title: 'One click in the TV\'s menu' },
-  { id: 'tenth', label: '0.1 click', name: '0.1 click', title: 'A tenth of a click' },
-  { id: 'word', label: '1 word', name: '1 word', title: 'The smallest change the table can hold' },
+  { id: 'tenth', label: 'Small <span class="muted">0.1 click</span>', name: '0.1 click', title: 'A tenth of a click in the TV\'s menu' },
+  { id: 'word', label: 'Tiny <span class="muted">1 word</span>', name: '1 word', title: 'The smallest change the table can hold (about ¼ of 0.1 click)' },
 ];
+// 220 / 877-point: 1 click is too big a step there (roon, 2026-12-14), so those tabs offer Small and Tiny only.
+const wbStepsNow = () => (wbPart() === 'fine' ? WB_STEPS.filter(s => s.id !== 'click') : WB_STEPS);
 // 220-point / 877-point: the grid each tab edits, and the points on each side that may follow (a level is 4 codes).
 const WB_GRID_TAB = { 220: 'fine', 877: 'codes' };
 const WB_SPREADS = { fine: [0, 1, 2, 4, 8, 16], codes: [0, 4, 8, 16, 32, 64] }, WB_SPREAD_PREF = { fine: 'wbSpread', codes: 'wbSpreadCodes' };
@@ -591,6 +593,7 @@ html.cmp-open, html.cmp-open body { overflow: hidden; background: #000; }
 #editor .ed-wbvals { font-size: 12px; margin: 6px 0 2px 6px; font-variant-numeric: tabular-nums; }
 #editor .ed-wbline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 9px 0 0; font-size: 12px; }
 #editor .ed-wbline > button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+#editor #ed-wbstep button.on .muted { color: inherit; opacity: .8; }
 #editor .ed-wbpush { font-size: 12px; line-height: 1.45; margin: 9px 0 0; padding: 6px 9px; border-radius: 6px; border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
 #editor .ed-wbwarn { font-size: 12px; line-height: 1.45; margin: 9px 0 0; padding: 6px 9px; border-radius: 6px; border-left: 3px solid var(--try); background: color-mix(in srgb, var(--try) 9%, transparent); }
 #editor .ed-wbfoot { font-size: 12px; color: var(--muted); line-height: 1.45; margin: 6px 0 0; }
@@ -965,6 +968,7 @@ function sanitizePrefs(p) {
   if (!['2', '22', '220', '877'].includes(p.wbTab)) p.wbTab = d.wbTab;
   for (const [g, k] of Object.entries(WB_SPREAD_PREF)) if (!WB_SPREADS[g].includes(p[k])) p[k] = d[k];
   for (const k of ['wbStep', 'wbStepDark', 'wbStepFine']) if (!WB_STEPS.some(s => s.id === p[k])) p[k] = d[k];
+  if (p.wbStepFine === 'click') p.wbStepFine = 'tenth';
   if (p.wbShape !== 'smooth') p.wbShape = 'lg';
   if (!WB_PUSH.includes(p.wbPush)) p.wbPush = d.wbPush;
   if (!CAL_IDLE.includes(p.calIdle)) p.calIdle = d.calIdle;
@@ -1610,7 +1614,8 @@ function renderWB() {
   const row = Math.min(t.row, m.lastRow);
   $('ed-wbvals').innerHTML = `Row ${row} now: ${CH.map((c, j) => `<b class="c${c}">${c}</b> ${fmtW(now[j * N + row])} (${fmtD(now[j * N + row] - base[j * N + row])})`).join(' · ')} <span class="muted">${esc(UNITS[S.prefs.units].label)}</span>`;
   const sid = wbStepId();
-  for (const b of $('ed-wbstep').children) b.classList.toggle('on', b.dataset.wbstep === sid);
+  const shownSteps = wbStepsNow();
+  for (const b of $('ed-wbstep').children) { b.classList.toggle('on', b.dataset.wbstep === sid); b.hidden = !shownSteps.some(s => s.id === b.dataset.wbstep); }
   for (const b of $('ed-wbshape').children) b.classList.toggle('on', b.dataset.wbshape === wb.shape);
   if (document.activeElement !== $('ed-wbrow')) $('ed-wbrow').value = p.row;
   [$('ed-wbrow').min, $('ed-wbrow').max] = W.room(wb, i);
@@ -3824,13 +3829,13 @@ function onKey(e) {
   const lower = k.length === 1 ? k.toLowerCase() : k;
   const handled = () => e.preventDefault();
   if (wbOpen()) {
-    const two = S.prefs.wbTab === '2', part = wbPart(), steps = WB_STEPS.map(s => s.id);
+    const two = S.prefs.wbTab === '2', part = wbPart(), steps = wbStepsNow().map(s => s.id);
     switch (lower) {
       case 'ArrowUp': case 'ArrowDown': handled(); wbNudge(part, S.wb.k, k === 'ArrowUp' ? 1 : -1, e.shiftKey ? 10 : 1); return;
       case 'ArrowLeft': case 'ArrowRight': handled(); wbStep(k === 'ArrowRight' ? 1 : -1, e.shiftKey); return;
       case 'r': case 'g': case 'b': handled(); S.wb.k = 'rgb'.indexOf(lower); note(`↑ ↓ move ${WB_NAMES[S.wb.k]}`); renderSoon(); return;
       case 'w': handled(); if (two) note('2-point has no Luminance slider.'); else { S.wb.k = 3; note('↑ ↓ move Luminance'); renderSoon(); } return;
-      case ',': case '<': handled(); wbSetStep(steps[Math.min(2, steps.indexOf(wbStepId()) + 1)]); return;
+      case ',': case '<': handled(); wbSetStep(steps[Math.min(steps.length - 1, steps.indexOf(wbStepId()) + 1)]); return;
       case '.': case '>': handled(); wbSetStep(steps[Math.max(0, steps.indexOf(wbStepId()) - 1)]); return;
       case '[': case ']': case '{': case '}':
         if (part === 'fine' && advRanges()) { const sp = spreads(); handled(); setSpread(sp[Math.max(0, Math.min(sp.length - 1, sp.indexOf(S.prefs[spreadPref()]) + (k === '[' || k === '{' ? -1 : 1)))]); }
