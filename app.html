@@ -37,7 +37,6 @@
     body.connected .tvrow { gap: 6px 8px; }
     body.connected .tvrow .grow { flex-basis: 100%; height: 0; }
     #pat-info { margin-left: 0; flex-basis: 100%; }
-    #practice .pr-ctl { gap: 6px 8px; padding: 6px 8px; }
   }
   /* Touch: bigger targets; 16 px text in fields, or iPhone Safari zooms the page when one is tapped. */
   @media (pointer: coarse) { button, summary, select { min-height: 36px; } details.menu > summary { display: inline-flex; align-items: center; } input[type=text], input[type=number], select { font-size: 16px; } }
@@ -79,10 +78,11 @@
   #pat-phone { color: var(--muted); text-decoration: none; }
   #pat-phone:hover { color: var(--accent); text-decoration: underline; }
   #pat-view { display: block; width: 100%; height: 84px; border-radius: 6px; margin-bottom: 6px; }
-  #practice { margin-top: 8px; } #pr-itpg .warn { color: var(--try); font-weight: 600; }
-  #practice .pr-ctl { margin: 0; padding: 6px 10px; background: var(--bg); border: 1px solid var(--line); border-bottom: 0; border-radius: 8px 8px 0 0; gap: 6px 10px; font-size: 12.5px; }
-  #practice .pr-ctl label { margin: 0; gap: 5px; }
-  #practice .pr-ctl summary { padding: 3px 8px; font-size: 12.5px; }
+  #practice { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; margin-top: 4px; border-top: 1px solid var(--line); }
+  #practice[hidden] { display: none; }
+  #tvSet #practice label.line { margin: 0; font-size: 13px; flex-wrap: nowrap; align-items: center; }
+  #tvSet #practice label.line:has(input[type=checkbox]) { align-items: flex-start; } #practice input[type=checkbox] { flex: none; margin-top: 2px; }
+  #practice select { min-width: 0; max-width: 100%; flex: 1; }
   /* The TV card: one row. Not connected: IP, Connect, or the Practice TV. Connected: what the TV is, TV settings ▾
      (calibration mode, Color Gamut; "Calibration mode on · Turn off" outside it while on), Disconnect. */
   h1 { display: flex; align-items: center; gap: 8px; }
@@ -111,7 +111,7 @@
   .seg button:last-child { border-radius: 0 6px 6px 0; }
   .seg button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
   #calSeg button[data-cal="1"].on { background: var(--try); border-color: var(--try); }
-  #certHelp, #modePick, #practiceHome:has(#practice:not([hidden])) { margin-top: 10px; }
+  #certHelp, #modePick { margin-top: 10px; }
   #modePick { margin-bottom: 0; }
   /* No picture mode picked yet (TVs that won't report it): loud, on its own line, even in the folded bar. */
   #modePick.need { padding: 8px 12px; border: 2px solid var(--try); border-radius: 8px; background: color-mix(in srgb, var(--try) 14%, transparent); }
@@ -168,6 +168,7 @@ changes after that show nothing. It also sets Color Gamut to Native. Continuous 
       <div class="hd">Color Gamut</div>
       <div class="line"><button id="gamutAuto" disabled>Set back to Auto</button> <span id="gamutStatus" class="muted small"></span></div>
       <p class="d">Calibration mode sets Color Gamut to Native.</p>
+      <div id="practice" hidden></div>
     </div></details>
     <button id="disconnect" class="small on-only" disabled>Disconnect</button>
     <button id="forget" class="small off-only" title="The TV asks to pair again on the next connect">Forget pairing</button>
@@ -186,7 +187,6 @@ changes after that show nothing. It also sets Color Gamut to Native. Continuous 
     <span id="modeNeed" hidden><b>Pick the mode the TV is showing.</b></span></p>
   <div class="qbox" id="q-mode" hidden>This TV doesn't report its picture mode. Uploads go to the mode picked here, so a wrong pick
     overwrites another mode's LUT with no backup. Nothing uploads until one is picked.</div>
-  <div id="practiceHome"><div id="practice" hidden></div></div>
   <table id="info" hidden></table>
 </section>
 
@@ -231,7 +231,7 @@ changes after that show nothing. It also sets Color Gamut to Native. Continuous 
 </script>
 <script src="lut.js?v=23"></script>
 <script src="practice-c4.js?v=1"></script>
-<script src="practice.js?v=20"></script>
+<script src="practice.js?v=21"></script>
 <script>
 if (!globalThis.LGLUT) throw new Error('lut.js did not load (stale cache?) — reload the page');
 const { decode1DLUT, cube1DText, upload1DBody, calStartBody, calEndBody, calPictureMode } = globalThis.LGLUT;
@@ -406,7 +406,7 @@ function loadEditor() {
   const ed = $('editor');
   ed.hidden = false;
   const s = document.createElement('script');
-  s.src = 'editor.js?v=65';
+  s.src = 'editor.js?v=66';
   s.onerror = () => { ed.innerHTML = '<h2>Edit &amp; upload</h2><p class="bad">editor.js did not load. Reload the page.</p>'; };
   document.body.appendChild(s);
 }

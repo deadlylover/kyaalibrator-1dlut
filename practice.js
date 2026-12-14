@@ -195,49 +195,45 @@ function screen(code) {
 const bannerOn = () => Date.now() < tv.bannerUntil;
 const listen = fn => { listeners.add(fn); return () => listeners.delete(fn); };
 
-// Mount the Practice TV's controls into el. Its picture is the page's pattern strip (app.html draws it through
-// screen()): one strip for real and practice TVs (roon, 2026-12-14). There is no simulated input any more.
+// Mount the Practice TV's settings into el (a section of the page's TV settings ▾ menu; roon, 2026-12-14: no row of
+// its own). Its picture is the page's pattern strip (app.html draws it through screen()): one strip for real and
+// practice TVs. There is no simulated input. Warnings show under the strip (warning()).
 function mount(el) {
   el.innerHTML = `
-    <div class="row pr-ctl">
-      <details class="menu" id="pr-more"><summary title="Picture mode, panel, reset">Practice TV ▾</summary><div class="menu-body">
-        <label title="Like pressing the remote's picture-mode button">Picture mode <select id="pr-mode">${MODES.map(m => `<option value="${m}">${L.pictureModeName(m)}</option>`).join('')}</select></label>
-        <label title="Measured from a real C4 with nothing corrected: bluish white, crushed green-yellow shadows">Panel <select id="pr-panel">${PANELS.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></label>
-        <label title="Then you pick the mode yourself"><input type="checkbox" id="pr-hide"> TV hides its picture mode (like 2024+ TVs)</label>
-        <label title="Untick to see the bars without your table"><input type="checkbox" id="pr-itpg1d-menu"> Simulation only: draw the bars through the 1D LUT (a real TV always does)</label>
-        <button id="pr-reset" class="small" title="Every mode back to the factory (identity) table">Reset practice TV…</button>
-      </div></details>
-      <span id="pr-itpg1d-off" class="warn small" hidden>Bars drawn without the 1D LUT (simulation only, see Practice TV ▾)</span>
-      <span id="pr-state" class="bad small" hidden></span>
-    </div>`;
+    <div class="hd">Practice TV</div>
+    <label class="line" title="Like pressing the remote's picture-mode button">Picture mode <select id="pr-mode">${MODES.map(m => `<option value="${m}">${L.pictureModeName(m)}</option>`).join('')}</select></label>
+    <label class="line" title="Measured from a real C4 with nothing corrected: bluish white, crushed green-yellow shadows">Panel <select id="pr-panel">${PANELS.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></label>
+    <label class="line" title="Then you pick the mode yourself"><input type="checkbox" id="pr-hide"> TV hides its picture mode (like 2024+ TVs)</label>
+    <label class="line" title="Untick to see the bars without your table"><input type="checkbox" id="pr-itpg1d-menu"> Draw the bars through the 1D LUT (a real TV always does)</label>
+    <div class="line"><button id="pr-reset" class="small" title="Every mode back to the factory (identity) table">Reset practice TV…</button></div>`;
   const $ = id => el.querySelector('#' + id);
   $('pr-mode').onchange = () => setMode($('pr-mode').value);
   $('pr-panel').onchange = () => setPanel($('pr-panel').value);
   $('pr-hide').onchange = () => setHideMode($('pr-hide').checked);
   $('pr-itpg1d-menu').onchange = () => setItpg1D($('pr-itpg1d-menu').checked);
   $('pr-reset').onclick = async () => {
-    $('pr-more').open = false;
+    const menu = el.closest('details'); if (menu) menu.open = false;
     const ask = globalThis.LGApp && globalThis.LGApp.ask;
     const yes = ask ? await ask({ title: 'Reset the practice TV?', text: 'Every picture mode goes back to the factory (identity) table.', ok: 'Reset', danger: true })
       : confirm('Reset every picture mode of the practice TV to the factory (identity) table?');
     if (yes) reset();
   };
-  const outside = e => { if ($('pr-more') && !$('pr-more').contains(e.target)) $('pr-more').open = false; };
-  document.addEventListener('click', outside);
   function draw() {
     $('pr-mode').value = tv.mode; $('pr-hide').checked = tv.hideMode; $('pr-panel').value = panelNow().id;
-    $('pr-itpg1d-menu').checked = tv.itpg1D; $('pr-itpg1d-off').hidden = tv.itpg1D;
-    // Only the one thing worth a warning: calibration mode on for a mode that isn't on screen. Calibration on / off
-    // shows at the top of the page, Color Gamut in TV settings ▾.
-    const off = tv.cal && tv.cal !== tv.mode;
-    $('pr-state').textContent = off ? `⚠ Writes go to ${L.pictureModeName(tv.cal)}, which isn't on screen` : '';
-    $('pr-state').hidden = !off;
+    $('pr-itpg1d-menu').checked = tv.itpg1D;
   }
   listeners.add(draw);
   draw();
-  return () => { listeners.delete(draw); document.removeEventListener('click', outside); };
+  return () => { listeners.delete(draw); };
+}
+// The one-line warning for under the strip, or '': calibration mode on for a mode that isn't on screen, or the 1D
+// simulation turned off.
+function warning() {
+  if (tv.cal && tv.cal !== tv.mode) return `⚠ Writes go to ${L.pictureModeName(tv.cal)}, which isn't on screen`;
+  if (!tv.itpg1D) return 'Bars drawn without the 1D LUT (TV settings ▾)';
+  return '';
 }
 
 const redraw = changed;   // e.g. after the app's Brighten changed
-globalThis.LGPractice = { load, redraw, Socket, mount, reset, setMode, setPanel, setItpg1D, screen, bannerOn, listen, get state() { return tv; }, MODES, PANELS, panel };
+globalThis.LGPractice = { load, redraw, Socket, mount, reset, setMode, setPanel, setItpg1D, screen, bannerOn, listen, warning, get state() { return tv; }, MODES, PANELS, panel };
 })();

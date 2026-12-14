@@ -376,7 +376,6 @@ const CSS = `
 #editor #ed-zoomsel { font-variant-numeric: tabular-nums; }
 #editor .ed-views .zoomlvl { min-width: 54px; font-variant-numeric: tabular-nums; }
 #editor .ed-views .seg > button.ic { min-width: 28px; }
-#editor #ed-prslot #practice { margin: 6px 0 8px; }
 #editor .ed-prnote { margin: -4px 0 6px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }   /* one line: hint and warning swap without moving anything */
 #editor .ed-prnote.warn { color: var(--try); }
 #editor .ed-tl { position: relative; margin-top: 8px; }
@@ -433,7 +432,7 @@ html.cmp-open, html.cmp-open body { overflow: hidden; background: #000; }
   #editor .menu-body, #editor .menu-body.rich, #editor .menu-body.wide, #editor #ed-filemenu .menu-body {
     position: fixed; left: 8px; right: 8px; top: 12vh; width: auto; min-width: 0; max-width: none; max-height: 76vh; overflow: auto; flex-direction: column; }
   #editor .ed-left, #editor .ed-right { display: contents; }
-  #editor #ed-prslot, #editor #ed-prnote, #editor #ed-patslot { order: 1; }
+  #editor #ed-prnote, #editor #ed-patslot { order: 1; }
   #editor #ed-panels, #editor #ed-wb, #editor #ed-insp { order: 2; }
   #editor .ed-charthead, #editor .ed-chartwrap, #editor .ed-views, #editor .ed-tl { order: 3; }
   #editor .ed-side { order: 4; }
@@ -695,7 +694,6 @@ function build() {
   </div>
   <div class="ed-work">
     <div class="ed-left">
-      <div id="ed-prslot"></div>
       <div id="ed-patslot" hidden></div>
       <div id="ed-prnote" class="ed-prnote small" hidden></div>
       <div class="ed-charthead">
@@ -2942,18 +2940,10 @@ function renderSession() {
   $('ed-sx').disabled = $('ed-compact').disabled = $('ed-new').disabled = !S.hist.size;
 }
 
-// The Practice TV's controls sit above the pattern strip while a LUT is loaded; with no LUT they stay in their home in
-// app.html.
-function placePractice(inEditor) {
-  const pr = document.getElementById('practice'), home = inEditor ? $('ed-prslot') : document.getElementById('practiceHome');
-  if (pr && home && pr.parentNode !== home) home.appendChild(pr);
-}
-
 function renderTop() {
   const has = S.hist.size > 0;
   host.classList.toggle('ed-loaded', has);
   $('ed-empty').hidden = has; $('ed-main').hidden = !has;
-  placePractice(has);
   const src = $('ed-src'), sync = $('ed-sync');
   src.hidden = sync.hidden = !has;
   $('ed-prnote').hidden = !(has && App.practice && App.connected);
@@ -2973,9 +2963,9 @@ function renderTop() {
   // Under the strip on the Practice TV: a warning when edits aren't on it yet, else how to pick from it. Always one line, so
   // it never moves the controls under it.
   if (!$('ed-prnote').hidden) {
-    const pending = !S.live.on && !App.busy && d && d.rows;
-    $('ed-prnote').className = `ed-prnote small${pending ? ' warn' : ''}`;
-    $('ed-prnote').innerHTML = pending ? '<b>Edits not on the Practice TV yet:</b> turn on Continuous upload.' : 'Tap a step to edit that level.';
+    const pending = !S.live.on && !App.busy && d && d.rows, P = globalThis.LGPractice, w = P && P.warning ? P.warning() : '';
+    $('ed-prnote').className = `ed-prnote small${pending || w ? ' warn' : ''}`;
+    $('ed-prnote').innerHTML = w ? esc(w) : pending ? '<b>Edits not on the Practice TV yet:</b> turn on Continuous upload.' : 'Tap a step to edit that level.';
   }
 }
 // The line under the chart's tools: what the active tool does, on which channels, with which feather.
@@ -3858,6 +3848,7 @@ function onKey(e) {
 
 build();
 if (App.pattern) App.pattern.mount($('ed-patslot'));
+if (globalThis.LGPractice && LGPractice.listen) LGPractice.listen(renderSoon);   // its warning line under the strip
 wire();
 rebuildMap();
 render();
